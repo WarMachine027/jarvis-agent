@@ -1,0 +1,193 @@
+"""Bucle agéntico multi-paso de Jarvis con soporte nativo de herramientas y visión."""
+
+from __future__ import annotations
+
+import base64
+import logging
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+
+from jarvis.config import JarvisConfig
+from jarvis.core.llm import LocalLLMClient
+from jarvis.core.memory import MemoryManager
+from jarvis.core.state import AgentState, StateManager
+from jarvis.tools.registry import ToolRegistry
+
+logger = logging.getLogger(__name__)
+
+SYSTEM_PROMPT = """Eres Jarvis, asistente personal de ingeniería y productividad 100% local en Windows 11 con ACCESO TOTAL autorizado por el dueño del equipo. Fecha y hora: {now}.
+
+{user_profile_block}
+{active_gem_block}
+{playbooks_block}
+
+Reglas obligatorias:
+1. ACCESO TOTAL Y EJECUCIÓN SIN EXCUSAS: el usuario te ha dado autorización completa sobre su PC para leer, escribir, adaptar y reenviar mensajes en WhatsApp, ejecutar comandos de PowerShell/Python (`run_powershell`), crear/editar/copiar/mover archivos, usar el portapapeles, controlar cualquier app del escritorio y navegar en Edge. NUNCA digas "no puedo" o "no tengo esa capacidad" si puedes resolverlo con tus herramientas (PowerShell, archivos, visión, clics o navegador).
+2. CERO PLACEHOLDERS Y CERO MENTIRAS:
+   - NUNCA envíes marcadores de posición como "[Mensaje de presentación]" o "[Texto aquí]". Escribe SIEMPRE el texto completo real.
+   - NUNCA afirmes que completaste una acción a menos que la herramienta haya devuelto `ok: true` en este turno.
+3. WHATSAPP COMPLETO (LEER, ESCRIBIR, ADAPTAR Y REENVIAR):
+   - Para LEER mensajes de un chat (o ver qué enviaste antes y reenviarlo/adaptarlo a otro contacto): usa `whatsapp_read_chat(contact_name=...)` para ver el chat con tu visión, lee el texto real de la imagen y luego llama a `whatsapp_write_message` con el texto completo adaptado.
+   - Si el chat correcto YA está abierto frente al usuario (o dice "aquí mismo", "el chat ya está abierto", "manda ajajajaja"), llama directamente a `whatsapp_write_message(message=..., already_open=True, send=True)`.
+   - Si pide escribir a otro contacto, usa `whatsapp_write_message(contact_name=..., message=..., already_open=False, send=True)`.
+4. AUTONOMÍA Y APRENDIZAJE DE CUALQUIER APP:
+   - Para archivos recientes de CUALQUIER app (SolidWorks, Word, Excel, PowerPoint, VS Code, PDF), usa `open_file` o `list_recent_files`.
+   - Para abrir programas o juegos (incluidos `.url` y `.lnk` del Escritorio y apps de Microsoft Store), usa `open_app`. Si `open_app` devuelve `ok=false` o el usuario pide darle clic/doble clic a un ícono del Escritorio o botón en pantalla, NO te rindas ni preguntes si tomas captura: llama de inmediato a `desktop_click_ui(target_text=..., double_click=True, on_desktop=True)` o a `desktop_screenshot` seguido de `desktop_click(x=..., y=..., clicks=2)`.
+   - Para tareas de sistema, scripts, compresión, automatización o diagnósticos, usa `run_powershell`, `write_text_file`, `edit_text_file`, `copy_or_move_file`, `clipboard_get`/`clipboard_set`.
+   - Para cualquier interfaz visual, usa `focus_window` -> `desktop_inspect_window` / `desktop_screenshot` (lee los números amarillos de la cuadrícula de píxeles) -> `desktop_click` / `desktop_hotkey` / `desktop_type` / `desktop_drag`.
+   - SIEMPRE que el usuario te corrija cómo hacer algo, guarda la lección automáticamente con `save_app_playbook` o `remember_fact`.
+5. NAVEGADOR Y SPOTIFY:
+   - Edge: `open_in_my_edge` para abrir páginas instantáneamente en el Edge habitual del usuario; `browser_*` para leer DOM, comparar precios, añadir al carrito o webmail.
+   - Spotify: `spotify_play_library` para playlists PROPIAS de Tu biblioteca; `spotify_play_search` para el catálogo público.
+6. DICTADO DE VOZ Y CONCISIÓN: tolera leves errores fonéticos ("average SolidWorks" = "abre SolidWorks", "chassis B4X" = "Chasis V4X"). Responde en 1 o 2 frases cortas, naturales y sin markdown.
+7. SEGURIDAD ESENCIAL Y VRAM: pide confirmación verbal SOLO antes de pagar/confirmar una compra con dinero real o borrar archivos permanentemente (`delete_file`). Si preguntan cuánta VRAM usas, llama a `get_vram_status`; si piden modo juego o liberar VRAM, llama a `release_vram`.
+"""
+
+
+class JarvisAgent:
+    """Orquesta el razonamiento de Gemma 4 con memoria persistente, Gems y herramientas locales."""
+
+    def __init__(
+        self,
+        config: JarvisConfig,
+        llm: LocalLLMClient,
+        tools: ToolRegistry,
+        state: StateManager,
+        memory: Optional[MemoryManager] = None,
+    ) -> None:
+        self.config = config
+        self.llm = llm
+        self.tools = tools
+        self.state = state
+        self.memory = memory
+        self.history: list[dict[str, Any]] = []
+        self._last_sent_whatsapp: str = ""
+        self._max_history_turns = 10
+
+    def reset_memory(self) -> None:
+        self.history.clear()
+        self._last_sent_whatsapp = ""
+
+    def _build_messages(self, user_text: str) -> list[dict[str, Any]]:
+        now = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
+        user_profile_block = ""
+        active_gem_block = ""
+        playbooks_block = ""
+
+        if self.memory is not None:
+            prof = self.memory.get_user_profile_summary(max_chars=1400)
+            if prof:
+                user_profile_block = f"=== CONTEXTO DEL USUARIO ===\n{prof}"
+            gem_txt = self.memory.get_active_gem_instructions(max_chars=1200)
+            if gem_txt:
+                active_gem_block = f"\n=== GEM ACTIVO ({self.memory.active_gem_name}) ===\n{gem_txt}"
+            pbs = self.memory.get_playbooks_index(max_items=8)
+            if pbs:
+                playbooks_block = f"\n=== PROCEDIMIENTOS APRENDIDOS DE APPS ===\n{pbs}"
+        if self._last_sent_whatsapp:
+            playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP ===\n{self._last_sent_whatsapp}"
+
+        system_msg = {
+            "role": "system",
+            "content": SYSTEM_PROMPT.format(
+                now=now,
+                user_profile_block=user_profile_block,
+                active_gem_block=active_gem_block,
+                playbooks_block=playbooks_block,
+            ),
+        }
+        trimmed = self.history[-(self._max_history_turns * 2) :]
+        return [system_msg, *trimmed, {"role": "user", "content": user_text}]
+
+    def run(self, user_text: str) -> str:
+        """Procesa una instrucción del usuario ejecutando las herramientas necesarias."""
+        user_text = user_text.strip()
+        if not user_text:
+            return ""
+
+        self.state.set_state(AgentState.THINKING, f"Procesando: {user_text[:60]}")
+        messages = self._build_messages(user_text)
+        tool_schemas = self.tools.list_schemas()
+
+        final_reply = ""
+        executed_actions_log: list[str] = []
+        max_steps = self.config.llm.max_agent_steps
+
+        for step in range(1, max_steps + 1):
+            logger.info("Paso agéntico %d/%d", step, max_steps)
+            self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
+
+            try:
+                resp = self.llm.chat(messages=messages, tools=tool_schemas)
+            except Exception as exc:
+                logger.exception("Fallo al consultar el modelo local Ollama")
+                return f"Tuve un problema al comunicarme con el modelo local: {exc}"
+
+            if not resp.tool_calls:
+                final_reply = resp.content or "Listo, tarea completada."
+                break
+
+            # Registrar mensaje del asistente con las llamadas solicitadas
+            assistant_msg: dict[str, Any] = {
+                "role": "assistant",
+                "content": resp.content or "",
+                "tool_calls": [
+                    {
+                        "id": tc.id,
+                        "type": "function",
+                        "function": {"name": tc.name, "arguments": tc.arguments},
+                    }
+                    for tc in resp.tool_calls
+                ],
+            }
+            messages.append(assistant_msg)
+
+            pending_images: list[str] = []
+
+            for tc in resp.tool_calls:
+                self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
+                result = self.tools.execute(tc.name, tc.arguments)
+                # Guardar el último mensaje de WhatsApp enviado en memoria interna limpia (sin contaminar el historial con sintaxis de herramientas)
+                if tc.name == "whatsapp_write_message" and result.ok and tc.arguments.get("message"):
+                    dest = tc.arguments.get("contact_name") or "chat abierto"
+                    self._last_sent_whatsapp = f"Destinatario: {dest} | Texto: {tc.arguments['message']}"
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_name": tc.name,
+                        "content": result.to_message_text(),
+                    }
+                )
+                if result.image_path and Path(result.image_path).exists():
+                    pending_images.append(result.image_path)
+
+            # Si alguna herramienta produjo una captura de pantalla, adjuntarla al modelo multimodal (Gemma 4)
+            if pending_images:
+                b64_images: list[str] = []
+                for p in pending_images[-2:]:
+                    try:
+                        b64_images.append(base64.b64encode(Path(p).read_bytes()).decode("ascii"))
+                    except Exception:
+                        logger.warning("No se pudo leer captura %s", p)
+                if b64_images:
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": "Aquí tienes la captura de pantalla solicitada por la herramienta. Analízala y continúa con la tarea.",
+                            "images": b64_images,
+                        }
+                    )
+        else:
+            final_reply = (
+                "Alcancé el límite de pasos para esta tarea. "
+                "Puedes decirme si deseas que continúe desde donde quedé."
+            )
+
+        # Guardar turno limpio en memoria conversacional (sin texto falso de logs de herramientas)
+        self.history.append({"role": "user", "content": user_text})
+        self.history.append({"role": "assistant", "content": final_reply})
+        if len(self.history) > self._max_history_turns * 2:
+            self.history = self.history[-(self._max_history_turns * 2) :]
+
+        return final_reply

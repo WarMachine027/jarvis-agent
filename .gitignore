@@ -1,0 +1,25 @@
+# Entorno virtual y cachés de Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Modelos pesados descargados localmente (se obtienen con scripts/download_models.py)
+models/
+
+# Datos privados, sesiones del navegador y memoria personal del usuario
+data/browser_profile/
+data/memory/user_profile.md
+data/memory/learned_facts.json
+data/memory/learned_playbooks.json
+data/memory/gems/*.md
+!data/memory/gems/.gitkeep
+
+# Logs y archivos temporales
+logs/
+*.log
+*.lnk
+.DS_Store
+Thumbs.db

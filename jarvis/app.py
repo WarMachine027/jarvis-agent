@@ -1,0 +1,398 @@
+"""Orquestador principal 24/7 de Jarvis (voz continua + agente local + bandeja del sistema)."""
+
+from __future__ import annotations
+
+import logging
+from logging.handlers import RotatingFileHandler
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+from jarvis.config import JarvisConfig, load_config
+from jarvis.core.agent import JarvisAgent
+from jarvis.core.llm import LocalLLMClient
+from jarvis.core.memory import MemoryManager, register_memory_tools
+from jarvis.core.safety import ConfirmationGuard, evaluate_confirmation_reply
+from jarvis.core.state import AgentState, StateManager
+from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
+from jarvis.tools.desktop import register_desktop_tools
+from jarvis.tools.files import register_file_tools
+from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
+from jarvis.tools.spotify import register_spotify_tools
+from jarvis.tools.system_power import register_system_power_tools
+from jarvis.tools.windows_apps import register_windows_tools
+from jarvis.ui.tray import JarvisTray
+from jarvis.voice.audio import play_chime, record_command
+from jarvis.voice.stt import LocalSTT
+from jarvis.voice.tts import LocalTTS
+from jarvis.voice.wakeword import WakeWordDetector
+
+logger = logging.getLogger(__name__)
+
+
+def setup_logging(config: JarvisConfig, verbose_console: bool = False) -> Path:
+    log_path = config.resolve_path(config.logging.file)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    level = getattr(logging, config.logging.level.upper(), logging.INFO)
+    root = logging.getLogger()
+    root.setLevel(level)
+    root.handlers.clear()
+
+    fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    fh = RotatingFileHandler(
+        log_path,
+        maxBytes=config.logging.max_bytes,
+        backupCount=config.logging.backup_count,
+        encoding="utf-8",
+    )
+    fh.setFormatter(fmt)
+    root.addHandler(fh)
+
+    if verbose_console:
+        ch = logging.StreamHandler()
+        ch.setFormatter(fmt)
+        root.addHandler(ch)
+
+    return log_path
+
+
+class JarvisApplication:
+    """Ensambla y ejecuta todos los subsistemas locales de Jarvis."""
+
+    def __init__(self, config: JarvisConfig, cli_mode: bool = False) -> None:
+        self.config = config
+        self.cli_mode = cli_mode
+        self.state = StateManager()
+
+        # 1. Cliente LLM local (Ollama + Gemma 4)
+        self.llm = LocalLLMClient(config.llm)
+
+        # 2. Guardia de seguridad (callback conectado según modo voz o CLI)
+        self.safety = ConfirmationGuard(
+            config=config.safety,
+            confirm_callback=self._cli_confirm if cli_mode else self._voice_confirm,
+        )
+
+        # 3. Memoria persistente + Gems + Navegador persistente Edge + Registro de herramientas
+        self.memory = MemoryManager(memory_dir=config.resolve_path("data/memory"))
+        self.browser = PersistentBrowserManager(
+            config=config.browser,
+            profile_dir=config.resolve_path(config.browser.user_data_dir),
+            safety_guard=self.safety,
+        )
+        self.registry = ToolRegistry(safety_guard=self.safety)
+        register_windows_tools(self.registry)
+        register_spotify_tools(self.registry)
+        register_desktop_tools(self.registry)
+        register_browser_tools(self.registry, self.browser)
+        register_file_tools(self.registry)
+        register_system_power_tools(self.registry)
+        register_memory_tools(self.registry, self.memory)
+        self._pending_vram_unload = False
+        self.registry.register(
+            ToolSpec(
+                name="release_vram",
+                description="Libera toda la memoria de video (VRAM) de la GPU descargando el modelo de Ollama (ideal para Modo Juego).",
+                parameters={"type": "object", "properties": {}, "required": []},
+                handler=self._schedule_vram_release,
+            )
+        )
+        self.registry.register(
+            ToolSpec(
+                name="get_vram_status",
+                description="Consulta en tiempo real cuánta memoria de video (VRAM) está usando tu GPU NVIDIA RTX 5070 y Ollama.",
+                parameters={"type": "object", "properties": {}, "required": []},
+                handler=self._get_vram_status,
+            )
+        )
+
+        # 4. Agente
+        self.agent = JarvisAgent(
+            config=config,
+            llm=self.llm,
+            tools=self.registry,
+            state=self.state,
+            memory=self.memory,
+        )
+
+        # 5. Subsistema de voz (solo cargado en modo voz)
+        self.stt: Optional[LocalSTT] = None
+        self.tts: Optional[LocalTTS] = None
+        self.wake: Optional[WakeWordDetector] = None
+        self.tray: Optional[JarvisTray] = None
+        self._voice_thread: Optional[threading.Thread] = None
+
+    def _schedule_vram_release(self) -> ToolResult:
+        self._pending_vram_unload = True
+        return ToolResult(ok=True, output="VRAM programada para liberarse a 0 MB al terminar esta respuesta.")
+
+    def _get_vram_status(self) -> ToolResult:
+        import subprocess
+
+        try:
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name,memory.used,memory.free,memory.total", "--format=csv,noheader"],
+                text=True,
+                timeout=4,
+            ).strip()
+            parts = [p.strip() for p in out.split(",")]
+            return ToolResult(
+                ok=True,
+                output={
+                    "gpu": parts[0] if len(parts) > 0 else "NVIDIA GPU",
+                    "vram_used": parts[1] if len(parts) > 1 else out,
+                    "vram_free": parts[2] if len(parts) > 2 else "",
+                    "vram_total": parts[3] if len(parts) > 3 else "",
+                    "note": "El modelo de Ollama se descarga automáticamente a 0 MB tras 90 segundos sin uso.",
+                },
+            )
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"No pude consultar nvidia-smi: {exc}")
+
+    def _release_vram_now(self) -> None:
+        threading.Thread(target=self.llm.unload_vram, name="JarvisUnloadVRAM", daemon=True).start()
+
+    def _init_voice_stack(self) -> None:
+        self.stt = LocalSTT(
+            config=self.config.voice.stt,
+            language=self.config.voice.language,
+            download_root=self.config.resolve_path("models/whisper"),
+        )
+        self.tts = LocalTTS(
+            config=self.config.voice.tts,
+            model_path=self.config.resolve_path(self.config.voice.tts.voice_model),
+            config_path=self.config.resolve_path(self.config.voice.tts.voice_config),
+            output_device=self.config.voice.output_device,
+            kokoro_model_path=self.config.resolve_path(self.config.voice.tts.kokoro_model),
+            kokoro_voices_path=self.config.resolve_path(self.config.voice.tts.kokoro_voices),
+        )
+        self.wake = WakeWordDetector(
+            voice_config=self.config.voice,
+            stt=self.stt,
+            state=self.state,
+            oww_model_dir=self.config.resolve_path("models/openwakeword"),
+        )
+        self.stt.load()
+        self.tts.load()
+        self.wake.load()
+
+    def _cli_confirm(self, summary: str) -> bool:
+        self.state.set_state(AgentState.CONFIRMING, summary)
+        print(f"\n[SEGURIDAD - CONFIRMACIÓN REQUERIDA]\n{summary}")
+        try:
+            ans = input("Tu respuesta ('sí, confirma' / 'cancela'): ").strip()
+        except EOFError:
+            return False
+        verdict = evaluate_confirmation_reply(ans, self.config.safety)
+        return verdict is True
+
+    def _voice_confirm(self, summary: str) -> bool:
+        """Protocolo de confirmación verbal obligatorio antes de acciones irreversibles."""
+        assert self.tts is not None and self.stt is not None
+        self.state.set_state(AgentState.CONFIRMING, "Esperando confirmación verbal...")
+        chime_vol = self.config.voice.wake_word.chime_volume
+
+        if self.config.voice.wake_word.play_chimes:
+            play_chime("confirm", output_device=self.config.voice.output_device, volume=chime_vol)
+
+        self.tts.speak(summary)
+
+        for attempt in range(2):
+            if self.config.voice.wake_word.play_chimes:
+                play_chime("wake", output_device=self.config.voice.output_device, volume=chime_vol)
+                time.sleep(0.08)
+            audio = record_command(
+                sample_rate=self.config.voice.sample_rate,
+                input_device=self.config.voice.input_device,
+                rms_threshold=self.wake.current_rms_threshold if self.wake else float(self.config.voice.wake_word.min_rms_threshold),
+                silence_duration_sec=1.0,
+                max_duration_sec=min(8.0, self.config.safety.confirmation_timeout_sec),
+                initial_wait_sec=min(8.0, self.config.safety.confirmation_timeout_sec),
+            )
+            if self.config.voice.wake_word.play_chimes:
+                play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
+            reply = self.stt.transcribe_pcm(
+                audio,
+                sample_rate=self.config.voice.sample_rate,
+                initial_prompt="Sí, confirma. Confirmo. Cancela. No.",
+            )
+            logger.info("Respuesta de confirmación escuchada (intento %d): '%s'", attempt + 1, reply)
+            verdict = evaluate_confirmation_reply(reply, self.config.safety)
+            if verdict is True:
+                self.tts.speak("Confirmado, procedo.")
+                return True
+            if verdict is False:
+                self.tts.speak("Entendido, acción cancelada.")
+                return False
+            if attempt == 0:
+                self.tts.speak("No te entendí con claridad. Di 'sí, confirma' para continuar o 'cancela'.")
+
+        self.tts.speak("No recibí confirmación clara, así que cancelé la acción por seguridad.")
+        return False
+
+    def _voice_loop(self) -> None:
+        """Bucle continuo 24/7: espera 'Jarvis' -> graba comando -> ejecuta agente -> responde por voz."""
+        try:
+            self.state.set_state(AgentState.STARTING, "Verificando Ollama y precalentando Gemma 4...")
+            if not self.llm.ensure_server_running():
+                self.state.set_state(AgentState.ERROR, "Ollama no está ejecutándose")
+                logger.error("No se pudo iniciar Ollama local.")
+                return
+
+            # Precalentar solo si warmup_on_start está activo (false por defecto para dejar 0 MB VRAM en juegos)
+            warmup_thread = None
+            if self.config.llm.warmup_on_start:
+                warmup_thread = threading.Thread(target=self.llm.warmup, name="JarvisLLMWarmup", daemon=True)
+                warmup_thread.start()
+
+            self._init_voice_stack()
+            if warmup_thread is not None:
+                warmup_thread.join(timeout=20.0)
+            assert self.wake is not None and self.stt is not None and self.tts is not None
+
+            chime_vol = self.config.voice.wake_word.chime_volume
+            self.state.set_state(AgentState.LISTENING, "Esperando 'Jarvis'...")
+            logger.info("Jarvis listo y escuchando 24/7 (modelo: %s).", self.config.llm.model)
+            self.tts.speak("Jarvis listo. Di mi nombre cuando me necesites.")
+
+            while not self.state.should_stop:
+                if not self.state.is_paused:
+                    self.state.set_state(AgentState.LISTENING, "Esperando 'Jarvis'...")
+
+                event = self.wake.wait_for_wake()
+                if self.state.should_stop or not event.triggered:
+                    break
+
+                command_text = event.inline_command.strip()
+
+                if not command_text:
+                    # El usuario dijo solo "Jarvis" (o activó desde la bandeja):
+                    # Cambiar ícono a azul y reproducir tono claro de INICIO DE ESCUCHA
+                    self.state.set_state(AgentState.RECORDING, "Escuchando tu instrucción...")
+                    if self.config.voice.wake_word.play_chimes:
+                        play_chime("wake", output_device=self.config.voice.output_device, volume=chime_vol)
+                        time.sleep(0.08)  # Evitar capturar el eco del tono en el micrófono
+
+                    audio = record_command(
+                        sample_rate=self.config.voice.sample_rate,
+                        input_device=self.config.voice.input_device,
+                        rms_threshold=self.wake.current_rms_threshold,
+                        silence_duration_sec=self.config.voice.wake_word.silence_duration_sec,
+                        max_duration_sec=self.config.voice.wake_word.max_command_sec,
+                        initial_wait_sec=6.0,
+                    )
+                    # Tono claro de FIN DE ESCUCHA antes de transcribir/pensar
+                    if self.config.voice.wake_word.play_chimes:
+                        play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
+
+                    if audio.size == 0:
+                        logger.info("No se detectó comando tras wake word.")
+                        continue
+
+                    self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
+                    command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
+                else:
+                    # Comando en una sola frase ("Jarvis, abre SolidWorks"): tono de fin de escucha recibido
+                    if self.config.voice.wake_word.play_chimes:
+                        play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
+
+                if not command_text or len(command_text.strip()) < 2:
+                    logger.info("Transcripción vacía tras activación.")
+                    continue
+
+                logger.info("Usuario dijo: %s", command_text)
+                reply = self.agent.run(command_text)
+                logger.info("Jarvis responde: %s", reply)
+
+                if reply:
+                    self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
+                    self.tts.speak(reply)
+
+                if self._pending_vram_unload:
+                    self._pending_vram_unload = False
+                    self.llm.unload_vram()
+
+        except Exception:
+            logger.exception("Error fatal en el bucle de voz de Jarvis")
+            self.state.set_state(AgentState.ERROR, "Error en el bucle de voz (ver logs)")
+
+    def _open_browser_for_login(self) -> None:
+        threading.Thread(
+            target=self.browser.open_for_manual_login,
+            args=("https://mail.google.com",),
+            daemon=True,
+        ).start()
+
+    def shutdown(self) -> None:
+        self.state.request_stop()
+        if self.tts:
+            self.tts.stop()
+        self.browser.close()
+        if self.tray:
+            self.tray.stop()
+
+    def run_voice_tray(self, use_tray: bool = True) -> None:
+        log_path = setup_logging(self.config, verbose_console=not use_tray)
+        self._voice_thread = threading.Thread(target=self._voice_loop, name="JarvisVoiceLoop", daemon=True)
+        self._voice_thread.start()
+
+        if use_tray and self.config.ui.tray_enabled:
+            self.tray = JarvisTray(
+                state=self.state,
+                log_file=log_path,
+                on_open_browser=self._open_browser_for_login,
+                on_reset_memory=self.agent.reset_memory,
+                on_release_vram=self._release_vram_now,
+                on_exit=self.shutdown,
+            )
+            try:
+                self.tray.run()
+            except KeyboardInterrupt:
+                self.shutdown()
+        else:
+            print("Jarvis escuchando en consola (Ctrl+C para salir)...")
+            try:
+                while not self.state.should_stop and self._voice_thread.is_alive():
+                    time.sleep(0.5)
+            except KeyboardInterrupt:
+                self.shutdown()
+
+    def run_cli(self) -> None:
+        setup_logging(self.config, verbose_console=False)
+        if not self.llm.ensure_server_running():
+            print("ERROR: Ollama no está ejecutándose. Ábrelo e intenta de nuevo.")
+            return
+        print(f"Jarvis CLI listo (modelo local: {self.config.llm.model}, contexto: {self.config.llm.num_ctx}).")
+        print("Escribe tu instrucción en español (o 'salir' para terminar, 'reset' para limpiar memoria).\n")
+        try:
+            while True:
+                user_text = input("Tú > ").strip()
+                if not user_text:
+                    continue
+                if user_text.lower() in ("salir", "exit", "quit"):
+                    break
+                if user_text.lower() == "reset":
+                    self.agent.reset_memory()
+                    print("Jarvis > Memoria reiniciada.\n")
+                    continue
+                reply = self.agent.run(user_text)
+                print(f"Jarvis > {reply}\n")
+        except (KeyboardInterrupt, EOFError):
+            pass
+        finally:
+            self.shutdown()
+
+    def run_setup_browser(self) -> None:
+        setup_logging(self.config, verbose_console=True)
+        print("Abriendo Microsoft Edge con el perfil persistente de Jarvis...")
+        print("Inicia sesión en tu correo (Gmail/Outlook) y tus tiendas (Amazon, Mercado Libre, etc.).")
+        print("Cuando termines, cierra la ventana de Edge o pulsa Ctrl+C aquí.\n")
+        self.browser.open_for_manual_login("https://mail.google.com")
+        try:
+            input("Pulsa ENTER aquí cuando hayas terminado de iniciar sesión para guardar el perfil y cerrar Edge...")
+        except (KeyboardInterrupt, EOFError):
+            pass
+        finally:
+            self.browser.close()

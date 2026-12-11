@@ -1,0 +1,150 @@
+"""Configuración tipada para Jarvis cargada desde config.yaml."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Optional
+
+import yaml
+from pydantic import BaseModel, Field
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+class LLMConfig(BaseModel):
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = "gemma4:e4b"
+    num_ctx: int = 12288
+    temperature: float = 0.15
+    think: bool = True
+    num_predict: int = 1024
+    max_agent_steps: int = 10
+    timeout_seconds: int = 90
+    keep_alive: int | str = "90s"
+    warmup_on_start: bool = False
+
+
+class WakeWordConfig(BaseModel):
+    mode: str = "hybrid"  # "hybrid" | "openwakeword"
+    keywords: list[str] = Field(
+        default_factory=lambda: [
+            "jarvis",
+            "yarvis",
+            "harvis",
+            "charvis",
+            "hey jarvis",
+            "oye jarvis",
+        ]
+    )
+    oww_threshold: float = 0.45
+    energy_multiplier: float = 2.2
+    min_rms_threshold: int = 280
+    silence_duration_sec: float = 2.2
+    max_command_sec: float = 30.0
+    play_chimes: bool = True
+    chime_volume: float = 0.55
+
+
+class STTConfig(BaseModel):
+    model_size: str = "small"
+    device: str = "cpu"
+    compute_type: str = "int8"
+    beam_size: int = 3
+
+
+class TTSConfig(BaseModel):
+    engine: str = "kokoro"  # "kokoro" | "piper"
+    kokoro_model: str = "models/kokoro/kokoro-v1.0.int8.onnx"
+    kokoro_voices: str = "models/kokoro/voices-v1.0.bin"
+    kokoro_voice: str = "em_alex"
+    kokoro_speed: float = 1.03
+    voice_model: str = "models/piper/es_MX-claude-high.onnx"
+    voice_config: str = "models/piper/es_MX-claude-high.onnx.json"
+    length_scale: float = 0.96
+    volume: float = 1.0
+
+
+class VoiceConfig(BaseModel):
+    language: str = "es"
+    input_device: Optional[int] = None
+    output_device: Optional[int] = None
+    sample_rate: int = 16000
+    wake_word: WakeWordConfig = Field(default_factory=WakeWordConfig)
+    stt: STTConfig = Field(default_factory=STTConfig)
+    tts: TTSConfig = Field(default_factory=TTSConfig)
+
+
+class BrowserConfig(BaseModel):
+    channel: str = "msedge"
+    cdp_url: str = "http://127.0.0.1:9222"
+    user_data_dir: str = "data/browser_profile"
+    headless: bool = False
+    default_search_engine: str = "https://duckduckgo.com/?q="
+    timeout_ms: int = 20000
+
+
+class SafetyConfig(BaseModel):
+    require_confirmation: bool = True
+    confirmation_timeout_sec: float = 15.0
+    confirm_phrases: list[str] = Field(
+        default_factory=lambda: [
+            "sí, confirma",
+            "si, confirma",
+            "sí confirma",
+            "si confirma",
+            "confirma",
+            "confirmo",
+            "sí confirmo",
+            "si confirmo",
+            "adelante",
+            "autorizo",
+        ]
+    )
+    cancel_phrases: list[str] = Field(
+        default_factory=lambda: [
+            "cancela",
+            "cancelar",
+            "no",
+            "detente",
+            "para",
+            "olvídalo",
+            "olvidalo",
+            "abortar",
+        ]
+    )
+
+
+class UIConfig(BaseModel):
+    tray_enabled: bool = True
+    notifications_enabled: bool = True
+
+
+class LoggingConfig(BaseModel):
+    level: str = "INFO"
+    file: str = "logs/jarvis.log"
+    max_bytes: int = 5242880
+    backup_count: int = 3
+
+
+class JarvisConfig(BaseModel):
+    llm: LLMConfig = Field(default_factory=LLMConfig)
+    voice: VoiceConfig = Field(default_factory=VoiceConfig)
+    browser: BrowserConfig = Field(default_factory=BrowserConfig)
+    safety: SafetyConfig = Field(default_factory=SafetyConfig)
+    ui: UIConfig = Field(default_factory=UIConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
+
+    def resolve_path(self, rel_or_abs: str | Path) -> Path:
+        p = Path(rel_or_abs)
+        if p.is_absolute():
+            return p
+        return (PROJECT_ROOT / p).resolve()
+
+
+def load_config(config_path: str | Path | None = None) -> JarvisConfig:
+    path = Path(config_path) if config_path else PROJECT_ROOT / "config.yaml"
+    if not path.exists():
+        return JarvisConfig()
+    with path.open("r", encoding="utf-8") as f:
+        raw = yaml.safe_load(f) or {}
+    return JarvisConfig.model_validate(raw)

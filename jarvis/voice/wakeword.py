@@ -1,0 +1,266 @@
+"""Detector local 24/7 de palabra de activación ('Jarvis' / 'Hey Jarvis') con bajo consumo de CPU.
+
+Combina:
+1. openWakeWord ONNX (`hey_jarvis`) corriendo en frames de 80 ms (<2% CPU en reposo).
+2. Modo híbrido opcional con VAD por energía adaptativa + verificación rápida local con Whisper
+   solo cuando hay voz real, para soportar 'Jarvis' solo o en una frase continua en español
+   (ej. 'Jarvis, pon música en Spotify') sin falsos positivos ni consumo en silencio.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import re
+import time
+import unicodedata
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import sounddevice as sd
+
+from jarvis.config import VoiceConfig
+from jarvis.core.state import StateManager
+from jarvis.voice.audio import compute_rms
+from jarvis.voice.stt import LocalSTT
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class WakeEvent:
+    triggered: bool
+    inline_command: str = ""
+    source: str = ""  # "openwakeword" | "hybrid_stt" | "manual"
+    confidence: float = 0.0
+
+
+def _normalize_text(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.lower().strip())
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    return re.sub(r"[^\w\s]", " ", text).strip()
+
+
+def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
+    """Si la transcripción contiene la palabra de activación, devuelve el resto del comando (o '').
+
+    Retorna None si no se detectó la palabra de activación.
+    """
+    norm = _normalize_text(transcript)
+    if not norm:
+        return None
+
+    # Ordenar keywords de más largas a más cortas ("hey jarvis" antes que "jarvis")
+    sorted_kw = sorted({_normalize_text(k) for k in keywords if k.strip()}, key=len, reverse=True)
+    for kw in sorted_kw:
+        m = re.search(rf"\b{re.escape(kw)}\b", norm)
+        if m:
+            # Extraer la parte posterior en el texto original aproximado
+            tail = norm[m.end() :].strip()
+            return tail
+    return None
+
+
+class WakeWordDetector:
+    """Escucha continua ligera en segundo plano esperando 'Jarvis'."""
+
+    FRAME_SAMPLES = 1280  # 80 ms a 16 kHz (estándar openWakeWord)
+
+    def __init__(
+        self,
+        voice_config: VoiceConfig,
+        stt: LocalSTT,
+        state: StateManager,
+        oww_model_dir: Optional[Path] = None,
+    ) -> None:
+        self.voice_config = voice_config
+        self.cfg = voice_config.wake_word
+        self.stt = stt
+        self.state = state
+        self.oww_model_dir = oww_model_dir
+        self._oww_model = None
+        self._oww_key: str = "hey_jarvis"
+        self._noise_floor: float = float(self.cfg.min_rms_threshold) * 0.5
+
+    def load(self) -> None:
+        """Carga el modelo ONNX de openWakeWord (`hey_jarvis`) localmente."""
+        if self._oww_model is not None:
+            return
+        try:
+            from openwakeword.model import Model
+
+            model_paths: list[str] = []
+            if self.oww_model_dir and self.oww_model_dir.exists():
+                candidates = list(self.oww_model_dir.glob("*jarvis*.onnx"))
+                if candidates:
+                    model_paths = [str(candidates[0])]
+
+            kwargs: dict = {"inference_framework": "onnx"}
+            if model_paths:
+                kwargs["wakeword_models"] = model_paths
+            else:
+                kwargs["wakeword_models"] = ["hey_jarvis"]
+
+            # Si tenemos modelos base locales en oww_model_dir, usarlos
+            if self.oww_model_dir and (self.oww_model_dir / "melspectrogram.onnx").exists():
+                kwargs["melspec_model_path"] = str(self.oww_model_dir / "melspectrogram.onnx")
+            if self.oww_model_dir and (self.oww_model_dir / "embedding_model.onnx").exists():
+                kwargs["embedding_model_path"] = str(self.oww_model_dir / "embedding_model.onnx")
+
+            self._oww_model = Model(**kwargs)
+            keys = list(self._oww_model.models.keys())
+            if keys:
+                self._oww_key = keys[0]
+            logger.info("openWakeWord ONNX cargado correctamente (modelo: %s)", self._oww_key)
+        except Exception as exc:
+            logger.warning("No se pudo cargar openWakeWord (%s); usando modo VAD + STT local.", exc)
+            self._oww_model = None
+
+    def reset_buffer(self) -> None:
+        if self._oww_model is not None:
+            try:
+                self._oww_model.reset()
+            except Exception:
+                pass
+
+    def score_audio_clip(self, audio_int16: np.ndarray) -> float:
+        """Evalúa un clip de audio int16 (16 kHz) con openWakeWord y devuelve el score máximo."""
+        self.load()
+        if self._oww_model is None:
+            return 0.0
+        self.reset_buffer()
+        max_score = 0.0
+        n = len(audio_int16)
+        for i in range(0, n - self.FRAME_SAMPLES + 1, self.FRAME_SAMPLES):
+            chunk = audio_int16[i : i + self.FRAME_SAMPLES]
+            preds = self._oww_model.predict(chunk)
+            score = float(preds.get(self._oww_key, 0.0))
+            if score > max_score:
+                max_score = score
+        self.reset_buffer()
+        return max_score
+
+    @property
+    def current_rms_threshold(self) -> float:
+        return max(float(self.cfg.min_rms_threshold), self._noise_floor * self.cfg.energy_multiplier)
+
+    def wait_for_wake(self) -> WakeEvent:
+        """Bloquea con muy bajo consumo de CPU hasta detectar 'Jarvis', activación manual o parada."""
+        self.load()
+        self.reset_buffer()
+
+        audio_q: queue.Queue[np.ndarray] = queue.Queue(maxsize=64)
+
+        def _callback(indata, frames, time_info, status):
+            if status:
+                logger.debug("Wake stream status: %s", status)
+            try:
+                audio_q.put_nowait(indata[:, 0].copy())
+            except queue.Full:
+                pass
+
+        # Buffers para detección híbrida de "Jarvis" en español
+        in_speech = False
+        speech_frames: list[np.ndarray] = []
+        pre_roll: list[np.ndarray] = []
+        silence_frames = 0
+        # 0.7s de silencio tras una frase corta para verificar si dijo "Jarvis..."
+        hybrid_silence_needed = 9  # 9 * 80 ms = 720 ms
+        max_hybrid_frames = 75     # 6.0 s máximo para frase one-shot ("Jarvis, abre Spotify")
+
+        with sd.InputStream(
+            samplerate=self.voice_config.sample_rate,
+            channels=1,
+            dtype="int16",
+            blocksize=self.FRAME_SAMPLES,
+            device=self.voice_config.input_device,
+            callback=_callback,
+        ):
+            while not self.state.should_stop:
+                if self.state.consume_manual_trigger():
+                    return WakeEvent(triggered=True, inline_command="", source="manual", confidence=1.0)
+
+                if self.state.is_paused:
+                    # Vaciar cola mientras está pausado y dormir para 0% CPU
+                    while not audio_q.empty():
+                        try:
+                            audio_q.get_nowait()
+                        except queue.Empty:
+                            break
+                    time.sleep(0.15)
+                    continue
+
+                try:
+                    frame = audio_q.get(timeout=0.15)
+                except queue.Empty:
+                    continue
+
+                # 1. Evaluación continua ultraligera con openWakeWord ONNX (~0.5ms)
+                if self._oww_model is not None:
+                    preds = self._oww_model.predict(frame)
+                    score = float(preds.get(self._oww_key, 0.0))
+                    if score >= self.cfg.oww_threshold:
+                        logger.info("Wake word detectada por openWakeWord (score=%.3f)", score)
+                        self.reset_buffer()
+                        return WakeEvent(
+                            triggered=True,
+                            inline_command="",
+                            source="openwakeword",
+                            confidence=score,
+                        )
+
+                # 2. Seguimiento adaptativo de ruido ambiente + detección híbrida de "Jarvis"
+                rms = compute_rms(frame)
+                thresh = self.current_rms_threshold
+
+                if not in_speech:
+                    # Actualizar piso de ruido suavemente durante silencio
+                    if rms < thresh:
+                        self._noise_floor = 0.97 * self._noise_floor + 0.03 * rms
+
+                    pre_roll.append(frame)
+                    if len(pre_roll) > 4:
+                        pre_roll.pop(0)
+
+                    if self.cfg.mode == "hybrid" and rms >= thresh:
+                        in_speech = True
+                        speech_frames = list(pre_roll)
+                        silence_frames = 0
+                else:
+                    speech_frames.append(frame)
+                    if rms < thresh * 0.85:
+                        silence_frames += 1
+                    else:
+                        silence_frames = 0
+
+                    if silence_frames >= hybrid_silence_needed or len(speech_frames) >= max_hybrid_frames:
+                        # Verificar solo si el segmento tiene al menos 0.4s de audio
+                        if len(speech_frames) >= 5:
+                            clip = np.concatenate(speech_frames)
+                            transcript = self.stt.transcribe_pcm(
+                                clip,
+                                sample_rate=self.voice_config.sample_rate,
+                                fast=True,
+                                initial_prompt="Jarvis, Hey Jarvis, Oye Jarvis.",
+                            )
+                            logger.debug("Verificación híbrida escuchó: '%s'", transcript)
+                            cmd = extract_wake_command(transcript, self.cfg.keywords)
+                            if cmd is not None:
+                                logger.info(
+                                    "Wake word 'Jarvis' detectada en modo híbrido (comando directo: '%s')",
+                                    cmd,
+                                )
+                                self.reset_buffer()
+                                return WakeEvent(
+                                    triggered=True,
+                                    inline_command=cmd,
+                                    source="hybrid_stt",
+                                    confidence=0.9,
+                                )
+                        in_speech = False
+                        speech_frames = []
+                        silence_frames = 0
+
+        return WakeEvent(triggered=False)

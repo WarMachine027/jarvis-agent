@@ -1,0 +1,130 @@
+# ==============================================================================
+# JARVIS - Configuración del Asistente Personal 24/7 (100% Local)
+# ==============================================================================
+
+llm:
+  # Motor local Ollama (sin APIs externas)
+  base_url: "http://127.0.0.1:11434"
+  # Modelo abierto de Google con tool calling nativo y visión multimodal
+  model: "gemma4:e4b"
+  # Ventana de contexto optimizada para VRAM mínima (12288 = 12K tokens; sube a 16384 si deseas)
+  num_ctx: 12288
+  temperature: 0.15
+  # Pensamiento breve acotado (mejora precisión y evita alucinaciones al usar varias herramientas)
+  think: true
+  # Límite de tokens por paso (mantiene el pensamiento ágil en ~0.5-2s)
+  num_predict: 1024
+  # Máximo de pasos de herramientas por solicitud del usuario (permite exploración autónoma de apps)
+  max_agent_steps: 15
+  # Tiempo máximo por llamada al LLM (segundos)
+  timeout_seconds: 90
+  # Descarga automática de VRAM tras 90s sin uso -> 0 MB VRAM mientras juegas
+  keep_alive: "90s"
+  # false = no ocupa VRAM al iniciar Windows hasta que realmente llames a Jarvis
+  warmup_on_start: false
+
+voice:
+  language: "es"
+  # Índice del micrófono (null = micrófono predeterminado de Windows)
+  input_device: null
+  # Índice de salida de audio (null = altavoces/audífonos predeterminados)
+  output_device: null
+  sample_rate: 16000
+
+  wake_word:
+    # Modos: "hybrid" (openWakeWord + verificación rápida de "Jarvis" en español)
+    #        "openwakeword" (solo openWakeWord hey_jarvis, mínimo CPU)
+    mode: "hybrid"
+    keywords: ["jarvis", "yarvis", "harvis", "charvis", "jarbis", "hey jarvis", "oye jarvis"]
+    # Sensibilidad openWakeWord (0.1 = muy sensible, 0.8 = estricto)
+    oww_threshold: 0.45
+    # Umbral de energía del micrófono para detectar voz (auto-calibrado + multiplicador)
+    # Sube energy_multiplier (ej. 2.8) si hay mucho ruido de fondo; bájalo (ej. 1.6) si hablas suave.
+    energy_multiplier: 2.2
+    min_rms_threshold: 280
+    # Tiempo de silencio (segundos) para considerar que terminaste de hablar (permite pausas naturales)
+    silence_duration_sec: 2.2
+    # Duración máxima de un comando de voz (segundos)
+    max_command_sec: 30.0
+    # Reproducir tonos claros al empezar a escucharte y al terminar de escuchar
+    play_chimes: true
+    # Volumen de los tonos de aviso (0.2 a 1.0)
+    chime_volume: 0.55
+
+  stt:
+    # faster-whisper 100% local en CPU (evita competir por VRAM con Gemma 4)
+    model_size: "small"
+    device: "cpu"
+    compute_type: "int8"
+    beam_size: 3
+
+  tts:
+    # Motor de voz local (0 MB VRAM, corre en CPU):
+    #   "kokoro" = Kokoro-82M v1.0 (voz mucho más humana y expresiva, 24 kHz)
+    #   "piper"  = Piper TTS (respaldo ultraligero)
+    engine: "kokoro"
+    # Voces en español disponibles en Kokoro: "em_alex" (masculina natural), "ef_dora" (femenina natural)
+    kokoro_model: "models/kokoro/kokoro-v1.0.int8.onnx"
+    kokoro_voices: "models/kokoro/voices-v1.0.bin"
+    kokoro_voice: "em_alex"
+    kokoro_speed: 1.03
+    # Respaldo Piper TTS 100% offline en español
+    voice_model: "models/piper/es_MX-claude-high.onnx"
+    voice_config: "models/piper/es_MX-claude-high.onnx.json"
+    # Velocidad del habla para Piper (1.0 = normal, 0.9 = más rápido)
+    length_scale: 0.96
+    # Volumen de salida (0.1 a 1.5)
+    volume: 1.0
+
+browser:
+  # Usa Microsoft Edge instalado en Windows (no descarga navegadores extra)
+  channel: "msedge"
+  # Si abres Edge con el acceso directo "Edge con Jarvis (Rápido)" (puerto 9222), Jarvis se conecta en 30 ms
+  cdp_url: "http://127.0.0.1:9222"
+  # Perfil persistente (con sincronización Microsoft Edge habilitada para conservar sesiones y velocidad nativa)
+  user_data_dir: "data/browser_profile"
+  headless: false
+  default_search_engine: "https://duckduckgo.com/?q="
+  timeout_ms: 20000
+
+safety:
+  # Exigir confirmación verbal explícita antes de acciones sensibles
+  require_confirmation: true
+  # Tiempo máximo esperando tu confirmación verbal (segundos)
+  confirmation_timeout_sec: 15.0
+  # Palabras clave que confirman una acción sensible
+  confirm_phrases:
+    - "sí, confirma"
+    - "si, confirma"
+    - "sí confirma"
+    - "si confirma"
+    - "confirma"
+    - "confirmo"
+    - "sí confirmo"
+    - "si confirmo"
+    - "sí, adelante"
+    - "adelante"
+    - "autorizo"
+    - "sí, hazlo"
+  # Palabras clave que cancelan inmediatamente
+  cancel_phrases:
+    - "cancela"
+    - "cancelar"
+    - "no"
+    - "detente"
+    - "para"
+    - "olvídalo"
+    - "olvidalo"
+    - "abortar"
+
+ui:
+  # Mostrar ícono en la bandeja del sistema (system tray)
+  tray_enabled: true
+  # Notificaciones de Windows para eventos importantes
+  notifications_enabled: true
+
+logging:
+  level: "INFO"
+  file: "logs/jarvis.log"
+  max_bytes: 5242880
+  backup_count: 3
