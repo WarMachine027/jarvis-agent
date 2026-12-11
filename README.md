@@ -22,7 +22,7 @@ Agente de voz completamente offline para Windows 11 impulsado por **Google Gemma
 
 1. Clona este repositorio:
    ```powershell
-   git clone https://github.com/<TU_USUARIO>/jarvis-agent.git
+   git clone https://github.com/WarMachine027/jarvis-agent.git
    cd jarvis-agent
    ```
 2. Haz doble clic en **`install.bat`** (o ejecútalo desde PowerShell). Esto creará el entorno virtual `.venv`, instalará todas las dependencias, descargará los modelos locales de voz (Kokoro, Piper, openWakeWord, Whisper), descargará `gemma4:e4b` en Ollama y preparará tu plantilla de perfil.
@@ -33,7 +33,7 @@ Agente de voz completamente offline para Windows 11 impulsado por **Google Gemma
 
 ```powershell
 # 1. Clonar repositorio
-git clone https://github.com/<TU_USUARIO>/jarvis-agent.git
+git clone https://github.com/WarMachine027/jarvis-agent.git
 cd jarvis-agent
 
 # 2. Instalar Ollama y descargar el modelo local Google Gemma 4 E4B
