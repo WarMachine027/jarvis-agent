@@ -5,9 +5,17 @@ from __future__ import annotations
 import argparse
 import ctypes
 import os
+import subprocess
 import sys
 import traceback
 from pathlib import Path
+
+# Fijar AppUserModelID propio ANTES de inicializar cualquier UI/COM para que Windows 11
+# muestre el ícono mandala en la barra de tareas y nunca el ícono genérico de Python.
+try:
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Jarvis.Agent.Studio.1")
+except Exception:
+    pass
 
 # En pythonw.exe (sin consola), sys.stdout y sys.stderr son None; redirigir a devnull
 # evita que librerías como phonemizer/onnxruntime fallen al escribir logs.
@@ -36,6 +44,31 @@ def _acquire_single_instance_mutex(name: str = "Local\\JarvisLocalAssistantSingl
         return False
     _MUTEX_HANDLE = handle
     return True
+
+
+def _is_mutex_held(name: str) -> bool:
+    """Comprueba si otro proceso ya mantiene el mutex indicado (sin bloquear)."""
+    SYNCHRONIZE = 0x00100000
+    h = ctypes.windll.kernel32.OpenMutexW(SYNCHRONIZE, False, name)
+    if h:
+        ctypes.windll.kernel32.CloseHandle(h)
+        return True
+    return False
+
+
+def _ensure_background_voice_running(config_arg: str | None = None) -> None:
+    """Garantiza que el servicio de voz 24/7 con bandeja del sistema esté activo en segundo plano."""
+    if _is_mutex_held("Local\\JarvisLocalAssistantSingleton"):
+        return
+    try:
+        pyw = PROJECT_ROOT / ".venv" / "Scripts" / "pythonw.exe"
+        exe = str(pyw) if pyw.exists() else sys.executable
+        cmd = [exe, str(PROJECT_ROOT / "run_jarvis.py")]
+        if config_arg:
+            cmd.extend(["--config", config_arg])
+        subprocess.Popen(cmd, cwd=str(PROJECT_ROOT), creationflags=0x08000000)
+    except Exception:
+        pass
 
 
 def main() -> int:
@@ -75,6 +108,8 @@ def main() -> int:
         if not _acquire_single_instance_mutex("Local\\JarvisChatWindowSingleton"):
             print("La ventana de chat de Jarvis ya está abierta.")
             return 0
+        # La ventana textual es apoyo: asegurar que el servicio de voz 24/7 siga activo en segundo plano
+        _ensure_background_voice_running(args.config)
         app.run_chat_gui(config_path=args.config)
         return 0
 

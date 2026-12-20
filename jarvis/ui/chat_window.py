@@ -219,24 +219,59 @@ def _set_windows_app_id(app_id: str = "Jarvis.Agent.Studio.1") -> None:
         pass
 
 
+_HICON_CACHE: list[int] = []
+
+
+def _hex_to_colorref(hex_color: str) -> int:
+    """Convierte #RRGGBB a COLORREF Win32 (0x00BBGGRR)."""
+    s = (hex_color or "#090b10").lstrip("#")
+    if len(s) != 6:
+        return 0x00100B09
+    r, g, b = int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16)
+    return (b << 16) | (g << 8) | r
+
+
+def _get_root_hwnd(window: tk.Misc) -> int:
+    import ctypes
+
+    window.update_idletasks()
+    wid = window.winfo_id()
+    GA_ROOT = 2
+    hwnd = ctypes.windll.user32.GetAncestor(wid, GA_ROOT)
+    return hwnd or ctypes.windll.user32.GetParent(wid) or wid
+
+
 def _apply_windows_taskbar_icon(window: tk.Misc, ico_path: Path) -> None:
-    """Fuerza WM_SETICON (ICON_BIG y ICON_SMALL) en Windows 11 para barra de tareas y Alt+Tab."""
+    """Fuerza WM_SETICON y GCLP_HICON en Windows 11 para mostrar el logo mandala en barra de tareas y Alt+Tab."""
     if not ico_path.exists():
         return
     try:
         import ctypes
 
-        window.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(window.winfo_id()) or window.winfo_id()
+        hwnd = _get_root_hwnd(window)
+        user32 = ctypes.windll.user32
         IMAGE_ICON = 1
         LR_LOADFROMFILE = 0x0010
         WM_SETICON = 0x0080
-        hicon_big = ctypes.windll.user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
-        hicon_small = ctypes.windll.user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        GCLP_HICON = -14
+        GCLP_HICONSM = -34
+
+        user32.LoadImageW.restype = ctypes.c_void_p
+        hicon_big = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
+        hicon_small = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+
+        set_class_ptr = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
+        set_class_ptr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
+        set_class_ptr.restype = ctypes.c_void_p
+
         if hicon_big:
-            ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
+            _HICON_CACHE.append(int(hicon_big))
+            user32.SendMessageW(hwnd, WM_SETICON, 1, ctypes.c_void_p(hicon_big))
+            set_class_ptr(hwnd, GCLP_HICON, ctypes.c_void_p(hicon_big))
         if hicon_small:
-            ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
+            _HICON_CACHE.append(int(hicon_small))
+            user32.SendMessageW(hwnd, WM_SETICON, 0, ctypes.c_void_p(hicon_small))
+            set_class_ptr(hwnd, GCLP_HICONSM, ctypes.c_void_p(hicon_small))
     except Exception:
         pass
 
@@ -292,6 +327,7 @@ class _HoverTooltip:
                 wraplength=260,
             ).pack()
             tip.wm_geometry(f"+{x}+{y}")
+            _apply_dark_titlebar(tip, round_small=True)
             self._tip = tip
         except Exception:
             self._tip = None
@@ -306,12 +342,13 @@ class _HoverTooltip:
             self._tip = None
 
 
-def _make_info_badge(parent: tk.Misc, tooltip_text: str, bg: str = BG_SURFACE) -> tk.Label:
+def _make_info_badge(parent: tk.Misc, tooltip_text: str, bg: Optional[str] = None) -> tk.Label:
     """Pequeño ícono (i) interactivo con tooltip al pasar el mouse por encima."""
+    resolved_bg = BG_SURFACE if bg is None else bg
     lbl = tk.Label(
         parent,
         text="ⓘ",
-        bg=bg,
+        bg=resolved_bg,
         fg=FG_MUTED,
         font=("Segoe UI", 8, "bold"),
         cursor="question_arrow",
@@ -332,21 +369,31 @@ def _enable_dpi_awareness() -> None:
         pass
 
 
-def _apply_dark_titlebar(window: tk.Misc) -> None:
-    """Activa la barra de título oscura nativa de Windows 11."""
+def _apply_dark_titlebar(window: tk.Misc, round_small: bool = False) -> None:
+    """Activa barra de título oscura, esquinas redondeadas nativas y borde oscuro en Windows 11."""
     try:
         import ctypes
 
-        window.update_idletasks()
-        hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
-        val = ctypes.c_int(1)
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+        hwnd = _get_root_hwnd(window)
+        dwmapi = ctypes.windll.dwmapi
+        # DWMWA_USE_IMMERSIVE_DARK_MODE (20) = 1
+        dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+        # DWMWA_WINDOW_CORNER_PREFERENCE (33): 2 = DWMWCP_ROUND, 3 = DWMWCP_ROUNDSMALL
+        corner = ctypes.c_int(3 if round_small else 2)
+        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+        # DWMWA_BORDER_COLOR (34): borde oscuro del tema (elimina bordes claros de Windows)
+        border_col = ctypes.c_int(_hex_to_colorref(BORDER))
+        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
+        # DWMWA_CAPTION_COLOR (35): barra de título a juego con el tema elegido
+        caption_col = ctypes.c_int(_hex_to_colorref(BG_SURFACE))
+        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_col), ctypes.sizeof(caption_col))
     except Exception:
         pass
 
 
 class _ModernSlider(tk.Frame):
-    """Slider plano y uniforme con barra fina, acento dorado, thumb circular y valor numérico."""
+    """Slider plano y uniforme con barra fina, acento del tema, thumb circular y valor numérico visible."""
 
     def __init__(
         self,
@@ -356,29 +403,21 @@ class _ModernSlider(tk.Frame):
         to: float = 1.0,
         resolution: float = 0.05,
         fmt: str = "{:.2f}",
-        bg: str = BG_SURFACE,
+        bg: Optional[str] = None,
         height: int = 24,
     ) -> None:
-        super().__init__(parent, bg=bg)
+        resolved_bg = BG_SURFACE if bg is None else bg
+        super().__init__(parent, bg=resolved_bg)
         self.var = variable
         self.from_ = float(from_)
         self.to = float(to)
         self.resolution = float(resolution)
         self.fmt = fmt
-        self._bg = bg
+        self._bg = resolved_bg
         self._pad_x = 8
         self._height = height
 
-        self.canvas = tk.Canvas(
-            self,
-            height=height,
-            bg=bg,
-            highlightthickness=0,
-            bd=0,
-            cursor="hand2",
-        )
-        self.canvas.pack(side=tk.LEFT, fill=tk.X, expand=True)
-
+        # Empaquetar PRIMERO el badge numérico a la derecha para que el canvas nunca lo oculte
         self.val_lbl = tk.Label(
             self,
             text=fmt.format(self._clamp(float(variable.get()))),
@@ -389,10 +428,21 @@ class _ModernSlider(tk.Frame):
             anchor="center",
             highlightthickness=1,
             highlightbackground=BORDER,
-            padx=3,
+            padx=4,
             pady=1,
         )
         self.val_lbl.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.canvas = tk.Canvas(
+            self,
+            width=100,
+            height=height,
+            bg=resolved_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.canvas.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self.canvas.bind("<Configure>", lambda _e: self._draw())
         self.canvas.bind("<Button-1>", self._on_pointer)
@@ -455,18 +505,20 @@ class _ModernToggle(tk.Frame):
         text: str,
         variable: tk.BooleanVar,
         command: Optional[Callable[[], None]] = None,
-        bg: str = BG_SURFACE,
-        fg: str = FG_SECONDARY,
+        bg: Optional[str] = None,
+        fg: Optional[str] = None,
         font: tuple[Any, ...] = ("Segoe UI", 8),
     ) -> None:
-        super().__init__(parent, bg=bg, cursor="hand2")
+        resolved_bg = BG_SURFACE if bg is None else bg
+        resolved_fg = FG_SECONDARY if fg is None else fg
+        super().__init__(parent, bg=resolved_bg, cursor="hand2")
         self.var = variable
         self.command = command
-        self._bg = bg
+        self._bg = resolved_bg
 
-        self.canvas = tk.Canvas(self, width=32, height=18, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        self.canvas = tk.Canvas(self, width=32, height=18, bg=resolved_bg, highlightthickness=0, bd=0, cursor="hand2")
         self.canvas.pack(side=tk.LEFT, padx=(0, 7))
-        self.label = tk.Label(self, text=text, bg=bg, fg=fg, font=font, cursor="hand2")
+        self.label = tk.Label(self, text=text, bg=resolved_bg, fg=resolved_fg, font=font, cursor="hand2")
         self.label.pack(side=tk.LEFT)
 
         for w in (self, self.canvas, self.label):
@@ -609,8 +661,10 @@ class JarvisChatWindow:
         png_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_logo.png"
         if ico_path.exists():
             try:
-                self.root.iconbitmap(str(ico_path))
-                self.root.after(60, lambda p=ico_path: _apply_windows_taskbar_icon(self.root, p))
+                self.root.iconbitmap(default=str(ico_path))
+                self.root.bind("<Map>", lambda _e, p=ico_path: _apply_windows_taskbar_icon(self.root, p), add="+")
+                self.root.after(120, lambda p=ico_path: _apply_windows_taskbar_icon(self.root, p))
+                self.root.after(500, lambda p=ico_path: _apply_windows_taskbar_icon(self.root, p))
             except Exception:
                 pass
         if png_path.exists():
@@ -620,9 +674,6 @@ class JarvisChatWindow:
                 im_raw = Image.open(png_path).convert("RGBA")
                 im = im_raw.resize((36, 36), Image.Resampling.LANCZOS)
                 self._logo_photo = ImageTk.PhotoImage(im)
-                im_tb = im_raw.resize((64, 64), Image.Resampling.LANCZOS)
-                self._taskbar_photo = ImageTk.PhotoImage(im_tb)
-                self.root.iconphoto(True, self._taskbar_photo)
             except Exception as exc:
                 logger.debug("No se pudo cargar jarvis_logo.png: %s", exc)
 
@@ -643,23 +694,42 @@ class JarvisChatWindow:
             fieldbackground=BG_INPUT,
             font=("Segoe UI", 9),
         )
-        style.configure("TFrame", background=BG_SIDEBAR)
+        style.configure("TFrame", background=BG_SIDEBAR, bordercolor=BG_SIDEBAR, lightcolor=BG_SIDEBAR, darkcolor=BG_SIDEBAR)
         style.configure("TLabel", background=BG_SIDEBAR, foreground=FG_PRIMARY)
         style.configure("Muted.TLabel", background=BG_SIDEBAR, foreground=FG_MUTED, font=("Segoe UI", 8))
         style.configure("Section.TLabel", background=BG_SIDEBAR, foreground=FG_PRIMARY, font=("Segoe UI", 9, "bold"))
-        style.configure("TNotebook", background=BG_SIDEBAR, borderwidth=0, tabmargins=(6, 6, 6, 0))
+        # Eliminar completamente el reborde blanco 3D del tema 'clam' en TNotebook y sus pestañas
+        style.layout("TNotebook", [("TNotebook.client", {"sticky": "nswe"})])
+        style.configure(
+            "TNotebook",
+            background=BG_SIDEBAR,
+            bordercolor=BG_SIDEBAR,
+            lightcolor=BG_SIDEBAR,
+            darkcolor=BG_SIDEBAR,
+            borderwidth=0,
+            relief="flat",
+            tabmargins=(6, 6, 6, 0),
+        )
         style.configure(
             "TNotebook.Tab",
             background=BG_SIDEBAR,
             foreground=FG_MUTED,
-            padding=(11, 7),
+            bordercolor=BG_SIDEBAR,
+            lightcolor=BG_SIDEBAR,
+            darkcolor=BG_SIDEBAR,
+            focuscolor=BG_SURFACE,
+            padding=(10, 7),
             borderwidth=0,
+            relief="flat",
             font=("Segoe UI", 8, "bold"),
         )
         style.map(
             "TNotebook.Tab",
             background=[("selected", BG_SURFACE), ("active", BG_ELEVATED)],
             foreground=[("selected", ACCENT_TEXT), ("active", FG_PRIMARY)],
+            bordercolor=[("selected", BG_SURFACE), ("active", BG_ELEVATED)],
+            lightcolor=[("selected", BG_SURFACE), ("active", BG_ELEVATED)],
+            darkcolor=[("selected", BG_SURFACE), ("active", BG_ELEVATED)],
         )
         style.configure(
             "TCombobox",
@@ -708,22 +778,26 @@ class JarvisChatWindow:
         parent: tk.Misc,
         text: str,
         command: Any,
-        bg: str = BG_ELEVATED,
-        fg: str = FG_PRIMARY,
-        hover_bg: str = BG_HOVER,
-        border_color: str = BORDER,
+        bg: Optional[str] = None,
+        fg: Optional[str] = None,
+        hover_bg: Optional[str] = None,
+        border_color: Optional[str] = None,
         font: tuple[Any, ...] = ("Segoe UI", 8, "bold"),
         padx: int = 10,
         pady: int = 5,
     ) -> tk.Button:
+        r_bg = BG_ELEVATED if bg is None else bg
+        r_fg = FG_PRIMARY if fg is None else fg
+        r_hover = BG_HOVER if hover_bg is None else hover_bg
+        r_border = BORDER if border_color is None else border_color
         btn = tk.Button(
             parent,
             text=text,
             command=command,
-            bg=bg,
-            fg=fg,
-            activebackground=hover_bg,
-            activeforeground=fg,
+            bg=r_bg,
+            fg=r_fg,
+            activebackground=r_hover,
+            activeforeground=r_fg,
             disabledforeground=FG_MUTED,
             relief=tk.FLAT,
             bd=0,
@@ -732,10 +806,10 @@ class JarvisChatWindow:
             padx=padx,
             pady=pady,
             highlightthickness=1,
-            highlightbackground=border_color,
+            highlightbackground=r_border,
         )
-        btn.bind("<Enter>", lambda _e: btn.cget("state") != tk.DISABLED and btn.config(bg=hover_bg))
-        btn.bind("<Leave>", lambda _e: btn.config(bg=bg))
+        btn.bind("<Enter>", lambda _e: btn.cget("state") != tk.DISABLED and btn.config(bg=r_hover))
+        btn.bind("<Leave>", lambda _e: btn.config(bg=r_bg))
         return btn
 
     def _make_primary_btn(self, parent: tk.Misc, text: str, command: Any, padx: int = 12, pady: int = 5) -> tk.Button:
@@ -802,12 +876,13 @@ class JarvisChatWindow:
         return inner
 
     def _make_label_with_info(
-        self, parent: tk.Misc, text: str, info: str, bg: str = BG_SURFACE
+        self, parent: tk.Misc, text: str, info: str, bg: Optional[str] = None
     ) -> tk.Frame:
-        row = tk.Frame(parent, bg=bg)
-        tk.Label(row, text=text, bg=bg, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT)
+        r_bg = BG_SURFACE if bg is None else bg
+        row = tk.Frame(parent, bg=r_bg)
+        tk.Label(row, text=text, bg=r_bg, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT)
         if info:
-            _make_info_badge(row, info, bg=bg).pack(side=tk.LEFT, padx=(3, 0))
+            _make_info_badge(row, info, bg=r_bg).pack(side=tk.LEFT, padx=(3, 0))
         return row
 
     def _make_toggle_with_info(
@@ -817,20 +892,23 @@ class JarvisChatWindow:
         variable: tk.BooleanVar,
         info: str,
         command: Optional[Callable[[], None]] = None,
-        bg: str = BG_SURFACE,
+        bg: Optional[str] = None,
     ) -> tk.Frame:
-        row = tk.Frame(parent, bg=bg)
-        _ModernToggle(row, text, variable, command=command, bg=bg).pack(side=tk.LEFT)
+        r_bg = BG_SURFACE if bg is None else bg
+        row = tk.Frame(parent, bg=r_bg)
+        _ModernToggle(row, text, variable, command=command, bg=r_bg).pack(side=tk.LEFT)
         if info:
-            _make_info_badge(row, info, bg=bg).pack(side=tk.LEFT, padx=(4, 0))
+            _make_info_badge(row, info, bg=r_bg).pack(side=tk.LEFT, padx=(4, 0))
         return row
 
-    def _make_pill(self, parent: tk.Misc, text: str, bg: str = BG_ELEVATED, fg: str = FG_SECONDARY) -> tk.Label:
+    def _make_pill(self, parent: tk.Misc, text: str, bg: Optional[str] = None, fg: Optional[str] = None) -> tk.Label:
+        r_bg = BG_ELEVATED if bg is None else bg
+        r_fg = FG_SECONDARY if fg is None else fg
         return tk.Label(
             parent,
             text=text,
-            bg=bg,
-            fg=fg,
+            bg=r_bg,
+            fg=r_fg,
             font=("Segoe UI", 8, "bold"),
             padx=9,
             pady=3,
