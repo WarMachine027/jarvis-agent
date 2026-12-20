@@ -126,6 +126,14 @@ class SkillsConfig(BaseModel):
     active_skills: list[str] = Field(default_factory=list)
 
 
+class MCPConfig(BaseModel):
+    enabled: bool = True
+    config_file: str = "mcp_config.json"
+    inherit_global_config: bool = True
+    extra_configs: list[str] = Field(default_factory=list)
+    connect_timeout_sec: float = 12.0
+
+
 class UIConfig(BaseModel):
     tray_enabled: bool = True
     notifications_enabled: bool = True
@@ -145,6 +153,7 @@ class JarvisConfig(BaseModel):
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
+    mcp: MCPConfig = Field(default_factory=MCPConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "ejemplo-filesystem": {
+      "disabled": true,
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Users\\TU_USUARIO\\Desktop"]
+    },
+    "ejemplo-remoto": {
+      "disabled": true,
+      "url": "https://tu-servidor-mcp.com/mcp"
+    }
+  }
+}

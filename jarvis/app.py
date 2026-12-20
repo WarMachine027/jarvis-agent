@@ -19,6 +19,7 @@ from jarvis.core.state import AgentState, StateManager
 from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
 from jarvis.tools.desktop import register_desktop_tools
 from jarvis.tools.files import register_file_tools
+from jarvis.tools.mcp_bridge import MCPBridge, register_mcp_meta_tools
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.spotify import register_spotify_tools
 from jarvis.tools.system_power import register_system_power_tools
@@ -95,6 +96,12 @@ class JarvisApplication:
         register_system_power_tools(self.registry)
         register_memory_tools(self.registry, self.memory)
         register_skill_tools(self.registry, self.skills)
+        self.mcp = MCPBridge(config=config.mcp)
+        register_mcp_meta_tools(self.registry, self.mcp)
+        try:
+            self.mcp.start_and_register(self.registry)
+        except Exception:
+            logger.exception("Error inicializando MCPBridge; Jarvis continuará con herramientas locales.")
         self._pending_vram_unload = False
         self.registry.register(
             ToolSpec(
@@ -335,6 +342,8 @@ class JarvisApplication:
         self.state.request_stop()
         if self.tts:
             self.tts.stop()
+        if hasattr(self, "mcp") and self.mcp is not None:
+            self.mcp.close()
         self.browser.close()
         if self.tray:
             self.tray.stop()

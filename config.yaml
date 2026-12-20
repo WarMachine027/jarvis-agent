@@ -125,6 +125,14 @@ skills:
     - "data/skills"
   active_skills: []
 
+mcp:
+  # Conecta automáticamente servidores MCP declarados en mcp_config.json y ~/.gemini/config/mcp_config.json
+  enabled: true
+  config_file: "mcp_config.json"
+  inherit_global_config: true
+  extra_configs: []
+  connect_timeout_sec: 12.0
+
 ui:
   # Mostrar ícono en la bandeja del sistema (system tray)
   tray_enabled: true

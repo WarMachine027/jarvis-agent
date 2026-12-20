@@ -10,6 +10,7 @@ __pycache__/
 models/
 
 # Datos privados, sesiones del navegador y memoria personal del usuario
+mcp_config.json
 data/browser_profile/
 data/memory/user_profile.md
 data/memory/learned_facts.json
