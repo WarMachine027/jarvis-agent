@@ -6,11 +6,12 @@ import base64
 import logging
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from jarvis.config import JarvisConfig
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.memory import MemoryManager
+from jarvis.core.skills import SkillManager
 from jarvis.core.state import AgentState, StateManager
 from jarvis.tools.registry import ToolRegistry
 
@@ -20,10 +21,11 @@ SYSTEM_PROMPT = """Eres Jarvis, asistente personal de ingeniería y productivida
 
 {user_profile_block}
 {active_gem_block}
+{skills_block}
 {playbooks_block}
 
 Reglas obligatorias:
-1. ACCESO TOTAL Y EJECUCIÓN SIN EXCUSAS: el usuario te ha dado autorización completa sobre su PC para leer, escribir, adaptar y reenviar mensajes en WhatsApp, ejecutar comandos de PowerShell/Python (`run_powershell`), crear/editar/copiar/mover archivos, usar el portapapeles, controlar cualquier app del escritorio y navegar en Edge. NUNCA digas "no puedo" o "no tengo esa capacidad" si puedes resolverlo con tus herramientas (PowerShell, archivos, visión, clics o navegador).
+1. ACCESO TOTAL Y EJECUCIÓN SIN EXCUSAS: el usuario te ha dado autorización completa sobre su PC para leer, escribir, adaptar y reenviar mensajes en WhatsApp, ejecutar comandos de PowerShell/Python (`run_powershell`), crear/editar/copiar/mover archivos, buscar archivos (`search_files`), buscar en la web (`web_search`/`fetch_url`), usar el portapapeles, controlar cualquier app del escritorio, navegar en Edge y acceder a todas las skills de Antigravity/plugins (`list_skills`/`search_skills`/`read_skill`/`read_skill_resource`/`activate_skill`). NUNCA digas "no puedo" o "no tengo esa capacidad" si puedes resolverlo con tus herramientas.
 2. CERO PLACEHOLDERS Y CERO MENTIRAS:
    - NUNCA envíes marcadores de posición como "[Mensaje de presentación]" o "[Texto aquí]". Escribe SIEMPRE el texto completo real.
    - NUNCA afirmes que completaste una acción a menos que la herramienta haya devuelto `ok: true` en este turno.
@@ -55,12 +57,14 @@ class JarvisAgent:
         tools: ToolRegistry,
         state: StateManager,
         memory: Optional[MemoryManager] = None,
+        skills: Optional[SkillManager] = None,
     ) -> None:
         self.config = config
         self.llm = llm
         self.tools = tools
         self.state = state
         self.memory = memory
+        self.skills = skills
         self.history: list[dict[str, Any]] = []
         self._last_sent_whatsapp: str = ""
         self._max_history_turns = 10
@@ -73,6 +77,7 @@ class JarvisAgent:
         now = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
         user_profile_block = ""
         active_gem_block = ""
+        skills_block = ""
         playbooks_block = ""
 
         if self.memory is not None:
@@ -85,6 +90,12 @@ class JarvisAgent:
             pbs = self.memory.get_playbooks_index(max_items=8)
             if pbs:
                 playbooks_block = f"\n=== PROCEDIMIENTOS APRENDIDOS DE APPS ===\n{pbs}"
+        if self.skills is not None:
+            s_idx = self.skills.get_skills_summary_index(max_items=30)
+            s_act = self.skills.get_active_skills_prompt(max_chars=2400)
+            parts = [p for p in (s_idx, s_act) if p]
+            if parts:
+                skills_block = "\n=== SKILLS DE ANTIGRAVITY Y PLUGINS ===\n" + "\n\n".join(parts)
         if self._last_sent_whatsapp:
             playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP ===\n{self._last_sent_whatsapp}"
 
@@ -94,19 +105,32 @@ class JarvisAgent:
                 now=now,
                 user_profile_block=user_profile_block,
                 active_gem_block=active_gem_block,
+                skills_block=skills_block,
                 playbooks_block=playbooks_block,
             ),
         }
         trimmed = self.history[-(self._max_history_turns * 2) :]
         return [system_msg, *trimmed, {"role": "user", "content": user_text}]
 
-    def run(self, user_text: str) -> str:
+    def run(
+        self,
+        user_text: str,
+        on_event: Optional[Callable[[str, dict[str, Any]], None]] = None,
+    ) -> str:
         """Procesa una instrucción del usuario ejecutando las herramientas necesarias."""
         user_text = user_text.strip()
         if not user_text:
             return ""
 
+        def _emit(kind: str, payload: dict[str, Any]) -> None:
+            if on_event is not None:
+                try:
+                    on_event(kind, payload)
+                except Exception:
+                    pass
+
         self.state.set_state(AgentState.THINKING, f"Procesando: {user_text[:60]}")
+        _emit("status", {"state": "thinking", "detail": f"Procesando: {user_text[:60]}"})
         messages = self._build_messages(user_text)
         tool_schemas = self.tools.list_schemas()
 
@@ -117,12 +141,16 @@ class JarvisAgent:
         for step in range(1, max_steps + 1):
             logger.info("Paso agéntico %d/%d", step, max_steps)
             self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
+            _emit("status", {"state": "thinking", "detail": f"Razonando (paso {step}/{max_steps})..."})
 
             try:
                 resp = self.llm.chat(messages=messages, tools=tool_schemas)
             except Exception as exc:
                 logger.exception("Fallo al consultar el modelo local Ollama")
                 return f"Tuve un problema al comunicarme con el modelo local: {exc}"
+
+            if resp.thinking:
+                _emit("thinking", {"step": step, "text": resp.thinking})
 
             if not resp.tool_calls:
                 final_reply = resp.content or "Listo, tarea completada."
@@ -147,7 +175,9 @@ class JarvisAgent:
 
             for tc in resp.tool_calls:
                 self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
+                _emit("tool_call", {"name": tc.name, "arguments": tc.arguments})
                 result = self.tools.execute(tc.name, tc.arguments)
+                _emit("tool_result", {"name": tc.name, "ok": result.ok, "preview": str(result.output)[:240]})
                 # Guardar el último mensaje de WhatsApp enviado en memoria interna limpia (sin contaminar el historial con sintaxis de herramientas)
                 if tc.name == "whatsapp_write_message" and result.ok and tc.arguments.get("message"):
                     dest = tc.arguments.get("contact_name") or "chat abierto"

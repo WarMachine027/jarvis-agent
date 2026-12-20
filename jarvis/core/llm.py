@@ -94,6 +94,54 @@ class LocalLLMClient:
             logger.error("Error listando modelos Ollama: %s", exc)
             return False
 
+    def list_models(self) -> list[dict[str, Any]]:
+        """Devuelve la lista de modelos instalados en el servidor local Ollama."""
+        try:
+            r = httpx.get(f"{self.config.base_url}/api/tags", timeout=5.0)
+            r.raise_for_status()
+            data = r.json()
+            result: list[dict[str, Any]] = []
+            for m in data.get("models", []):
+                size_bytes = m.get("size") or 0
+                result.append(
+                    {
+                        "name": m.get("name", ""),
+                        "size_gb": round(size_bytes / (1024**3), 2) if size_bytes else 0.0,
+                        "modified_at": m.get("modified_at", ""),
+                    }
+                )
+            return result
+        except Exception as exc:
+            logger.warning("No se pudo listar modelos Ollama: %s", exc)
+            return []
+
+    def get_running_models(self) -> list[dict[str, Any]]:
+        """Consulta qué modelos están actualmente cargados en VRAM (/api/ps)."""
+        try:
+            r = httpx.get(f"{self.config.base_url}/api/ps", timeout=4.0)
+            r.raise_for_status()
+            data = r.json()
+            result: list[dict[str, Any]] = []
+            for m in data.get("models", []):
+                vram_bytes = m.get("size_vram") or 0
+                result.append(
+                    {
+                        "name": m.get("name", ""),
+                        "vram_gb": round(vram_bytes / (1024**3), 2) if vram_bytes else 0.0,
+                        "expires_at": m.get("expires_at", ""),
+                    }
+                )
+            return result
+        except Exception:
+            return []
+
+    def reload_client(self) -> None:
+        """Recrea el cliente HTTP de Ollama con la configuración actual."""
+        self.client = ollama.Client(host=self.config.base_url, timeout=self.config.timeout_seconds)
+
+    def set_model(self, model_name: str) -> None:
+        self.config.model = model_name.strip()
+
     def warmup(self) -> bool:
         """Precalienta el modelo en VRAM al iniciar para eliminar esperas en el primer comando."""
         t0 = time.monotonic()

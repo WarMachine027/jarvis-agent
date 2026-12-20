@@ -117,11 +117,21 @@ safety:
     - "olvidalo"
     - "abortar"
 
+skills:
+  enabled: true
+  roots:
+    - "~/.gemini/antigravity/builtin/skills"
+    - "~/.gemini/config/plugins"
+    - "data/skills"
+  active_skills: []
+
 ui:
   # Mostrar ícono en la bandeja del sistema (system tray)
   tray_enabled: true
   # Notificaciones de Windows para eventos importantes
   notifications_enabled: true
+  # Leer respuestas en voz alta dentro de la ventana de chat por defecto
+  chat_speak_replies: false
 
 logging:
   level: "INFO"

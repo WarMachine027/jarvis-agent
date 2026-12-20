@@ -114,9 +114,22 @@ class SafetyConfig(BaseModel):
     )
 
 
+class SkillsConfig(BaseModel):
+    enabled: bool = True
+    roots: list[str] = Field(
+        default_factory=lambda: [
+            "~/.gemini/antigravity/builtin/skills",
+            "~/.gemini/config/plugins",
+            "data/skills",
+        ]
+    )
+    active_skills: list[str] = Field(default_factory=list)
+
+
 class UIConfig(BaseModel):
     tray_enabled: bool = True
     notifications_enabled: bool = True
+    chat_speak_replies: bool = False
 
 
 class LoggingConfig(BaseModel):
@@ -131,11 +144,12 @@ class JarvisConfig(BaseModel):
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
+    skills: SkillsConfig = Field(default_factory=SkillsConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 
     def resolve_path(self, rel_or_abs: str | Path) -> Path:
-        p = Path(rel_or_abs)
+        p = Path(rel_or_abs).expanduser()
         if p.is_absolute():
             return p
         return (PROJECT_ROOT / p).resolve()
@@ -148,3 +162,13 @@ def load_config(config_path: str | Path | None = None) -> JarvisConfig:
     with path.open("r", encoding="utf-8") as f:
         raw = yaml.safe_load(f) or {}
     return JarvisConfig.model_validate(raw)
+
+
+def save_config(config: JarvisConfig, config_path: str | Path | None = None) -> Path:
+    """Guarda la configuración actual en config.yaml conservando una estructura limpia."""
+    path = Path(config_path) if config_path else PROJECT_ROOT / "config.yaml"
+    data = config.model_dump(mode="python")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+    return path

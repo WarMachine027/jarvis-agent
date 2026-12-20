@@ -23,12 +23,12 @@ from jarvis.voice.audio import list_audio_devices
 _MUTEX_HANDLE = None
 
 
-def _acquire_single_instance_mutex() -> bool:
+def _acquire_single_instance_mutex(name: str = "Local\\JarvisLocalAssistantSingleton") -> bool:
     """Evita abrir múltiples instancias simultáneas de Jarvis en segundo plano."""
     global _MUTEX_HANDLE
     ERROR_ALREADY_EXISTS = 183
     kernel32 = ctypes.windll.kernel32
-    handle = kernel32.CreateMutexW(None, False, "Local\\JarvisLocalAssistantSingleton")
+    handle = kernel32.CreateMutexW(None, False, name)
     if not handle:
         return True
     if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
@@ -42,6 +42,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Jarvis - Asistente personal 24/7 100% local para Windows 11")
     parser.add_argument("--config", type=str, default=None, help="Ruta a config.yaml alternativo")
     parser.add_argument("--cli", action="store_true", help="Ejecutar en modo texto interactivo en consola")
+    parser.add_argument("--chat", action="store_true", help="Abrir ventana de chat por texto y panel de control")
     parser.add_argument("--no-tray", action="store_true", help="Ejecutar modo voz en consola sin ícono de bandeja")
     parser.add_argument(
         "--setup-browser",
@@ -68,6 +69,13 @@ def main() -> int:
 
     if args.setup_browser:
         app.run_setup_browser()
+        return 0
+
+    if args.chat:
+        if not _acquire_single_instance_mutex("Local\\JarvisChatWindowSingleton"):
+            print("La ventana de chat de Jarvis ya está abierta.")
+            return 0
+        app.run_chat_gui(config_path=args.config)
         return 0
 
     if args.cli:

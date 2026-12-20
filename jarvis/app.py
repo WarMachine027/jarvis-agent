@@ -14,6 +14,7 @@ from jarvis.core.agent import JarvisAgent
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.memory import MemoryManager, register_memory_tools
 from jarvis.core.safety import ConfirmationGuard, evaluate_confirmation_reply
+from jarvis.core.skills import SkillManager, register_skill_tools
 from jarvis.core.state import AgentState, StateManager
 from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
 from jarvis.tools.desktop import register_desktop_tools
@@ -21,6 +22,7 @@ from jarvis.tools.files import register_file_tools
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.spotify import register_spotify_tools
 from jarvis.tools.system_power import register_system_power_tools
+from jarvis.tools.web_access import register_web_and_search_tools
 from jarvis.tools.windows_apps import register_windows_tools
 from jarvis.ui.tray import JarvisTray
 from jarvis.voice.audio import play_chime, record_command
@@ -75,8 +77,9 @@ class JarvisApplication:
             confirm_callback=self._cli_confirm if cli_mode else self._voice_confirm,
         )
 
-        # 3. Memoria persistente + Gems + Navegador persistente Edge + Registro de herramientas
+        # 3. Memoria persistente + Skills de Antigravity + Gems + Navegador persistente Edge + Registro de herramientas
         self.memory = MemoryManager(memory_dir=config.resolve_path("data/memory"))
+        self.skills = SkillManager(config=config.skills, app_config=config)
         self.browser = PersistentBrowserManager(
             config=config.browser,
             profile_dir=config.resolve_path(config.browser.user_data_dir),
@@ -88,8 +91,10 @@ class JarvisApplication:
         register_desktop_tools(self.registry)
         register_browser_tools(self.registry, self.browser)
         register_file_tools(self.registry)
+        register_web_and_search_tools(self.registry)
         register_system_power_tools(self.registry)
         register_memory_tools(self.registry, self.memory)
+        register_skill_tools(self.registry, self.skills)
         self._pending_vram_unload = False
         self.registry.register(
             ToolSpec(
@@ -115,6 +120,7 @@ class JarvisApplication:
             tools=self.registry,
             state=self.state,
             memory=self.memory,
+            skills=self.skills,
         )
 
         # 5. Subsistema de voz (solo cargado en modo voz)
@@ -383,6 +389,13 @@ class JarvisApplication:
             pass
         finally:
             self.shutdown()
+
+    def run_chat_gui(self, config_path: str | Path | None = None) -> None:
+        setup_logging(self.config, verbose_console=False)
+        from jarvis.ui.chat_window import JarvisChatWindow
+
+        win = JarvisChatWindow(app=self, config_path=config_path)
+        win.run()
 
     def run_setup_browser(self) -> None:
         setup_logging(self.config, verbose_console=True)

@@ -110,6 +110,15 @@ class JarvisTray:
     def _open_folder(self, icon, item) -> None:
         subprocess.Popen(["explorer.exe", str(PROJECT_ROOT)])
 
+    def _open_chat_window(self, icon, item) -> None:
+        vbs = PROJECT_ROOT / "start_jarvis_chat.vbs"
+        if vbs.exists():
+            subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT))
+        else:
+            py = PROJECT_ROOT / ".venv" / "Scripts" / "pythonw.exe"
+            exe = str(py) if py.exists() else "pythonw.exe"
+            subprocess.Popen([exe, str(PROJECT_ROOT / "run_jarvis.py"), "--chat"], cwd=str(PROJECT_ROOT))
+
     def _open_gems_folder(self, icon, item) -> None:
         subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "data" / "memory")])
 
@@ -133,6 +142,7 @@ class JarvisTray:
                 enabled=False,
             ),
             pystray.Menu.SEPARATOR,
+            pystray.MenuItem("Abrir chat y panel de control", self._open_chat_window),
             pystray.MenuItem("Hablar ahora (activar)", self._talk_now),
             pystray.MenuItem(
                 lambda item: "Reanudar escucha" if self.state.is_paused else "Pausar escucha",
