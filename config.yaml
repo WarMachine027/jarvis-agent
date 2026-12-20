@@ -1,5 +1,19 @@
 identity:
   name: Jarvis
+theme:
+  preset: Ámbar Mandala
+  accent: '#f59e0b'
+  bg_main: '#090b10'
+  bg_surface: '#0e1118'
+  bg_card: '#141822'
+  state_listening: '#22c55e'
+  state_recording: '#0ea5e9'
+  state_thinking: '#a855f7'
+  state_executing: '#f59e0b'
+  state_speaking: '#14b8a6'
+  state_confirming: '#eab308'
+  state_paused: '#71717a'
+  state_error: '#ef4444'
 llm:
   base_url: http://127.0.0.1:11434
   model: gemma4:e4b
@@ -7,7 +21,7 @@ llm:
   temperature: 0.15
   think: true
   num_predict: 1024
-  max_agent_steps: 15
+  max_agent_steps: 5
   timeout_seconds: 90
   keep_alive: 90s
   warmup_on_start: true
@@ -26,6 +40,9 @@ voice:
     - jarbis
     - hey jarvis
     - oye jarvis
+    - despierta
+    - buenos dias
+    - buenas tardes
     oww_threshold: 0.45
     energy_multiplier: 2.2
     min_rms_threshold: 280
@@ -39,13 +56,15 @@ voice:
     compute_type: int8
     beam_size: 3
   tts:
-    engine: kokoro
+    engine: piper
     kokoro_model: models/kokoro/kokoro-v1.0.int8.onnx
     kokoro_voices: models/kokoro/voices-v1.0.bin
-    kokoro_voice: em_alex
+    kokoro_voice: am_michael
     kokoro_speed: 1.03
     voice_model: models/piper/es_MX-claude-high.onnx
     voice_config: models/piper/es_MX-claude-high.onnx.json
+    sapi_voice: ''
+    edge_voice: es-MX-JorgeNeural
     length_scale: 0.96
     volume: 1.0
 browser:

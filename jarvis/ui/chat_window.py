@@ -27,10 +27,10 @@ import tkinter as tk
 import webbrowser
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, messagebox, scrolledtext, ttk
+from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from jarvis.config import PROJECT_ROOT, save_config
+from jarvis.config import PROJECT_ROOT, ThemeConfig, save_config
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.voice.audio import list_audio_devices, record_command
 from jarvis.voice.tts_installer import (
@@ -76,6 +76,251 @@ RED_SOFT = "#2a1118"
 RED_HOVER = "#be123c"
 VIOLET = "#a78bfa"
 BLUE_INFO = "#60a5fa"
+
+THEME_PRESETS: dict[str, dict[str, str]] = {
+    "Ámbar Mandala": {
+        "accent": "#f59e0b",
+        "bg_main": "#090b10",
+        "bg_surface": "#0e1118",
+        "bg_card": "#141822",
+        "state_listening": "#22c55e",
+        "state_recording": "#0ea5e9",
+        "state_thinking": "#a855f7",
+        "state_executing": "#f59e0b",
+        "state_speaking": "#14b8a6",
+        "state_confirming": "#eab308",
+        "state_paused": "#71717a",
+        "state_error": "#ef4444",
+    },
+    "Antigravity Cian": {
+        "accent": "#38bdf8",
+        "bg_main": "#070b12",
+        "bg_surface": "#0d131f",
+        "bg_card": "#131b2b",
+        "state_listening": "#22c55e",
+        "state_recording": "#38bdf8",
+        "state_thinking": "#818cf8",
+        "state_executing": "#f59e0b",
+        "state_speaking": "#2dd4bf",
+        "state_confirming": "#facc15",
+        "state_paused": "#64748b",
+        "state_error": "#f43f5e",
+    },
+    "Esmeralda Matrix": {
+        "accent": "#10b981",
+        "bg_main": "#060c0a",
+        "bg_surface": "#0b1411",
+        "bg_card": "#111f1a",
+        "state_listening": "#10b981",
+        "state_recording": "#34d399",
+        "state_thinking": "#a78bfa",
+        "state_executing": "#f59e0b",
+        "state_speaking": "#2dd4bf",
+        "state_confirming": "#eab308",
+        "state_paused": "#6b7280",
+        "state_error": "#ef4444",
+    },
+    "Púrpura Neón": {
+        "accent": "#a855f7",
+        "bg_main": "#0a0812",
+        "bg_surface": "#110d1c",
+        "bg_card": "#191329",
+        "state_listening": "#22c55e",
+        "state_recording": "#38bdf8",
+        "state_thinking": "#c084fc",
+        "state_executing": "#f59e0b",
+        "state_speaking": "#2dd4bf",
+        "state_confirming": "#facc15",
+        "state_paused": "#71717a",
+        "state_error": "#f43f5e",
+    },
+    "Carmesí Ultron": {
+        "accent": "#ef4444",
+        "bg_main": "#0f080a",
+        "bg_surface": "#180d10",
+        "bg_card": "#231317",
+        "state_listening": "#22c55e",
+        "state_recording": "#f97316",
+        "state_thinking": "#c084fc",
+        "state_executing": "#ef4444",
+        "state_speaking": "#38bdf8",
+        "state_confirming": "#eab308",
+        "state_paused": "#71717a",
+        "state_error": "#dc2626",
+    },
+    "Obsidiana Plata": {
+        "accent": "#cbd5e1",
+        "bg_main": "#090a0d",
+        "bg_surface": "#101218",
+        "bg_card": "#171b24",
+        "state_listening": "#22c55e",
+        "state_recording": "#38bdf8",
+        "state_thinking": "#a78bfa",
+        "state_executing": "#f59e0b",
+        "state_speaking": "#2dd4bf",
+        "state_confirming": "#eab308",
+        "state_paused": "#71717a",
+        "state_error": "#ef4444",
+    },
+}
+
+
+def _mix_hex(hex_a: str, hex_b: str, t: float) -> str:
+    """Mezcla dos colores hexadecimales (t=0 -> a, t=1 -> b)."""
+    try:
+        a = hex_a.lstrip("#")
+        b = hex_b.lstrip("#")
+        ra, ga, ba = int(a[0:2], 16), int(a[2:4], 16), int(a[4:6], 16)
+        rb, gb, bb = int(b[0:2], 16), int(b[2:4], 16), int(b[4:6], 16)
+        r = max(0, min(255, int(ra + (rb - ra) * t)))
+        g = max(0, min(255, int(ga + (gb - ga) * t)))
+        bl = max(0, min(255, int(ba + (bb - ba) * t)))
+        return f"#{r:02x}{g:02x}{bl:02x}"
+    except Exception:
+        return hex_a
+
+
+def _apply_theme_palette(theme: Optional[ThemeConfig]) -> None:
+    """Actualiza la paleta global de la ventana a partir de ThemeConfig."""
+    global BG_CANVAS, BG_SIDEBAR, BG_SURFACE, BG_ELEVATED, BG_HOVER, BG_INPUT
+    global BORDER, BORDER_FOCUS, ACCENT, ACCENT_BRIGHT, ACCENT_HOVER, ACCENT_SOFT, ACCENT_TEXT
+    global GREEN, VIOLET, BLUE_INFO, RED
+
+    if theme is None:
+        return
+    BG_CANVAS = theme.bg_main or "#090b10"
+    BG_SIDEBAR = theme.bg_surface or "#0e1118"
+    BG_SURFACE = theme.bg_card or "#141822"
+    BG_ELEVATED = _mix_hex(BG_SURFACE, "#ffffff", 0.06)
+    BG_HOVER = _mix_hex(BG_SURFACE, "#ffffff", 0.13)
+    BG_INPUT = _mix_hex(BG_CANVAS, BG_SIDEBAR, 0.45)
+    BORDER = _mix_hex(BG_SURFACE, "#ffffff", 0.12)
+
+    ACCENT = theme.accent or "#f59e0b"
+    BORDER_FOCUS = _mix_hex(ACCENT, BG_CANVAS, 0.15)
+    ACCENT_BRIGHT = _mix_hex(ACCENT, "#ffffff", 0.22)
+    ACCENT_HOVER = _mix_hex(ACCENT, "#000000", 0.16)
+    ACCENT_SOFT = _mix_hex(BG_CANVAS, ACCENT, 0.18)
+    ACCENT_TEXT = _mix_hex(ACCENT, "#ffffff", 0.40)
+
+    GREEN = theme.state_listening or "#22c55e"
+    BLUE_INFO = theme.state_recording or "#0ea5e9"
+    VIOLET = theme.state_thinking or "#a855f7"
+    RED = theme.state_error or "#ef4444"
+
+
+def _set_windows_app_id(app_id: str = "Jarvis.Agent.Studio.1") -> None:
+    """Asigna un AppUserModelID propio para que Windows 11 muestre el ícono mandala y no el de Python en la barra de tareas."""
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
+    except Exception:
+        pass
+
+
+def _apply_windows_taskbar_icon(window: tk.Misc, ico_path: Path) -> None:
+    """Fuerza WM_SETICON (ICON_BIG y ICON_SMALL) en Windows 11 para barra de tareas y Alt+Tab."""
+    if not ico_path.exists():
+        return
+    try:
+        import ctypes
+
+        window.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(window.winfo_id()) or window.winfo_id()
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        WM_SETICON = 0x0080
+        hicon_big = ctypes.windll.user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 32, 32, LR_LOADFROMFILE)
+        hicon_small = ctypes.windll.user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
+        if hicon_big:
+            ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
+        if hicon_small:
+            ctypes.windll.user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
+    except Exception:
+        pass
+
+
+class _HoverTooltip:
+    """Pequeño menú contextual / tooltip oscuro que aparece al pasar el mouse por encima."""
+
+    def __init__(self, widget: tk.Misc, text: str, delay_ms: int = 180) -> None:
+        self.widget = widget
+        self.text = text
+        self.delay_ms = delay_ms
+        self._after_id: Optional[str] = None
+        self._tip: Optional[tk.Toplevel] = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<ButtonPress>", self._hide, add="+")
+
+    def _schedule(self, _event: Any = None) -> None:
+        self._cancel()
+        self._after_id = self.widget.after(self.delay_ms, self._show)
+
+    def _cancel(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.widget.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+
+    def _show(self) -> None:
+        self._after_id = None
+        if self._tip is not None or not self.widget.winfo_exists():
+            return
+        try:
+            x = self.widget.winfo_rootx() + 18
+            y = self.widget.winfo_rooty() + self.widget.winfo_height() + 6
+            screen_w = self.widget.winfo_screenwidth()
+            if x + 280 > screen_w:
+                x = max(12, screen_w - 295)
+            tip = tk.Toplevel(self.widget)
+            tip.wm_overrideredirect(True)
+            tip.attributes("-topmost", True)
+            tip.configure(bg=BORDER_FOCUS)
+            inner = tk.Frame(tip, bg=BG_INPUT, padx=10, pady=7)
+            inner.pack(padx=1, pady=1)
+            tk.Label(
+                inner,
+                text=self.text,
+                bg=BG_INPUT,
+                fg=FG_PRIMARY,
+                font=("Segoe UI", 8),
+                justify=tk.LEFT,
+                wraplength=260,
+            ).pack()
+            tip.wm_geometry(f"+{x}+{y}")
+            self._tip = tip
+        except Exception:
+            self._tip = None
+
+    def _hide(self, _event: Any = None) -> None:
+        self._cancel()
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except Exception:
+                pass
+            self._tip = None
+
+
+def _make_info_badge(parent: tk.Misc, tooltip_text: str, bg: str = BG_SURFACE) -> tk.Label:
+    """Pequeño ícono (i) interactivo con tooltip al pasar el mouse por encima."""
+    lbl = tk.Label(
+        parent,
+        text="ⓘ",
+        bg=bg,
+        fg=FG_MUTED,
+        font=("Segoe UI", 8, "bold"),
+        cursor="question_arrow",
+        padx=2,
+    )
+    lbl.bind("<Enter>", lambda _e: lbl.config(fg=ACCENT_BRIGHT), add="+")
+    lbl.bind("<Leave>", lambda _e: lbl.config(fg=FG_MUTED), add="+")
+    _HoverTooltip(lbl, tooltip_text)
+    return lbl
 
 
 def _enable_dpi_awareness() -> None:
@@ -137,18 +382,30 @@ class _ModernSlider(tk.Frame):
         self.val_lbl = tk.Label(
             self,
             text=fmt.format(self._clamp(float(variable.get()))),
-            bg=bg,
+            bg=BG_INPUT,
             fg=ACCENT_TEXT,
             font=("Consolas", 8, "bold"),
-            width=5,
-            anchor="e",
+            width=6,
+            anchor="center",
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            padx=3,
+            pady=1,
         )
-        self.val_lbl.pack(side=tk.RIGHT, padx=(6, 0))
+        self.val_lbl.pack(side=tk.RIGHT, padx=(8, 0))
 
         self.canvas.bind("<Configure>", lambda _e: self._draw())
         self.canvas.bind("<Button-1>", self._on_pointer)
         self.canvas.bind("<B1-Motion>", self._on_pointer)
-        self.var.trace_add("write", lambda *_: self._draw())
+        self.var.trace_add("write", lambda *_: self._sync_value())
+
+    def _sync_value(self) -> None:
+        try:
+            val = self._clamp(float(self.var.get()))
+        except Exception:
+            val = self.from_
+        self.val_lbl.config(text=self.fmt.format(val))
+        self._draw()
 
     def _clamp(self, v: float) -> float:
         return max(self.from_, min(self.to, v))
@@ -255,10 +512,13 @@ class _DarkModal(tk.Toplevel):
         y = max(20, parent.winfo_rooty() + (parent.winfo_height() - height) // 2)
         self.geometry(f"{width}x{height}+{x}+{y}")
 
-        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
+        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
+        if not ico_path.exists():
+            ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
         if ico_path.exists():
             try:
                 self.iconbitmap(str(ico_path))
+                _apply_windows_taskbar_icon(self, ico_path)
             except Exception:
                 pass
         _apply_dark_titlebar(self)
@@ -285,10 +545,14 @@ class JarvisChatWindow:
         self._skill_items: list[dict[str, Any]] = []
         self._gem_items: list[dict[str, str]] = []
         self._logo_photo = None
+        self._taskbar_photo = None
+        self._pending_attachments: list[str] = []
         self._speak_var_val = bool(app.config.ui.chat_speak_replies)
 
         self.app.safety.confirm_callback = self._gui_confirm
 
+        _apply_theme_palette(getattr(app.config, "theme", None))
+        _set_windows_app_id("Jarvis.Agent.Studio.1")
         _enable_dpi_awareness()
         self.root = tk.Tk()
         self._apply_window_identity()
@@ -339,19 +603,26 @@ class JarvisChatWindow:
         self.root.title(f"{self.assistant_name} Studio — {self.app.config.llm.model}")
 
     def _load_logo_assets(self) -> None:
-        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
+        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
+        if not ico_path.exists():
+            ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
         png_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_logo.png"
         if ico_path.exists():
             try:
                 self.root.iconbitmap(str(ico_path))
+                self.root.after(60, lambda p=ico_path: _apply_windows_taskbar_icon(self.root, p))
             except Exception:
                 pass
         if png_path.exists():
             try:
                 from PIL import Image, ImageTk
 
-                im = Image.open(png_path).convert("RGBA").resize((36, 36), Image.Resampling.LANCZOS)
+                im_raw = Image.open(png_path).convert("RGBA")
+                im = im_raw.resize((36, 36), Image.Resampling.LANCZOS)
                 self._logo_photo = ImageTk.PhotoImage(im)
+                im_tb = im_raw.resize((64, 64), Image.Resampling.LANCZOS)
+                self._taskbar_photo = ImageTk.PhotoImage(im_tb)
+                self.root.iconphoto(True, self._taskbar_photo)
             except Exception as exc:
                 logger.debug("No se pudo cargar jarvis_logo.png: %s", exc)
 
@@ -488,8 +759,8 @@ class JarvisChatWindow:
             command,
             bg=ACCENT_SOFT,
             fg=ACCENT_TEXT,
-            hover_bg="#36240c",
-            border_color="#6b4411",
+            hover_bg=_mix_hex(BG_CANVAS, ACCENT, 0.28),
+            border_color=_mix_hex(ACCENT, BG_CANVAS, 0.45),
             font=("Segoe UI", 8, "bold"),
             padx=padx,
             pady=pady,
@@ -511,20 +782,48 @@ class JarvisChatWindow:
         ent.bind("<FocusOut>", lambda _e: ent.config(highlightbackground=BORDER))
         return ent
 
-    def _make_card(self, parent: tk.Misc, title: str = "", padx: int = 10, pady: int = 8) -> tk.Frame:
+    def _make_card(self, parent: tk.Misc, title: str = "", info: str = "", padx: int = 10, pady: int = 8) -> tk.Frame:
         outer = tk.Frame(parent, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         outer.pack(fill=tk.X, padx=10, pady=(0, 8))
         if title:
+            hdr_row = tk.Frame(outer, bg=BG_SURFACE)
+            hdr_row.pack(fill=tk.X, padx=padx, pady=(7, 3))
             tk.Label(
-                outer,
+                hdr_row,
                 text=title.upper(),
                 bg=BG_SURFACE,
                 fg=FG_MUTED,
                 font=("Segoe UI", 7, "bold"),
-            ).pack(anchor="w", padx=padx, pady=(7, 3))
+            ).pack(side=tk.LEFT)
+            if info:
+                _make_info_badge(hdr_row, info, bg=BG_SURFACE).pack(side=tk.LEFT, padx=(4, 0))
         inner = tk.Frame(outer, bg=BG_SURFACE)
         inner.pack(fill=tk.X, padx=padx, pady=(0, pady))
         return inner
+
+    def _make_label_with_info(
+        self, parent: tk.Misc, text: str, info: str, bg: str = BG_SURFACE
+    ) -> tk.Frame:
+        row = tk.Frame(parent, bg=bg)
+        tk.Label(row, text=text, bg=bg, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT)
+        if info:
+            _make_info_badge(row, info, bg=bg).pack(side=tk.LEFT, padx=(3, 0))
+        return row
+
+    def _make_toggle_with_info(
+        self,
+        parent: tk.Misc,
+        text: str,
+        variable: tk.BooleanVar,
+        info: str,
+        command: Optional[Callable[[], None]] = None,
+        bg: str = BG_SURFACE,
+    ) -> tk.Frame:
+        row = tk.Frame(parent, bg=bg)
+        _ModernToggle(row, text, variable, command=command, bg=bg).pack(side=tk.LEFT)
+        if info:
+            _make_info_badge(row, info, bg=bg).pack(side=tk.LEFT, padx=(4, 0))
+        return row
 
     def _make_pill(self, parent: tk.Misc, text: str, bg: str = BG_ELEVATED, fg: str = FG_SECONDARY) -> tk.Label:
         return tk.Label(
@@ -673,16 +972,19 @@ class JarvisChatWindow:
         self.tab_model = ttk.Frame(self.notebook)
         self.tab_voice = ttk.Frame(self.notebook)
         self.tab_skills = ttk.Frame(self.notebook)
+        self.tab_theme = ttk.Frame(self.notebook)
         self.tab_sys = ttk.Frame(self.notebook)
 
         self.notebook.add(self.tab_model, text="Modelo")
         self.notebook.add(self.tab_voice, text="Voz")
-        self.notebook.add(self.tab_skills, text="Skills & MCP")
+        self.notebook.add(self.tab_skills, text="Skills")
+        self.notebook.add(self.tab_theme, text="Tema")
         self.notebook.add(self.tab_sys, text="Sistema")
 
         self._build_model_tab()
         self._build_voice_tab()
         self._build_skills_tab()
+        self._build_theme_tab()
         self._build_system_tab()
 
         # ---- Área izquierda: Chat arriba + Compositor + Consola ABAJO ----
@@ -735,15 +1037,21 @@ class JarvisChatWindow:
         chat_tools.pack(fill=tk.X, pady=(6, 4))
 
         self.speak_var = tk.BooleanVar(value=self._speak_var_val)
-        _ModernToggle(
-            chat_tools, "Leer respuestas en voz alta", self.speak_var, command=self._on_toggle_speak, bg=BG_CANVAS
-        ).pack(side=tk.LEFT, padx=(2, 16))
+        self._make_toggle_with_info(
+            chat_tools,
+            "Leer respuestas en voz alta",
+            self.speak_var,
+            "Reproduce automáticamente cada respuesta del chat usando el motor TTS local configurado.",
+            command=self._on_toggle_speak,
+            bg=BG_CANVAS,
+        ).pack(side=tk.LEFT, padx=(2, 12))
 
         self.show_think_var = tk.BooleanVar(value=False)
-        _ModernToggle(
+        self._make_toggle_with_info(
             chat_tools,
             "Mostrar pensamiento en consola",
             self.show_think_var,
+            "Muestra en la consola inferior el razonamiento interno (chain-of-thought) de Gemma 4.",
             command=lambda: setattr(self, "_show_thinking", bool(self.show_think_var.get())),
             bg=BG_CANVAS,
         ).pack(side=tk.LEFT)
@@ -757,6 +1065,9 @@ class JarvisChatWindow:
         self._make_btn(chat_tools, "Detener voz", self._stop_tts, bg=BG_SURFACE, padx=8, pady=2).pack(
             side=tk.RIGHT, padx=2
         )
+
+        # Barra de archivos adjuntos (oculta hasta que el usuario adjunta imágenes/videos/documentos)
+        self.attachments_bar = tk.Frame(chat_top, bg=BG_CANVAS)
 
         composer = tk.Frame(chat_top, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         composer.pack(fill=tk.X, pady=(0, 4))
@@ -786,8 +1097,19 @@ class JarvisChatWindow:
 
         self.send_btn = self._make_primary_btn(btn_col, "Enviar  ↵", self._send_text_message, padx=14, pady=5)
         self.send_btn.pack(fill=tk.X, pady=(0, 4))
-        self.mic_btn = self._make_btn(btn_col, "Dictar (voz)", self._dictate_once_async, padx=10, pady=3)
-        self.mic_btn.pack(fill=tk.X)
+
+        sub_row = tk.Frame(btn_col, bg=BG_SURFACE)
+        sub_row.pack(fill=tk.X)
+        self.attach_btn = self._make_btn(sub_row, "📎 Adjuntar", self._pick_attachments, padx=8, pady=3)
+        self.attach_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        _HoverTooltip(
+            self.attach_btn,
+            "Adjunta imágenes (PNG/JPG/WebP), videos (MP4/MKV/MOV — extrae fotogramas para visión), "
+            "documentos (PDF/Word/Excel), código, ZIP o cualquier archivo local.",
+        )
+        self.mic_btn = self._make_btn(sub_row, "🎤 Dictar", self._dictate_once_async, padx=8, pady=3)
+        self.mic_btn.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0))
+        _HoverTooltip(self.mic_btn, "Graba un comando por micrófono y lo transcribe localmente con faster-whisper.")
 
         self.v_pane.add(chat_top, stretch="always", minsize=260)
 
@@ -848,7 +1170,11 @@ class JarvisChatWindow:
         f = self.tab_model
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
-        c_model = self._make_card(f, "Modelo activo (Ollama)")
+        c_model = self._make_card(
+            f,
+            "Modelo activo (Ollama)",
+            info="Modelo de IA 100% local que ejecuta el razonamiento, visión y herramientas a través de Ollama.",
+        )
         mrow = tk.Frame(c_model, bg=BG_SURFACE)
         mrow.pack(fill=tk.X, pady=(0, 4))
         self.model_var = tk.StringVar()
@@ -867,8 +1193,16 @@ class JarvisChatWindow:
         )
         self._make_btn(m_actions, "VRAM", self._open_vram_dialog, pady=4).pack(side=tk.RIGHT, padx=(3, 0))
 
-        c_params = self._make_card(f, "Parámetros de inferencia")
-        tk.Label(c_params, text="Temperatura", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
+        c_params = self._make_card(
+            f,
+            "Parámetros de inferencia",
+            info="Controlan creatividad, memoria de contexto, límite de pasos y gestión automática de VRAM.",
+        )
+        self._make_label_with_info(
+            c_params,
+            "Temperatura",
+            "0.0–0.2 = preciso y fiable para herramientas y código. 0.6–1.0 = más creativo para conversación.",
+        ).pack(anchor="w")
         self.temp_var = tk.DoubleVar()
         _ModernSlider(c_params, self.temp_var, from_=0.0, to=1.5, resolution=0.05, fmt="{:.2f}", bg=BG_SURFACE).pack(
             fill=tk.X, pady=(0, 6)
@@ -884,22 +1218,50 @@ class JarvisChatWindow:
         self.keep_alive_var = tk.StringVar()
         self.base_url_var = tk.StringVar()
 
-        for row, (label, var) in enumerate([
-            ("Contexto (num_ctx)", self.ctx_var),
-            ("Máx. tokens (predict)", self.predict_var),
-            ("Máx. pasos agente", self.steps_var),
-            ("Keep alive (ej. 90s)", self.keep_alive_var),
-            ("URL de Ollama", self.base_url_var),
+        for row, (label, var, tip) in enumerate([
+            (
+                "Contexto (num_ctx)",
+                self.ctx_var,
+                "Ventana de memoria por turno (en tokens). 12288 es ideal para RTX 5070; valores muy altos consumen más VRAM.",
+            ),
+            (
+                "Máx. tokens (predict)",
+                self.predict_var,
+                "Longitud máxima de cada respuesta del modelo. 1024–2048 es un buen equilibrio entre detalle y rapidez.",
+            ),
+            (
+                "Máx. pasos agente",
+                self.steps_var,
+                "Máximo de llamadas consecutivas a herramientas por instrucción antes de pedirte confirmación para seguir.",
+            ),
+            (
+                "Keep alive (ej. 90s)",
+                self.keep_alive_var,
+                "Tiempo que Ollama mantiene el modelo cargado en VRAM tras responder. '90s' libera la GPU a 0 MB para jugar.",
+            ),
+            (
+                "URL de Ollama",
+                self.base_url_var,
+                "Dirección del servidor Ollama local (por defecto http://127.0.0.1:11434).",
+            ),
         ]):
-            tk.Label(grid, text=label, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).grid(
-                row=row, column=0, sticky="w", pady=3, padx=(0, 8)
-            )
+            self._make_label_with_info(grid, label, tip).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 8))
             self._make_entry(grid, var).grid(row=row, column=1, sticky="ew", pady=3, ipady=3)
 
         self.think_var = tk.BooleanVar()
         self.warmup_var = tk.BooleanVar()
-        _ModernToggle(c_params, "Razonamiento breve (think)", self.think_var, bg=BG_SURFACE).pack(anchor="w", pady=(8, 4))
-        _ModernToggle(c_params, "Precalentar al iniciar Windows", self.warmup_var, bg=BG_SURFACE).pack(anchor="w", pady=2)
+        self._make_toggle_with_info(
+            c_params,
+            "Razonamiento breve (think)",
+            self.think_var,
+            "Activa el razonamiento interno de Gemma 4 antes de responder o elegir herramientas. Mejora la precisión.",
+        ).pack(anchor="w", pady=(8, 4))
+        self._make_toggle_with_info(
+            c_params,
+            "Precalentar al iniciar Windows",
+            self.warmup_var,
+            "Si está activo, carga el modelo en VRAM al arrancar. Desactívalo para mantener 0 MB de VRAM en juegos.",
+        ).pack(anchor="w", pady=2)
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
@@ -923,17 +1285,23 @@ class JarvisChatWindow:
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         # Identidad y Wake Words (renombrar Jarvis -> Ultron / Cortana / etc.)
-        c_id = self._make_card(f, "Identidad y palabra de activación")
-        tk.Label(c_id, text="Nombre del asistente", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
+        c_id = self._make_card(
+            f,
+            "Identidad y palabra de activación",
+            info="Personaliza el nombre con el que se identifica el asistente y las palabras clave que activan el modo voz 24/7.",
+        )
+        self._make_label_with_info(
+            c_id,
+            "Nombre del asistente",
+            "Se usa en el título de la ventana, la bandeja del sistema y el prompt interno (ej. Jarvis, Ultron, Cortana).",
+        ).pack(anchor="w")
         self.name_var = tk.StringVar()
         self._make_entry(c_id, self.name_var, font=("Segoe UI", 9)).pack(fill=tk.X, pady=(2, 5), ipady=3)
 
-        tk.Label(
+        self._make_label_with_info(
             c_id,
-            text="Wake words (separadas por coma)",
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            font=("Segoe UI", 8),
+            "Wake words (separadas por coma)",
+            "Palabras que despiertan el modo escucha 24/7. Puedes incluir variantes fonéticas (ej. ultron, oye ultron).",
         ).pack(anchor="w")
         self.wake_words_var = tk.StringVar()
         self._make_entry(c_id, self.wake_words_var, font=("Consolas", 8)).pack(fill=tk.X, pady=(2, 5), ipady=3)
@@ -941,8 +1309,16 @@ class JarvisChatWindow:
         self._make_soft_btn(c_id, "Aplicar nombre y wake words", self._apply_identity_settings).pack(fill=tk.X)
 
         # Motor TTS
-        c_tts = self._make_card(f, "Motor de voz (TTS — 4 motores)")
-        tk.Label(c_tts, text="Motor", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
+        c_tts = self._make_card(
+            f,
+            "Motor de voz (TTS — 4 motores)",
+            info="Kokoro y Piper son 100% locales offline; SAPI usa voces de Windows; Edge TTS ofrece voces neurales en español (requiere internet).",
+        )
+        self._make_label_with_info(
+            c_tts,
+            "Motor",
+            "kokoro = más natural offline | piper = ultraligero CPU | sapi = nativo Windows | edge = neural Microsoft.",
+        ).pack(anchor="w")
         self.tts_engine_var = tk.StringVar()
         eng_combo = ttk.Combobox(
             c_tts, textvariable=self.tts_engine_var, values=["kokoro", "piper", "sapi", "edge"], state="readonly"
@@ -950,19 +1326,33 @@ class JarvisChatWindow:
         eng_combo.pack(fill=tk.X, pady=(2, 5))
         eng_combo.bind("<<ComboboxSelected>>", self._on_tts_engine_changed)
 
-        self.voice_sel_lbl = tk.Label(c_tts, text="Voz seleccionada", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8))
-        self.voice_sel_lbl.pack(anchor="w")
+        vrow = tk.Frame(c_tts, bg=BG_SURFACE)
+        vrow.pack(fill=tk.X)
+        self.voice_sel_lbl = tk.Label(vrow, text="Voz seleccionada", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8))
+        self.voice_sel_lbl.pack(side=tk.LEFT)
+        _make_info_badge(
+            vrow,
+            "Selecciona una voz disponible para el motor actual o instala más voces en español con el botón inferior.",
+        ).pack(side=tk.LEFT, padx=(3, 0))
         self.voice_key_var = tk.StringVar()
         self.voice_key_combo = ttk.Combobox(c_tts, textvariable=self.voice_key_var, state="normal")
         self.voice_key_combo.pack(fill=tk.X, pady=(2, 5))
 
-        tk.Label(c_tts, text="Velocidad", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
+        self._make_label_with_info(
+            c_tts,
+            "Velocidad",
+            "Multiplicador de velocidad del habla (1.00x = normal, 1.05x–1.15x = más ágil).",
+        ).pack(anchor="w")
         self.kokoro_speed_var = tk.DoubleVar()
         _ModernSlider(c_tts, self.kokoro_speed_var, from_=0.7, to=1.5, resolution=0.02, fmt="{:.2f}x", bg=BG_SURFACE).pack(
             fill=tk.X, pady=(0, 4)
         )
 
-        tk.Label(c_tts, text="Volumen", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
+        self._make_label_with_info(
+            c_tts,
+            "Volumen",
+            "Ganancia de salida de voz (1.00 = 100%, hasta 1.50 = amplificado).",
+        ).pack(anchor="w")
         self.tts_vol_var = tk.DoubleVar()
         _ModernSlider(c_tts, self.tts_vol_var, from_=0.1, to=1.5, resolution=0.05, fmt="{:.2f}", bg=BG_SURFACE).pack(
             fill=tk.X, pady=(0, 6)
@@ -970,7 +1360,11 @@ class JarvisChatWindow:
 
         self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X)
 
-        c_io = self._make_card(f, "Dispositivos de audio")
+        c_io = self._make_card(
+            f,
+            "Dispositivos de audio",
+            info="Elige el micrófono para dictado/wake word y la salida de audio donde responderá el asistente.",
+        )
         tk.Label(c_io, text="Micrófono (entrada)", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
         self.mic_combo_var = tk.StringVar()
         self.mic_combo = ttk.Combobox(c_io, textvariable=self.mic_combo_var, state="readonly")
@@ -1003,13 +1397,21 @@ class JarvisChatWindow:
         f = self.tab_skills
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
-        c_gem = self._make_card(f, "Gem activo")
+        c_gem = self._make_card(
+            f,
+            "Gem activo",
+            info="Los Gems son perfiles especializados con instrucciones personalizadas (ej. Ingeniería, Programación).",
+        )
         self.gem_var = tk.StringVar(value="(Ninguno — General)")
         self.gem_combo = ttk.Combobox(c_gem, textvariable=self.gem_var, state="readonly")
         self.gem_combo.pack(fill=tk.X, pady=2)
         self.gem_combo.bind("<<ComboboxSelected>>", self._on_select_gem)
 
-        c_ext = self._make_card(f, "Extensiones: Skills & MCP")
+        c_ext = self._make_card(
+            f,
+            "Extensiones: Skills & MCP",
+            info="Skills son guías SKILL.md que enseñan procedimientos; MCP conecta herramientas externas vía estándar Model Context Protocol.",
+        )
         mcp_count = len(self.app.mcp.get_status()) if hasattr(self.app, "mcp") and self.app.mcp else 0
         self.mcp_summary_lbl = tk.Label(
             c_ext,
@@ -1062,22 +1464,127 @@ class JarvisChatWindow:
         )
 
     # ------------------------------------------------------------------
-    # Tab 4: Sistema
+    # Tab 4: Tema y Paleta de Colores (Ventana + Estados del Tray)
+    # ------------------------------------------------------------------
+
+    def _build_theme_tab(self) -> None:
+        f = self.tab_theme
+        tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
+
+        c_pre = self._make_card(
+            f,
+            "Paleta rápida (presets)",
+            info="Aplica un conjunto completo de colores para la ventana y los estados del ícono en la bandeja del sistema.",
+        )
+        self.theme_preset_var = tk.StringVar(value=self.app.config.theme.preset)
+        preset_combo = ttk.Combobox(
+            c_pre,
+            textvariable=self.theme_preset_var,
+            values=list(THEME_PRESETS.keys()) + ["Personalizado"],
+            state="readonly",
+        )
+        preset_combo.pack(fill=tk.X, pady=(2, 2))
+        preset_combo.bind("<<ComboboxSelected>>", self._on_theme_preset_selected)
+
+        self._theme_vars: dict[str, tk.StringVar] = {}
+        self._theme_swatches: dict[str, tk.Label] = {}
+
+        def _add_color_grid(card: tk.Frame, items: list[tuple[str, str, str]]) -> None:
+            grid = tk.Frame(card, bg=BG_SURFACE)
+            grid.pack(fill=tk.X)
+            grid.columnconfigure(0, weight=1)
+            for row_i, (attr, label, tip) in enumerate(items):
+                cur_val = getattr(self.app.config.theme, attr, "#f59e0b")
+                var = tk.StringVar(value=cur_val)
+                self._theme_vars[attr] = var
+
+                self._make_label_with_info(grid, label, tip).grid(row=row_i, column=0, sticky="w", pady=2, padx=(0, 6))
+                right_cell = tk.Frame(grid, bg=BG_SURFACE)
+                right_cell.grid(row=row_i, column=1, sticky="e", pady=2)
+
+                swatch = tk.Label(
+                    right_cell,
+                    text="   ",
+                    bg=cur_val,
+                    width=3,
+                    cursor="hand2",
+                    highlightthickness=1,
+                    highlightbackground=BORDER,
+                )
+                swatch.pack(side=tk.LEFT, padx=(0, 5))
+                swatch.bind("<Button-1>", lambda _e, a=attr: self._pick_theme_color(a))
+                self._theme_swatches[attr] = swatch
+
+                ent = self._make_entry(right_cell, var, font=("Consolas", 8))
+                ent.config(width=9)
+                ent.pack(side=tk.LEFT)
+                var.trace_add("write", lambda *_, a=attr: self._sync_theme_swatch(a))
+
+        c_win = self._make_card(
+            f,
+            "Colores de la ventana",
+            info="Personaliza el color de acento principal, fondo de lienzo, paneles laterales y tarjetas.",
+        )
+        _add_color_grid(
+            c_win,
+            [
+                ("accent", "Acento principal", "Color de botones primarios, sliders activos, pestaña seleccionada y foco."),
+                ("bg_main", "Fondo principal", "Color del lienzo principal detrás del chat y la consola."),
+                ("bg_surface", "Paneles / Chat", "Color de fondo del área de conversación y la barra lateral."),
+                ("bg_card", "Tarjetas / Cabecera", "Color de las tarjetas de configuración y la cabecera superior."),
+            ],
+        )
+
+        c_states = self._make_card(
+            f,
+            "Colores de íconos y estados (Tray + UI)",
+            info="Define el color del anillo luminoso del logo mandala en la bandeja del sistema y los indicadores de estado.",
+        )
+        _add_color_grid(
+            c_states,
+            [
+                ("state_listening", "Escuchando / Listo", "Color cuando el asistente está listo esperando tu voz o mensaje."),
+                ("state_recording", "Grabando voz", "Color cuando el micrófono está grabando tu comando."),
+                ("state_thinking", "Pensando", "Color mientras el modelo local Gemma 4 está razonando."),
+                ("state_executing", "Ejecutando", "Color mientras corre herramientas (apps, navegador, archivos)."),
+                ("state_speaking", "Hablando (TTS)", "Color mientras responde por voz."),
+                ("state_confirming", "Confirmación", "Color cuando espera tu confirmación de seguridad."),
+                ("state_paused", "Pausado", "Color cuando la escucha 24/7 está en pausa."),
+                ("state_error", "Error", "Color de alertas o errores."),
+            ],
+        )
+
+        tbtns = tk.Frame(f, bg=BG_SIDEBAR)
+        tbtns.pack(fill=tk.X, padx=10, pady=(2, 6))
+        self._make_primary_btn(tbtns, "Aplicar y guardar tema", self._apply_theme_settings).pack(fill=tk.X, pady=3)
+        self._make_btn(tbtns, "Restablecer Ámbar Mandala", self._reset_theme_default).pack(fill=tk.X, pady=2)
+
+    # ------------------------------------------------------------------
+    # Tab 5: Sistema
     # ------------------------------------------------------------------
 
     def _build_system_tab(self) -> None:
         f = self.tab_sys
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
-        c_stat = self._make_card(f, "Telemetría local")
+        c_stat = self._make_card(
+            f,
+            "Telemetría local",
+            info="Estado en tiempo real de Ollama, VRAM usada por la RTX 5070, herramientas, skills y servidores MCP.",
+        )
         stat_wrap, self.sys_status_box = self._make_scrollable_text(
             c_stat, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=8, pady=6, height=9
         )
         stat_wrap.pack(fill=tk.X, pady=2)
 
         self.autostart_var = tk.BooleanVar(value=is_autostart_enabled())
-        _ModernToggle(
-            c_stat, "Iniciar automáticamente con Windows", self.autostart_var, command=self._toggle_autostart, bg=BG_SURFACE
+        self._make_toggle_with_info(
+            c_stat,
+            "Iniciar automáticamente con Windows",
+            self.autostart_var,
+            "Inicia el servicio de voz 24/7 en la bandeja del sistema automáticamente al encender tu PC.",
+            command=self._toggle_autostart,
+            bg=BG_SURFACE,
         ).pack(anchor="w", pady=(8, 0))
 
         c_acts = self._make_card(f, "Acciones rápidas")
@@ -1748,14 +2255,97 @@ class JarvisChatWindow:
     def _on_shift_enter_key(self, _event: tk.Event) -> str:
         return ""
 
+    def _pick_attachments(self) -> None:
+        paths = filedialog.askopenfilenames(
+            title="Adjuntar imágenes, videos, documentos o archivos",
+            filetypes=[
+                (
+                    "Todos los soportados",
+                    "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.mkv *.avi *.mov *.webm "
+                    "*.pdf *.docx *.xlsx *.xlsm *.txt *.md *.csv *.json *.yaml *.yml *.py *.js *.ts *.zip *.mp3 *.wav *.ogg",
+                ),
+                ("Imágenes", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff"),
+                ("Videos", "*.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v"),
+                ("Documentos (PDF/Word/Excel/Texto)", "*.pdf *.docx *.xlsx *.xlsm *.txt *.md *.csv *.json *.py"),
+                ("Todos los archivos", "*.*"),
+            ],
+            parent=self.root,
+        )
+        if not paths:
+            return
+        added = 0
+        for p in paths:
+            if p not in self._pending_attachments:
+                self._pending_attachments.append(p)
+                added += 1
+        if added:
+            self._render_attachments_bar()
+            self._log_console(f"{added} archivo(s) adjuntado(s) al próximo mensaje.", "info")
+
+    def _remove_attachment(self, path: str) -> None:
+        if path in self._pending_attachments:
+            self._pending_attachments.remove(path)
+            self._render_attachments_bar()
+
+    def _render_attachments_bar(self) -> None:
+        for child in self.attachments_bar.winfo_children():
+            child.destroy()
+        if not self._pending_attachments:
+            self.attachments_bar.pack_forget()
+            return
+        # Empaquetar justo encima del compositor (usando before si existe o al final del chat_top)
+        if not self.attachments_bar.winfo_ismapped():
+            self.attachments_bar.pack(fill=tk.X, pady=(0, 4), before=self.input_box.master)
+        for p in self._pending_attachments:
+            name = Path(p).name
+            ext = Path(p).suffix.lower()
+            icon = (
+                "🖼" if ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+                else "🎬" if ext in {".mp4", ".mkv", ".avi", ".mov", ".webm"}
+                else "📄" if ext in {".pdf", ".docx", ".xlsx", ".xlsm"}
+                else "🎵" if ext in {".mp3", ".wav", ".ogg", ".m4a"}
+                else "📎"
+            )
+            chip = tk.Frame(self.attachments_bar, bg=ACCENT_SOFT, highlightthickness=1, highlightbackground=BORDER_FOCUS)
+            chip.pack(side=tk.LEFT, padx=(0, 5), pady=2)
+            tk.Label(
+                chip,
+                text=f"{icon} {name[:26]}",
+                bg=ACCENT_SOFT,
+                fg=ACCENT_TEXT,
+                font=("Segoe UI", 8, "bold"),
+                padx=6,
+                pady=2,
+            ).pack(side=tk.LEFT)
+            rm = tk.Label(
+                chip,
+                text="×",
+                bg=ACCENT_SOFT,
+                fg=FG_SECONDARY,
+                font=("Segoe UI", 9, "bold"),
+                cursor="hand2",
+                padx=4,
+            )
+            rm.pack(side=tk.RIGHT)
+            rm.bind("<Button-1>", lambda _e, target=p: self._remove_attachment(target))
+            _HoverTooltip(chip, f"Archivo adjunto:\n{p}\nClic en × para quitar.")
+
     def _send_text_message(self) -> None:
         if self._is_busy:
             return
         text = self.input_box.get("1.0", tk.END).strip()
-        if not text:
+        att_list = list(self._pending_attachments)
+        if not text and not att_list:
             return
         self.input_box.delete("1.0", tk.END)
-        self._append_user(text)
+        self._pending_attachments.clear()
+        self._render_attachments_bar()
+
+        display_user = text
+        if att_list:
+            names = ", ".join(Path(p).name for p in att_list)
+            display_user = f"{text}\n[📎 Adjuntos: {names}]" if text else f"[📎 Adjuntos: {names}]"
+        self._append_user(display_user)
 
         self._enqueue("busy", True)
         self._enqueue("status", (VIOLET, "Pensando..."))
@@ -1782,7 +2372,7 @@ class JarvisChatWindow:
                     )
 
             try:
-                reply = self.app.agent.run(text, on_event=on_event)
+                reply = self.app.agent.run(text, on_event=on_event, attachments=att_list)
                 dt = time.monotonic() - t0
                 ts = datetime.now().strftime("%H:%M")
                 self._enqueue(
@@ -1987,10 +2577,71 @@ class JarvisChatWindow:
         self.app.config.identity.name = new_name
         self.app.config.voice.wake_word.keywords = kws
         save_config(self.app.config, self.config_path)
+        if getattr(self.app, "tray", None) is not None:
+            self.app.tray.reload_theme(self.app.config.theme, assistant_name=new_name)
         self._apply_window_identity()
         self.header_title_lbl.config(text=f"{new_name} Studio")
         self.wake_words_var.set(", ".join(kws))
         self._log_console(f"Identidad actualizada: nombre='{new_name}', wake_words={kws}", "ok")
+
+    # ------------------------------------------------------------------
+    # Tema y paleta de colores
+    # ------------------------------------------------------------------
+
+    def _on_theme_preset_selected(self, _event: Any = None) -> None:
+        preset_name = self.theme_preset_var.get()
+        preset = THEME_PRESETS.get(preset_name)
+        if not preset:
+            return
+        for attr, val in preset.items():
+            if attr in self._theme_vars:
+                self._theme_vars[attr].set(val)
+
+    def _sync_theme_swatch(self, attr: str) -> None:
+        swatch = self._theme_swatches.get(attr)
+        var = self._theme_vars.get(attr)
+        if not swatch or not var:
+            return
+        val = var.get().strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", val):
+            try:
+                swatch.config(bg=val)
+            except Exception:
+                pass
+
+    def _pick_theme_color(self, attr: str) -> None:
+        var = self._theme_vars.get(attr)
+        if not var:
+            return
+        initial = var.get().strip() if re.fullmatch(r"#[0-9a-fA-F]{6}", var.get().strip()) else "#f59e0b"
+        chosen = colorchooser.askcolor(color=initial, title=f"Elegir color ({attr})", parent=self.root)
+        if chosen and chosen[1]:
+            var.set(chosen[1].lower())
+            self.theme_preset_var.set("Personalizado")
+
+    def _apply_theme_settings(self) -> None:
+        t = self.app.config.theme
+        t.preset = self.theme_preset_var.get() or "Personalizado"
+        for attr, var in self._theme_vars.items():
+            val = var.get().strip()
+            if re.fullmatch(r"#[0-9a-fA-F]{6}", val):
+                setattr(t, attr, val.lower())
+        save_config(self.app.config, self.config_path)
+        _apply_theme_palette(t)
+        if getattr(self.app, "tray", None) is not None:
+            self.app.tray.reload_theme(t, assistant_name=self.assistant_name)
+        self._log_console(f"Tema '{t.preset}' guardado en config.yaml (acento={t.accent}).", "ok")
+        if messagebox.askyesno(
+            "Aplicar nuevo tema",
+            f"Paleta '{t.preset}' guardada.\n¿Deseas reiniciar la ventana ahora para ver los nuevos colores aplicados en toda la interfaz?",
+            parent=self.root,
+        ):
+            self._restart_jarvis()
+
+    def _reset_theme_default(self) -> None:
+        self.theme_preset_var.set("Ámbar Mandala")
+        self._on_theme_preset_selected()
+        self._apply_theme_settings()
 
     def _apply_model_settings(self) -> None:
         try:

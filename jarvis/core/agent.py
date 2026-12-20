@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from jarvis.config import JarvisConfig
+from jarvis.core.attachments import prepare_attachments
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.memory import MemoryManager
 from jarvis.core.skills import SkillManager
@@ -73,7 +74,11 @@ class JarvisAgent:
         self.history.clear()
         self._last_sent_whatsapp = ""
 
-    def _build_messages(self, user_text: str) -> list[dict[str, Any]]:
+    def _build_messages(
+        self,
+        user_text: str,
+        images_b64: Optional[list[str]] = None,
+    ) -> list[dict[str, Any]]:
         now = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
         user_profile_block = ""
         active_gem_block = ""
@@ -112,16 +117,21 @@ class JarvisAgent:
             ),
         }
         trimmed = self.history[-(self._max_history_turns * 2) :]
-        return [system_msg, *trimmed, {"role": "user", "content": user_text}]
+        user_msg: dict[str, Any] = {"role": "user", "content": user_text}
+        if images_b64:
+            user_msg["images"] = images_b64
+        return [system_msg, *trimmed, user_msg]
 
     def run(
         self,
         user_text: str,
         on_event: Optional[Callable[[str, dict[str, Any]], None]] = None,
+        attachments: Optional[list[str]] = None,
     ) -> str:
         """Procesa una instrucción del usuario ejecutando las herramientas necesarias."""
         user_text = user_text.strip()
-        if not user_text:
+        att_paths = [p for p in (attachments or []) if p]
+        if not user_text and not att_paths:
             return ""
 
         def _emit(kind: str, payload: dict[str, Any]) -> None:
@@ -131,9 +141,22 @@ class JarvisAgent:
                 except Exception:
                     pass
 
-        self.state.set_state(AgentState.THINKING, f"Procesando: {user_text[:60]}")
-        _emit("status", {"state": "thinking", "detail": f"Procesando: {user_text[:60]}"})
-        messages = self._build_messages(user_text)
+        images_b64: list[str] = []
+        history_user_text = user_text
+        effective_user_text = user_text
+
+        if att_paths:
+            _emit("status", {"state": "thinking", "detail": f"Procesando {len(att_paths)} archivo(s) adjunto(s)..."})
+            prepared = prepare_attachments(att_paths)
+            images_b64 = prepared.images_b64
+            prompt_body = user_text or "Analiza los archivos adjuntos y dime qué contienen o en qué puedo trabajar con ellos."
+            effective_user_text = f"{prepared.context_text}\n\n=== INSTRUCCIÓN DEL USUARIO ===\n{prompt_body}"
+            summ_tag = ", ".join(prepared.summaries)
+            history_user_text = f"{prompt_body}\n[Adjuntos: {summ_tag}]"
+
+        self.state.set_state(AgentState.THINKING, f"Procesando: {history_user_text[:60]}")
+        _emit("status", {"state": "thinking", "detail": f"Procesando: {history_user_text[:60]}"})
+        messages = self._build_messages(effective_user_text, images_b64=images_b64)
         tool_schemas = self.tools.list_schemas()
 
         final_reply = ""
@@ -217,7 +240,7 @@ class JarvisAgent:
             )
 
         # Guardar turno limpio en memoria conversacional (sin texto falso de logs de herramientas)
-        self.history.append({"role": "user", "content": user_text})
+        self.history.append({"role": "user", "content": history_user_text})
         self.history.append({"role": "assistant", "content": final_reply})
         if len(self.history) > self._max_history_turns * 2:
             self.history = self.history[-(self._max_history_turns * 2) :]

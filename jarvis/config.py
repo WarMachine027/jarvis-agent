@@ -140,6 +140,22 @@ class IdentityConfig(BaseModel):
     name: str = "Jarvis"
 
 
+class ThemeConfig(BaseModel):
+    preset: str = "Ámbar Mandala"
+    accent: str = "#f59e0b"
+    bg_main: str = "#090b10"
+    bg_surface: str = "#0e1118"
+    bg_card: str = "#141822"
+    state_listening: str = "#22c55e"
+    state_recording: str = "#0ea5e9"
+    state_thinking: str = "#a855f7"
+    state_executing: str = "#f59e0b"
+    state_speaking: str = "#14b8a6"
+    state_confirming: str = "#eab308"
+    state_paused: str = "#71717a"
+    state_error: str = "#ef4444"
+
+
 class UIConfig(BaseModel):
     tray_enabled: bool = True
     notifications_enabled: bool = True
@@ -155,6 +171,7 @@ class LoggingConfig(BaseModel):
 
 class JarvisConfig(BaseModel):
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
+    theme: ThemeConfig = Field(default_factory=ThemeConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)

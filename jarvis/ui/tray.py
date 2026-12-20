@@ -9,20 +9,20 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import pystray
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
-from jarvis.config import PROJECT_ROOT
+from jarvis.config import PROJECT_ROOT, ThemeConfig
 from jarvis.core.state import AgentState, StateManager
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 
 logger = logging.getLogger(__name__)
 
-STATE_COLORS: dict[AgentState, tuple[int, int, int]] = {
+DEFAULT_STATE_COLORS: dict[AgentState, tuple[int, int, int]] = {
     AgentState.STARTING: (100, 116, 139),    # Slate
     AgentState.LISTENING: (34, 197, 94),     # Verde vivo
     AgentState.RECORDING: (14, 165, 233),    # Azul celeste
     AgentState.THINKING: (168, 85, 247),     # Púrpura
-    AgentState.EXECUTING: (249, 115, 22),    # Naranja
+    AgentState.EXECUTING: (245, 158, 11),    # Ámbar
     AgentState.SPEAKING: (20, 184, 166),     # Turquesa
     AgentState.CONFIRMING: (234, 179, 8),    # Amarillo alerta
     AgentState.PAUSED: (113, 113, 122),      # Gris
@@ -30,28 +30,89 @@ STATE_COLORS: dict[AgentState, tuple[int, int, int]] = {
     AgentState.STOPPED: (63, 63, 70),
 }
 
+_LOGO_PNG = Path(__file__).resolve().parent / "jarvis_logo.png"
 
-def render_tray_icon(state: AgentState, size: int = 64) -> Image.Image:
-    """Genera un ícono circular limpio con color de estado y la inicial 'J'."""
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    color = STATE_COLORS.get(state, (34, 197, 94))
 
-    # Fondo oscuro con anillo del color del estado
-    pad = 4
-    draw.ellipse((pad, pad, size - pad, size - pad), fill=(18, 22, 30, 255), outline=color, width=6)
+def _hex_to_rgb(hex_color: str, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
+    s = (hex_color or "").strip().lstrip("#")
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except ValueError:
+            pass
+    return fallback
 
-    # Punto central / letra J
-    cx, cy = size // 2, size // 2
-    try:
-        font = ImageFont.truetype("segoeui.ttf", int(size * 0.48))
-    except Exception:
-        font = ImageFont.load_default()
-    bbox = draw.textbbox((0, 0), "J", font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    draw.text((cx - tw / 2, cy - th / 2 - 3), "J", fill=color, font=font)
-    return img
+
+def state_colors_from_theme(theme: Optional[ThemeConfig]) -> dict[AgentState, tuple[int, int, int]]:
+    """Convierte ThemeConfig en mapa RGB por estado del agente."""
+    colors = dict(DEFAULT_STATE_COLORS)
+    if theme is None:
+        return colors
+    colors[AgentState.LISTENING] = _hex_to_rgb(theme.state_listening, colors[AgentState.LISTENING])
+    colors[AgentState.RECORDING] = _hex_to_rgb(theme.state_recording, colors[AgentState.RECORDING])
+    colors[AgentState.THINKING] = _hex_to_rgb(theme.state_thinking, colors[AgentState.THINKING])
+    colors[AgentState.EXECUTING] = _hex_to_rgb(theme.state_executing, colors[AgentState.EXECUTING])
+    colors[AgentState.SPEAKING] = _hex_to_rgb(theme.state_speaking, colors[AgentState.SPEAKING])
+    colors[AgentState.CONFIRMING] = _hex_to_rgb(theme.state_confirming, colors[AgentState.CONFIRMING])
+    colors[AgentState.PAUSED] = _hex_to_rgb(theme.state_paused, colors[AgentState.PAUSED])
+    colors[AgentState.ERROR] = _hex_to_rgb(theme.state_error, colors[AgentState.ERROR])
+    return colors
+
+
+def render_tray_icon(
+    state: AgentState,
+    size: int = 64,
+    theme: Optional[ThemeConfig] = None,
+) -> Image.Image:
+    """Genera el ícono del tray basado en el logo mandala con aro y punto del color de estado."""
+    colors = state_colors_from_theme(theme)
+    color = colors.get(state, (34, 197, 94))
+
+    canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    # Fondo circular oscuro + aro del color del estado actual
+    pad = 2
+    ring_w = max(4, size // 14)
+    draw.ellipse((pad, pad, size - pad - 1, size - pad - 1), fill=(9, 11, 16, 255))
+
+    # Incrustar el logo mandala en el centro
+    inner_margin = pad + ring_w + 1
+    inner_size = max(16, size - inner_margin * 2)
+    if _LOGO_PNG.exists():
+        try:
+            logo = Image.open(_LOGO_PNG).convert("RGBA").resize((inner_size, inner_size), Image.LANCZOS)
+            # Recortar circularmente para que encaje limpio dentro del anillo
+            mask = Image.new("L", (inner_size, inner_size), 0)
+            ImageDraw.Draw(mask).ellipse((0, 0, inner_size - 1, inner_size - 1), fill=255)
+            # En estado pausado, atenuar ligeramente el mandala
+            if state in (AgentState.PAUSED, AgentState.STOPPED):
+                r, g, b, a = logo.split()
+                a = a.point(lambda v: int(v * 0.45))
+                logo = Image.merge("RGBA", (r, g, b, a))
+            canvas.paste(logo, (inner_margin, inner_margin), mask)
+        except Exception:
+            logger.debug("No se pudo cargar jarvis_logo.png para tray; usando anillo simple.")
+
+    # Dibujar el anillo exterior del color de estado
+    draw.ellipse(
+        (pad, pad, size - pad - 1, size - pad - 1),
+        outline=(*color, 255),
+        width=ring_w,
+    )
+
+    # Punto indicador de estado en esquina inferior derecha (muy legible incluso a 16x16)
+    dot_r = max(5, int(size * 0.17))
+    dx, dy = size - dot_r - 2, size - dot_r - 2
+    draw.ellipse(
+        (dx - dot_r - 2, dy - dot_r - 2, dx + dot_r + 2, dy + dot_r + 2),
+        fill=(9, 11, 16, 255),
+    )
+    draw.ellipse(
+        (dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r),
+        fill=(*color, 255),
+    )
+    return canvas
 
 
 class JarvisTray:
@@ -65,6 +126,8 @@ class JarvisTray:
         on_reset_memory: Callable[[], None],
         on_release_vram: Callable[[], None],
         on_exit: Callable[[], None],
+        theme: Optional[ThemeConfig] = None,
+        assistant_name: str = "Jarvis",
     ) -> None:
         self.state = state
         self.log_file = log_file
@@ -72,15 +135,34 @@ class JarvisTray:
         self.on_reset_memory = on_reset_memory
         self.on_release_vram = on_release_vram
         self.on_exit = on_exit
+        self.theme = theme
+        self.assistant_name = (assistant_name or "Jarvis").strip()
         self._icon: Optional[pystray.Icon] = None
-        self._state_icons: dict[AgentState, Image.Image] = {s: render_tray_icon(s) for s in AgentState}
+        self._state_icons: dict[AgentState, Image.Image] = {
+            s: render_tray_icon(s, theme=self.theme) for s in AgentState
+        }
+
+    def reload_theme(self, theme: Optional[ThemeConfig], assistant_name: Optional[str] = None) -> None:
+        """Regenera los íconos del tray al cambiar la paleta de colores o el nombre."""
+        self.theme = theme
+        if assistant_name:
+            self.assistant_name = assistant_name.strip()
+        self._state_icons = {s: render_tray_icon(s, theme=self.theme) for s in AgentState}
+        if self._icon is not None:
+            try:
+                cur = self.state.state
+                self._icon.icon = self._state_icons.get(cur, self._state_icons[AgentState.LISTENING])
+                self._icon.title = f"{self.assistant_name} — {cur.value.capitalize()}"
+                self._icon.update_menu()
+            except Exception:
+                logger.debug("No se pudo refrescar el ícono del tray")
 
     def _on_state_change(self, new_state: AgentState, detail: str) -> None:
         if self._icon is None:
             return
         try:
             self._icon.icon = self._state_icons.get(new_state, self._state_icons[AgentState.LISTENING])
-            self._icon.title = f"Jarvis — {new_state.value.capitalize()}"
+            self._icon.title = f"{self.assistant_name} — {new_state.value.capitalize()}"
             self._icon.update_menu()
         except Exception:
             logger.debug("No se pudo actualizar ícono de bandeja")
@@ -159,9 +241,9 @@ class JarvisTray:
                 checked=lambda item: is_autostart_enabled(),
             ),
             pystray.MenuItem("Ver archivo de logs", self._open_logs),
-            pystray.MenuItem("Abrir carpeta de Jarvis", self._open_folder),
+            pystray.MenuItem("Abrir carpeta del asistente", self._open_folder),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Salir de Jarvis", self._exit_app),
+            pystray.MenuItem(lambda item: f"Salir de {self.assistant_name}", self._exit_app),
         )
 
     def run(self) -> None:
@@ -170,7 +252,7 @@ class JarvisTray:
         self._icon = pystray.Icon(
             name="JarvisLocalAssistant",
             icon=self._state_icons[self.state.state],
-            title=f"Jarvis — {self.state.state.value.capitalize()}",
+            title=f"{self.assistant_name} — {self.state.state.value.capitalize()}",
             menu=self.build_menu(),
         )
         self._icon.run()

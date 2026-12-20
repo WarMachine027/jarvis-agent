@@ -361,6 +361,8 @@ class JarvisApplication:
                 on_reset_memory=self.agent.reset_memory,
                 on_release_vram=self._release_vram_now,
                 on_exit=self.shutdown,
+                theme=self.config.theme,
+                assistant_name=self.config.identity.name,
             )
             try:
                 self.tray.run()
