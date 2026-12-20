@@ -53,13 +53,15 @@ class STTConfig(BaseModel):
 
 
 class TTSConfig(BaseModel):
-    engine: str = "kokoro"  # "kokoro" | "piper"
+    engine: str = "kokoro"  # "kokoro" | "piper" | "sapi" | "edge"
     kokoro_model: str = "models/kokoro/kokoro-v1.0.int8.onnx"
     kokoro_voices: str = "models/kokoro/voices-v1.0.bin"
     kokoro_voice: str = "em_alex"
     kokoro_speed: float = 1.03
     voice_model: str = "models/piper/es_MX-claude-high.onnx"
     voice_config: str = "models/piper/es_MX-claude-high.onnx.json"
+    sapi_voice: str = ""  # Vacío = voz predeterminada de Windows
+    edge_voice: str = "es-MX-JorgeNeural"
     length_scale: float = 0.96
     volume: float = 1.0
 
@@ -134,6 +136,10 @@ class MCPConfig(BaseModel):
     connect_timeout_sec: float = 12.0
 
 
+class IdentityConfig(BaseModel):
+    name: str = "Jarvis"
+
+
 class UIConfig(BaseModel):
     tray_enabled: bool = True
     notifications_enabled: bool = True
@@ -148,6 +154,7 @@ class LoggingConfig(BaseModel):
 
 
 class JarvisConfig(BaseModel):
+    identity: IdentityConfig = Field(default_factory=IdentityConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)

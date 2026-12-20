@@ -1,11 +1,16 @@
-"""Ventana de escritorio profesional estilo IDE/Studio (tipo Antigravity) para Jarvis en Windows 11.
+"""Ventana Studio profesional para tu asistente local en Windows 11.
 
-Incluye:
-- Chat por texto con traza de herramientas y pensamiento opcional.
-- Centro de control lateral: Modelo IA, Voz TTS/STT, Skills & MCP, Sistema y VRAM.
-- Ventanas emergentes (modales oscuros) explicando cómo añadir modelos de IA (Ollama),
-  modelos de voz (Kokoro / Piper / Whisper) y servidores MCP, más descarga integrada (`ollama pull`).
-- Control directo para cerrar/descargar el modelo de la VRAM (0 MB en juegos).
+Características:
+- Emblema abstracto dorado tipo mandala/caleidoscopio + barra de título oscura nativa.
+- Nombre del asistente y palabras de activación (wake words) editables en vivo
+  (ej. Jarvis -> Ultron, Cortana, Viernes, etc.).
+- Layout equilibrado con chat limpio arriba, compositor compacto y CONSOLA desplegable
+  en la parte inferior (separador arrastrable).
+- Estilo visual 100% uniforme: sliders personalizados, interruptores toggle, scrollbars
+  oscuros, comboboxes y desplegables consistentes.
+- Ventanas emergentes explicativas para: Modelos IA (Ollama + descarga), Voces TTS
+  (4 motores + instalador en 1 clic), VRAM (0 MB en juegos) y Skills & MCP (con creador
+  de SKILL.md y editor de mcp_config.json).
 """
 
 from __future__ import annotations
@@ -13,6 +18,7 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -22,11 +28,20 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, ttk
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from jarvis.config import PROJECT_ROOT, save_config
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.voice.audio import list_audio_devices, record_command
+from jarvis.voice.tts_installer import (
+    EDGE_SPANISH_VOICES,
+    VOICE_CATALOG,
+    VoiceCatalogItem,
+    install_voice_item,
+    is_item_installed,
+    list_installed_piper_voices,
+    list_sapi_voices,
+)
 
 if TYPE_CHECKING:
     from jarvis.app import JarvisApplication
@@ -34,33 +49,33 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Paleta oscura profesional (inspirada en Antigravity / Obsidian Studio)
+# Paleta unificada Obsidian + Ámbar Dorado (en armonía con el núcleo mandala)
 # ---------------------------------------------------------------------------
-BG_CANVAS = "#0b0d12"      # Fondo principal
-BG_SIDEBAR = "#10131a"     # Panel lateral
-BG_SURFACE = "#151923"     # Header, barras y tarjetas
-BG_ELEVATED = "#1b202d"    # Botones / hover sutil
-BG_HOVER = "#232a3a"       # Hover activo
-BG_INPUT = "#0c0f15"       # Campos de entrada y transcript
-FG_PRIMARY = "#eef2f7"     # Texto principal
-FG_SECONDARY = "#a3b1c6"   # Texto secundario
-FG_MUTED = "#6b7890"       # Etiquetas y timestamps
-BORDER = "#242b3a"         # Bordes hairline 1px
-BORDER_FOCUS = "#3b76e8"
+BG_CANVAS = "#090b10"
+BG_SIDEBAR = "#0e1118"
+BG_SURFACE = "#141822"
+BG_ELEVATED = "#1a1f2c"
+BG_HOVER = "#232a3b"
+BG_INPUT = "#0b0e14"
+FG_PRIMARY = "#f1f4f9"
+FG_SECONDARY = "#9aa6ba"
+FG_MUTED = "#636e82"
+BORDER = "#232938"
+BORDER_FOCUS = "#d98218"
 
-ACCENT = "#4f8cff"         # Azul eléctrico / índigo
-ACCENT_HOVER = "#3b76e8"
-ACCENT_SOFT = "#14223d"    # Fondo suave de badges azules
-ACCENT_TEXT = "#9cc2ff"
+ACCENT = "#f59e0b"         # Ámbar dorado principal
+ACCENT_BRIGHT = "#fbbf24"
+ACCENT_HOVER = "#d97706"
+ACCENT_SOFT = "#271b09"    # Fondo suave dorado
+ACCENT_TEXT = "#fcd34d"
 
 GREEN = "#10b981"
-GREEN_SOFT = "#0d2922"
-AMBER = "#f59e0b"
-AMBER_SOFT = "#2b200d"
+GREEN_SOFT = "#0c241d"
 RED = "#f43f5e"
-RED_SOFT = "#2d1219"
+RED_SOFT = "#2a1118"
 RED_HOVER = "#be123c"
 VIOLET = "#a78bfa"
+BLUE_INFO = "#60a5fa"
 
 
 def _enable_dpi_awareness() -> None:
@@ -73,40 +88,179 @@ def _enable_dpi_awareness() -> None:
 
 
 def _apply_dark_titlebar(window: tk.Misc) -> None:
-    """Activa la barra de título oscura nativa de Windows 11 en la ventana y modales."""
+    """Activa la barra de título oscura nativa de Windows 11."""
     try:
         import ctypes
 
         window.update_idletasks()
         hwnd = ctypes.windll.user32.GetParent(window.winfo_id())
         val = ctypes.c_int(1)
-        # DWMWA_USE_IMMUTABLE_DARK_MODE (20 en Win11 / Win10 20H1+)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
     except Exception:
         pass
 
 
-class _DarkModal(tk.Toplevel):
-    """Ventana emergente modal oscura con estética uniforme tipo Antigravity."""
+class _ModernSlider(tk.Frame):
+    """Slider plano y uniforme con barra fina, acento dorado, thumb circular y valor numérico."""
 
-    def __init__(self, parent: tk.Tk, title: str, width: int = 640, height: int = 520) -> None:
+    def __init__(
+        self,
+        parent: tk.Misc,
+        variable: tk.DoubleVar,
+        from_: float = 0.0,
+        to: float = 1.0,
+        resolution: float = 0.05,
+        fmt: str = "{:.2f}",
+        bg: str = BG_SURFACE,
+        height: int = 24,
+    ) -> None:
+        super().__init__(parent, bg=bg)
+        self.var = variable
+        self.from_ = float(from_)
+        self.to = float(to)
+        self.resolution = float(resolution)
+        self.fmt = fmt
+        self._bg = bg
+        self._pad_x = 8
+        self._height = height
+
+        self.canvas = tk.Canvas(
+            self,
+            height=height,
+            bg=bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.canvas.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.val_lbl = tk.Label(
+            self,
+            text=fmt.format(self._clamp(float(variable.get()))),
+            bg=bg,
+            fg=ACCENT_TEXT,
+            font=("Consolas", 8, "bold"),
+            width=5,
+            anchor="e",
+        )
+        self.val_lbl.pack(side=tk.RIGHT, padx=(6, 0))
+
+        self.canvas.bind("<Configure>", lambda _e: self._draw())
+        self.canvas.bind("<Button-1>", self._on_pointer)
+        self.canvas.bind("<B1-Motion>", self._on_pointer)
+        self.var.trace_add("write", lambda *_: self._draw())
+
+    def _clamp(self, v: float) -> float:
+        return max(self.from_, min(self.to, v))
+
+    def _on_pointer(self, event: tk.Event) -> None:
+        w = max(1, self.canvas.winfo_width() - 2 * self._pad_x)
+        ratio = max(0.0, min(1.0, (event.x - self._pad_x) / float(w)))
+        raw = self.from_ + ratio * (self.to - self.from_)
+        stepped = round(raw / self.resolution) * self.resolution
+        val = self._clamp(round(stepped, 4))
+        self.var.set(val)
+        self._draw()
+
+    def _draw(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        width = c.winfo_width()
+        if width < 20:
+            return
+        cy = self._height / 2.0
+        x0 = self._pad_x
+        x1 = width - self._pad_x
+        try:
+            val = self._clamp(float(self.var.get()))
+        except Exception:
+            val = self.from_
+        ratio = (val - self.from_) / max(1e-6, (self.to - self.from_))
+        tx = x0 + ratio * (x1 - x0)
+
+        # Pista inactiva
+        c.create_line(x0, cy, x1, cy, fill=BORDER, width=4, capstyle=tk.ROUND)
+        # Pista activa
+        if tx > x0:
+            c.create_line(x0, cy, tx, cy, fill=ACCENT, width=4, capstyle=tk.ROUND)
+        # Thumb circular
+        r = 6
+        c.create_oval(tx - r, cy - r, tx + r, cy + r, fill=ACCENT_BRIGHT, outline=BG_CANVAS, width=2)
+        self.val_lbl.config(text=self.fmt.format(val))
+
+
+class _ModernToggle(tk.Frame):
+    """Interruptor pill plano ON/OFF para reemplazar checkboxes clásicos."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        text: str,
+        variable: tk.BooleanVar,
+        command: Optional[Callable[[], None]] = None,
+        bg: str = BG_SURFACE,
+        fg: str = FG_SECONDARY,
+        font: tuple[Any, ...] = ("Segoe UI", 8),
+    ) -> None:
+        super().__init__(parent, bg=bg, cursor="hand2")
+        self.var = variable
+        self.command = command
+        self._bg = bg
+
+        self.canvas = tk.Canvas(self, width=32, height=18, bg=bg, highlightthickness=0, bd=0, cursor="hand2")
+        self.canvas.pack(side=tk.LEFT, padx=(0, 7))
+        self.label = tk.Label(self, text=text, bg=bg, fg=fg, font=font, cursor="hand2")
+        self.label.pack(side=tk.LEFT)
+
+        for w in (self, self.canvas, self.label):
+            w.bind("<Button-1>", self._toggle)
+        self.var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _toggle(self, _event: tk.Event) -> None:
+        self.var.set(not bool(self.var.get()))
+        if self.command is not None:
+            self.command()
+
+    def _draw(self) -> None:
+        c = self.canvas
+        c.delete("all")
+        on = bool(self.var.get())
+        track_col = ACCENT if on else BG_ELEVATED
+        outline_col = ACCENT_HOVER if on else BORDER
+        # Cápsula redondeada
+        c.create_oval(1, 2, 16, 16, fill=track_col, outline=outline_col)
+        c.create_oval(15, 2, 30, 16, fill=track_col, outline=outline_col)
+        c.create_rectangle(8, 2, 23, 16, fill=track_col, outline=track_col)
+        c.create_line(8, 2, 23, 2, fill=outline_col)
+        c.create_line(8, 16, 23, 16, fill=outline_col)
+        # Perilla
+        kx = 17 if on else 4
+        c.create_oval(kx, 4, kx + 10, 14, fill="#ffffff" if on else FG_MUTED, outline="")
+
+
+class _DarkModal(tk.Toplevel):
+    """Ventana emergente modal oscura con estética uniforme."""
+
+    def __init__(self, parent: tk.Tk, title: str, width: int = 680, height: int = 560) -> None:
         super().__init__(parent)
         self.title(title)
         self.configure(bg=BG_CANVAS)
         self.transient(parent)
         self.resizable(True, True)
-        self.minsize(480, 360)
+        self.minsize(500, 380)
 
-        # Centrar sobre la ventana principal
         parent.update_idletasks()
-        px = parent.winfo_rootx()
-        py = parent.winfo_rooty()
-        pw = parent.winfo_width()
-        ph = parent.winfo_height()
-        x = max(20, px + (pw - width) // 2)
-        y = max(20, py + (ph - height) // 2)
+        x = max(20, parent.winfo_rootx() + (parent.winfo_width() - width) // 2)
+        y = max(20, parent.winfo_rooty() + (parent.winfo_height() - height) // 2)
         self.geometry(f"{width}x{height}+{x}+{y}")
 
+        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
+        if ico_path.exists():
+            try:
+                self.iconbitmap(str(ico_path))
+            except Exception:
+                pass
         _apply_dark_titlebar(self)
         self.bind("<Escape>", lambda _e: self.destroy())
         self.grab_set()
@@ -114,7 +268,7 @@ class _DarkModal(tk.Toplevel):
 
 
 class JarvisChatWindow:
-    """Interfaz gráfica profesional de chat por texto y centro de control para Jarvis."""
+    """Interfaz Studio moderna de chat, consola inferior y centro de control local."""
 
     def __init__(self, app: JarvisApplication, config_path: Optional[str | Path] = None) -> None:
         self.app = app
@@ -122,6 +276,7 @@ class JarvisChatWindow:
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._is_busy = False
         self._panel_visible = True
+        self._console_visible = True
         self._show_thinking = False
         self._audio_inputs: list[dict[str, Any]] = []
         self._audio_outputs: list[dict[str, Any]] = []
@@ -129,18 +284,26 @@ class JarvisChatWindow:
         self._running_models: list[dict[str, Any]] = []
         self._skill_items: list[dict[str, Any]] = []
         self._gem_items: list[dict[str, str]] = []
+        self._logo_photo = None
         self._speak_var_val = bool(app.config.ui.chat_speak_replies)
-        self._last_vram_text = "VRAM: ..."
 
-        # Redirigir confirmación de seguridad a un diálogo gráfico en el hilo de UI
         self.app.safety.confirm_callback = self._gui_confirm
 
         _enable_dpi_awareness()
         self.root = tk.Tk()
-        self.root.title(f"Jarvis Studio — {self.app.config.llm.model}")
+        self._apply_window_identity()
         self.root.geometry("1280x810")
-        self.root.minsize(960, 640)
+        self.root.minsize(960, 650)
         self.root.configure(bg=BG_CANVAS)
+
+        # Desplegables de Combobox con tema oscuro uniforme
+        self.root.option_add("*TCombobox*Listbox*Background", BG_INPUT)
+        self.root.option_add("*TCombobox*Listbox*Foreground", FG_PRIMARY)
+        self.root.option_add("*TCombobox*Listbox*selectBackground", ACCENT_SOFT)
+        self.root.option_add("*TCombobox*Listbox*selectForeground", ACCENT_TEXT)
+        self.root.option_add("*TCombobox*Listbox*Font", ("Segoe UI", 9))
+
+        self._load_logo_assets()
         _apply_dark_titlebar(self.root)
 
         self._setup_styles()
@@ -151,18 +314,49 @@ class JarvisChatWindow:
 
         mcp_count = len(self.app.mcp.get_status()) if hasattr(self.app, "mcp") and self.app.mcp else 0
         self._append_welcome_card(
+            name=self.assistant_name,
             model=self.app.config.llm.model,
             skills_count=self.app.skills.count(),
             tools_count=len(self.app.registry.list_names()),
             mcp_count=mcp_count,
+        )
+        self._log_console(
+            f"Sesión iniciada • {self.assistant_name} • modelo={self.app.config.llm.model} • "
+            f"skills={self.app.skills.count()} • tools={len(self.app.registry.list_names())}",
+            "info",
         )
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(80, self._drain_queue)
         self.root.after(200, self._refresh_all_async)
 
+    @property
+    def assistant_name(self) -> str:
+        name = getattr(getattr(self.app.config, "identity", None), "name", "") or "Jarvis"
+        return name.strip() or "Jarvis"
+
+    def _apply_window_identity(self) -> None:
+        self.root.title(f"{self.assistant_name} Studio — {self.app.config.llm.model}")
+
+    def _load_logo_assets(self) -> None:
+        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
+        png_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_logo.png"
+        if ico_path.exists():
+            try:
+                self.root.iconbitmap(str(ico_path))
+            except Exception:
+                pass
+        if png_path.exists():
+            try:
+                from PIL import Image, ImageTk
+
+                im = Image.open(png_path).convert("RGBA").resize((36, 36), Image.Resampling.LANCZOS)
+                self._logo_photo = ImageTk.PhotoImage(im)
+            except Exception as exc:
+                logger.debug("No se pudo cargar jarvis_logo.png: %s", exc)
+
     # ------------------------------------------------------------------
-    # Estilos y helpers visuales
+    # Estilos globales uniformes
     # ------------------------------------------------------------------
 
     def _setup_styles(self) -> None:
@@ -179,25 +373,17 @@ class JarvisChatWindow:
             font=("Segoe UI", 9),
         )
         style.configure("TFrame", background=BG_SIDEBAR)
-        style.configure("Surface.TFrame", background=BG_SURFACE)
         style.configure("TLabel", background=BG_SIDEBAR, foreground=FG_PRIMARY)
         style.configure("Muted.TLabel", background=BG_SIDEBAR, foreground=FG_MUTED, font=("Segoe UI", 8))
-        style.configure("Sec.TLabel", background=BG_SIDEBAR, foreground=FG_SECONDARY, font=("Segoe UI", 8))
         style.configure("Section.TLabel", background=BG_SIDEBAR, foreground=FG_PRIMARY, font=("Segoe UI", 9, "bold"))
-        style.configure("TCheckbutton", background=BG_SIDEBAR, foreground=FG_SECONDARY)
-        style.map(
-            "TCheckbutton",
-            background=[("active", BG_SIDEBAR)],
-            foreground=[("active", FG_PRIMARY)],
-        )
         style.configure("TNotebook", background=BG_SIDEBAR, borderwidth=0, tabmargins=(6, 6, 6, 0))
         style.configure(
             "TNotebook.Tab",
             background=BG_SIDEBAR,
             foreground=FG_MUTED,
-            padding=(12, 7),
+            padding=(11, 7),
             borderwidth=0,
-            font=("Segoe UI", 9, "bold"),
+            font=("Segoe UI", 8, "bold"),
         )
         style.map(
             "TNotebook.Tab",
@@ -209,7 +395,7 @@ class JarvisChatWindow:
             fieldbackground=BG_INPUT,
             background=BG_ELEVATED,
             foreground=FG_PRIMARY,
-            arrowcolor=FG_SECONDARY,
+            arrowcolor=ACCENT_TEXT,
             bordercolor=BORDER,
             lightcolor=BORDER,
             darkcolor=BORDER,
@@ -217,12 +403,28 @@ class JarvisChatWindow:
         )
         style.map(
             "TCombobox",
-            fieldbackground=[("readonly", BG_INPUT)],
+            fieldbackground=[("readonly", BG_INPUT), ("focus", BG_INPUT)],
             foreground=[("readonly", FG_PRIMARY)],
             bordercolor=[("focus", BORDER_FOCUS)],
+            arrowcolor=[("active", ACCENT_BRIGHT)],
         )
         style.configure(
-            "Jarvis.Horizontal.TProgressbar",
+            "Dark.Vertical.TScrollbar",
+            gripcount=0,
+            background=BG_ELEVATED,
+            darkcolor=BG_INPUT,
+            lightcolor=BG_INPUT,
+            troughcolor=BG_INPUT,
+            bordercolor=BG_INPUT,
+            arrowcolor=FG_MUTED,
+            width=9,
+        )
+        style.map(
+            "Dark.Vertical.TScrollbar",
+            background=[("active", BG_HOVER), ("pressed", ACCENT_HOVER)],
+        )
+        style.configure(
+            "Studio.Horizontal.TProgressbar",
             troughcolor=BG_INPUT,
             background=ACCENT,
             bordercolor=BORDER,
@@ -239,8 +441,8 @@ class JarvisChatWindow:
         fg: str = FG_PRIMARY,
         hover_bg: str = BG_HOVER,
         border_color: str = BORDER,
-        font: tuple[Any, ...] = ("Segoe UI", 9),
-        padx: int = 11,
+        font: tuple[Any, ...] = ("Segoe UI", 8, "bold"),
+        padx: int = 10,
         pady: int = 5,
     ) -> tk.Button:
         btn = tk.Button(
@@ -265,6 +467,50 @@ class JarvisChatWindow:
         btn.bind("<Leave>", lambda _e: btn.config(bg=bg))
         return btn
 
+    def _make_primary_btn(self, parent: tk.Misc, text: str, command: Any, padx: int = 12, pady: int = 5) -> tk.Button:
+        return self._make_btn(
+            parent,
+            text,
+            command,
+            bg=ACCENT,
+            fg="#090b10",
+            hover_bg=ACCENT_BRIGHT,
+            border_color=ACCENT_HOVER,
+            font=("Segoe UI", 8, "bold"),
+            padx=padx,
+            pady=pady,
+        )
+
+    def _make_soft_btn(self, parent: tk.Misc, text: str, command: Any, padx: int = 10, pady: int = 4) -> tk.Button:
+        return self._make_btn(
+            parent,
+            text,
+            command,
+            bg=ACCENT_SOFT,
+            fg=ACCENT_TEXT,
+            hover_bg="#36240c",
+            border_color="#6b4411",
+            font=("Segoe UI", 8, "bold"),
+            padx=padx,
+            pady=pady,
+        )
+
+    def _make_entry(self, parent: tk.Misc, variable: tk.StringVar, font: tuple[Any, ...] = ("Consolas", 9)) -> tk.Entry:
+        ent = tk.Entry(
+            parent,
+            textvariable=variable,
+            bg=BG_INPUT,
+            fg=FG_PRIMARY,
+            insertbackground=ACCENT,
+            relief=tk.FLAT,
+            font=font,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+        )
+        ent.bind("<FocusIn>", lambda _e: ent.config(highlightbackground=BORDER_FOCUS))
+        ent.bind("<FocusOut>", lambda _e: ent.config(highlightbackground=BORDER))
+        return ent
+
     def _make_card(self, parent: tk.Misc, title: str = "", padx: int = 10, pady: int = 8) -> tk.Frame:
         outer = tk.Frame(parent, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         outer.pack(fill=tk.X, padx=10, pady=(0, 8))
@@ -275,7 +521,7 @@ class JarvisChatWindow:
                 bg=BG_SURFACE,
                 fg=FG_MUTED,
                 font=("Segoe UI", 7, "bold"),
-            ).pack(anchor="w", padx=padx, pady=(7, 2))
+            ).pack(anchor="w", padx=padx, pady=(7, 3))
         inner = tk.Frame(outer, bg=BG_SURFACE)
         inner.pack(fill=tk.X, padx=padx, pady=(0, pady))
         return inner
@@ -293,37 +539,79 @@ class JarvisChatWindow:
             highlightbackground=BORDER,
         )
 
+    def _make_scrollable_text(
+        self,
+        parent: tk.Misc,
+        bg: str = BG_SIDEBAR,
+        fg: str = FG_PRIMARY,
+        font: tuple[Any, ...] = ("Segoe UI", 10),
+        padx: int = 16,
+        pady: int = 12,
+        height: Optional[int] = None,
+    ) -> tuple[tk.Frame, tk.Text]:
+        wrap = tk.Frame(parent, bg=bg, highlightthickness=1, highlightbackground=BORDER)
+        sb = ttk.Scrollbar(wrap, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar")
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        kw: dict[str, Any] = {
+            "wrap": tk.WORD,
+            "bg": bg,
+            "fg": fg,
+            "insertbackground": ACCENT,
+            "selectbackground": ACCENT_SOFT,
+            "selectforeground": "#ffffff",
+            "relief": tk.FLAT,
+            "bd": 0,
+            "font": font,
+            "padx": padx,
+            "pady": pady,
+            "state": tk.DISABLED,
+            "yscrollcommand": sb.set,
+        }
+        if height is not None:
+            kw["height"] = height
+        txt = tk.Text(wrap, **kw)
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.config(command=txt.yview)
+        return wrap, txt
+
     # ------------------------------------------------------------------
-    # Header superior estilo Studio
+    # Header superior con emblema mandala dorado
     # ------------------------------------------------------------------
 
     def _build_header(self) -> None:
-        hdr = tk.Frame(self.root, bg=BG_SURFACE, height=56, highlightthickness=1, highlightbackground=BORDER)
+        hdr = tk.Frame(self.root, bg=BG_SURFACE, height=58, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(side=tk.TOP, fill=tk.X)
         hdr.pack_propagate(False)
 
         left = tk.Frame(hdr, bg=BG_SURFACE)
         left.pack(side=tk.LEFT, padx=14, pady=8)
 
-        # Emblema minimalista tipo Studio
-        logo = tk.Label(
-            left,
-            text="J",
-            bg=ACCENT_SOFT,
-            fg=ACCENT_TEXT,
-            font=("Segoe UI", 11, "bold"),
-            width=2,
-            pady=1,
-            highlightthickness=1,
-            highlightbackground=BORDER_FOCUS,
-        )
-        logo.pack(side=tk.LEFT, padx=(0, 10))
+        if self._logo_photo is not None:
+            logo_lbl = tk.Label(left, image=self._logo_photo, bg=BG_SURFACE, bd=0)
+            logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
+        else:
+            logo_lbl = tk.Label(
+                left,
+                text="✦",
+                bg=ACCENT_SOFT,
+                fg=ACCENT_BRIGHT,
+                font=("Segoe UI", 13, "bold"),
+                width=2,
+                highlightthickness=1,
+                highlightbackground=BORDER_FOCUS,
+            )
+            logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
 
         title_col = tk.Frame(left, bg=BG_SURFACE)
         title_col.pack(side=tk.LEFT, padx=(0, 14))
-        tk.Label(title_col, text="Jarvis Studio", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 11, "bold")).pack(
-            anchor="w"
+        self.header_title_lbl = tk.Label(
+            title_col,
+            text=f"{self.assistant_name} Studio",
+            bg=BG_SURFACE,
+            fg="#ffffff",
+            font=("Segoe UI", 11, "bold"),
         )
+        self.header_title_lbl.pack(anchor="w")
         state_row = tk.Frame(title_col, bg=BG_SURFACE)
         state_row.pack(anchor="w")
         self.status_dot = tk.Label(state_row, text="●", bg=BG_SURFACE, fg=GREEN, font=("Segoe UI", 7))
@@ -331,7 +619,6 @@ class JarvisChatWindow:
         self.status_label = tk.Label(state_row, text="Listo", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
         self.status_label.pack(side=tk.LEFT)
 
-        # Pills clicables
         self.model_pill = self._make_pill(left, f"⬡ {self.app.config.llm.model}", bg=ACCENT_SOFT, fg=ACCENT_TEXT)
         self.model_pill.pack(side=tk.LEFT, padx=3)
         self.model_pill.configure(cursor="hand2")
@@ -342,40 +629,18 @@ class JarvisChatWindow:
         self.vram_pill.configure(cursor="hand2")
         self.vram_pill.bind("<Button-1>", lambda _e: self._open_vram_dialog())
 
-        self.ollama_pill = self._make_pill(left, "Ollama: ...", bg=BG_ELEVATED, fg=FG_SECONDARY)
+        self.ollama_pill = self._make_pill(left, "● Ollama", bg=BG_ELEVATED, fg=FG_SECONDARY)
         self.ollama_pill.pack(side=tk.LEFT, padx=3)
 
         right = tk.Frame(hdr, bg=BG_SURFACE)
         right.pack(side=tk.RIGHT, padx=12, pady=8)
 
-        self._make_btn(
-            right,
-            "⏻ Cerrar modelo (0 MB)",
-            self._release_vram_async,
-            bg=AMBER_SOFT,
-            fg="#fcd34d",
-            hover_bg="#3f2d0f",
-            border_color="#5a4116",
-            font=("Segoe UI", 8, "bold"),
-            padx=10,
-            pady=4,
-        ).pack(side=tk.LEFT, padx=3)
-        self._make_btn(
-            right,
-            "↻ Refrescar",
-            self._refresh_all_async,
-            font=("Segoe UI", 8),
-            padx=9,
-            pady=4,
-        ).pack(side=tk.LEFT, padx=3)
-        self._make_btn(
-            right,
-            "＋ Nuevo chat",
-            self._clear_chat,
-            font=("Segoe UI", 8),
-            padx=9,
-            pady=4,
-        ).pack(side=tk.LEFT, padx=3)
+        self._make_soft_btn(right, "⏻ Cerrar VRAM (0 MB)", self._release_vram_async, padx=10, pady=4).pack(
+            side=tk.LEFT, padx=3
+        )
+        self._make_btn(right, "↻ Refrescar", self._refresh_all_async, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
+        self._make_btn(right, "＋ Nuevo chat", self._clear_chat, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
+        self._make_btn(right, "▸ Consola", self._toggle_console, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
         self._make_btn(
             right,
             "Reiniciar",
@@ -384,165 +649,21 @@ class JarvisChatWindow:
             fg="#fda4af",
             hover_bg=RED_HOVER,
             border_color="#5b1f2d",
-            font=("Segoe UI", 8, "bold"),
             padx=9,
             pady=4,
         ).pack(side=tk.LEFT, padx=3)
-        self._make_btn(
-            right,
-            "◧ Panel",
-            self._toggle_panel,
-            font=("Segoe UI", 8, "bold"),
-            padx=9,
-            pady=4,
-        ).pack(side=tk.LEFT, padx=3)
+        self._make_btn(right, "◧ Panel", self._toggle_panel, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
 
     # ------------------------------------------------------------------
-    # Cuerpo principal: Chat + Inspector derecho
+    # Cuerpo principal: Paned vertical (Chat arriba + Consola abajo) + Sidebar
     # ------------------------------------------------------------------
 
     def _build_body(self) -> None:
         self.body = tk.Frame(self.root, bg=BG_CANVAS)
         self.body.pack(fill=tk.BOTH, expand=True)
 
-        # ---- Panel izquierdo: Chat ----
-        self.chat_frame = tk.Frame(self.body, bg=BG_CANVAS)
-        self.chat_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 6), pady=(10, 6))
-
-        self.transcript = scrolledtext.ScrolledText(
-            self.chat_frame,
-            wrap=tk.WORD,
-            bg=BG_SIDEBAR,
-            fg=FG_PRIMARY,
-            insertbackground=ACCENT,
-            selectbackground=ACCENT_SOFT,
-            selectforeground="#ffffff",
-            relief=tk.FLAT,
-            bd=0,
-            font=("Segoe UI", 10),
-            padx=18,
-            pady=14,
-            spacing3=3,
-            state=tk.DISABLED,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
-        self.transcript.pack(fill=tk.BOTH, expand=True)
-
-        # Estilos de mensajes tipo IDE/Studio
-        self.transcript.tag_configure(
-            "welcome_title", foreground="#ffffff", font=("Segoe UI", 11, "bold"), spacing1=2, spacing3=3
-        )
-        self.transcript.tag_configure("welcome_body", foreground=FG_SECONDARY, font=("Segoe UI", 9), spacing3=6)
-        self.transcript.tag_configure(
-            "user_hdr", foreground=ACCENT_TEXT, font=("Segoe UI", 8, "bold"), spacing1=12, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "user_msg", foreground="#f8fafc", font=("Segoe UI", 10), lmargin1=14, lmargin2=14, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "bot_hdr", foreground=GREEN, font=("Segoe UI", 8, "bold"), spacing1=12, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "bot_msg", foreground=FG_PRIMARY, font=("Segoe UI", 10), lmargin1=14, lmargin2=14, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "tool_msg", foreground="#fbbf24", font=("Consolas", 8), lmargin1=20, lmargin2=20, spacing1=1
-        )
-        self.transcript.tag_configure(
-            "think_msg", foreground=VIOLET, font=("Segoe UI", 8, "italic"), lmargin1=20, lmargin2=20, spacing1=1
-        )
-        self.transcript.tag_configure(
-            "sys_msg", foreground=FG_MUTED, font=("Segoe UI", 8, "italic"), spacing1=4, spacing3=1
-        )
-        self.transcript.tag_configure(
-            "err_msg", foreground=RED, font=("Segoe UI", 9, "bold"), lmargin1=14, lmargin2=14, spacing1=3
-        )
-
-        # Barra compacta de acciones del chat
-        chat_tools = tk.Frame(self.chat_frame, bg=BG_CANVAS)
-        chat_tools.pack(fill=tk.X, pady=(7, 4))
-
-        self.speak_var = tk.BooleanVar(value=self._speak_var_val)
-        ttk.Checkbutton(
-            chat_tools,
-            text="Leer respuestas en voz alta",
-            variable=self.speak_var,
-            command=self._on_toggle_speak,
-        ).pack(side=tk.LEFT, padx=(2, 14))
-
-        self.show_think_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
-            chat_tools,
-            text="Mostrar pensamiento interno",
-            variable=self.show_think_var,
-            command=lambda: setattr(self, "_show_thinking", bool(self.show_think_var.get())),
-        ).pack(side=tk.LEFT)
-
-        self._make_btn(
-            chat_tools, "Guardar chat", self._export_chat, bg=BG_SURFACE, font=("Segoe UI", 8), padx=8, pady=2
-        ).pack(side=tk.RIGHT, padx=2)
-        self._make_btn(
-            chat_tools, "Copiar último", self._copy_last_reply, bg=BG_SURFACE, font=("Segoe UI", 8), padx=8, pady=2
-        ).pack(side=tk.RIGHT, padx=2)
-        self._make_btn(
-            chat_tools, "Detener voz", self._stop_tts, bg=BG_SURFACE, font=("Segoe UI", 8), padx=8, pady=2
-        ).pack(side=tk.RIGHT, padx=2)
-
-        # Compositor moderno
-        composer = tk.Frame(self.chat_frame, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        composer.pack(fill=tk.X, pady=(2, 0))
-
-        self.input_box = tk.Text(
-            composer,
-            height=3,
-            wrap=tk.WORD,
-            bg=BG_INPUT,
-            fg="#ffffff",
-            insertbackground=ACCENT,
-            relief=tk.FLAT,
-            bd=0,
-            font=("Segoe UI", 10),
-            padx=12,
-            pady=9,
-        )
-        self.input_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=7, pady=7)
-        self.input_box.bind("<Return>", self._on_enter_key)
-        self.input_box.bind("<Shift-Return>", self._on_shift_enter_key)
-        self.input_box.bind("<FocusIn>", lambda _e: composer.config(highlightbackground=BORDER_FOCUS))
-        self.input_box.bind("<FocusOut>", lambda _e: composer.config(highlightbackground=BORDER))
-        self.input_box.focus_set()
-
-        btn_col = tk.Frame(composer, bg=BG_SURFACE)
-        btn_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 7), pady=7)
-
-        self.send_btn = self._make_btn(
-            btn_col,
-            "Enviar  ↵",
-            self._send_text_message,
-            bg=ACCENT,
-            fg="#ffffff",
-            hover_bg=ACCENT_HOVER,
-            border_color=ACCENT_HOVER,
-            font=("Segoe UI", 9, "bold"),
-            padx=16,
-            pady=7,
-        )
-        self.send_btn.pack(fill=tk.X, pady=(0, 5))
-
-        self.mic_btn = self._make_btn(
-            btn_col,
-            "Dictar (voz)",
-            self._dictate_once_async,
-            bg=BG_ELEVATED,
-            font=("Segoe UI", 8),
-            padx=10,
-            pady=4,
-        )
-        self.mic_btn.pack(fill=tk.X)
-
-        # ---- Panel derecho: Inspector Studio ----
-        self.side_panel = tk.Frame(self.body, bg=BG_SIDEBAR, width=385, highlightthickness=1, highlightbackground=BORDER)
+        # ---- Panel derecho: Inspector Studio (compacto 375 px) ----
+        self.side_panel = tk.Frame(self.body, bg=BG_SIDEBAR, width=375, highlightthickness=1, highlightbackground=BORDER)
         self.side_panel.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 12), pady=(10, 6))
         self.side_panel.pack_propagate(False)
 
@@ -564,18 +685,152 @@ class JarvisChatWindow:
         self._build_skills_tab()
         self._build_system_tab()
 
+        # ---- Área izquierda: Chat arriba + Compositor + Consola ABAJO ----
+        self.left_area = tk.Frame(self.body, bg=BG_CANVAS)
+        self.left_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 6), pady=(10, 6))
+
+        self.v_pane = tk.PanedWindow(
+            self.left_area,
+            orient=tk.VERTICAL,
+            bg=BG_CANVAS,
+            sashwidth=5,
+            sashrelief=tk.FLAT,
+            bd=0,
+            showhandle=False,
+        )
+        self.v_pane.pack(fill=tk.BOTH, expand=True)
+
+        # --- Mitad superior: Chat conversacional limpio ---
+        chat_top = tk.Frame(self.v_pane, bg=BG_CANVAS)
+        chat_wrap, self.transcript = self._make_scrollable_text(
+            chat_top, bg=BG_SIDEBAR, fg=FG_PRIMARY, font=("Segoe UI", 10), padx=16, pady=12
+        )
+        chat_wrap.pack(fill=tk.BOTH, expand=True)
+
+        self.transcript.tag_configure(
+            "welcome_title", foreground=ACCENT_BRIGHT, font=("Segoe UI", 11, "bold"), spacing1=2, spacing3=2
+        )
+        self.transcript.tag_configure("welcome_body", foreground=FG_SECONDARY, font=("Segoe UI", 9), spacing3=6)
+        self.transcript.tag_configure(
+            "user_hdr", foreground=BLUE_INFO, font=("Segoe UI", 8, "bold"), spacing1=10, spacing3=2
+        )
+        self.transcript.tag_configure(
+            "user_msg", foreground="#f8fafc", font=("Segoe UI", 10), lmargin1=14, lmargin2=14, spacing3=2
+        )
+        self.transcript.tag_configure(
+            "bot_hdr", foreground=ACCENT_TEXT, font=("Segoe UI", 8, "bold"), spacing1=10, spacing3=2
+        )
+        self.transcript.tag_configure(
+            "bot_msg", foreground=FG_PRIMARY, font=("Segoe UI", 10), lmargin1=14, lmargin2=14, spacing3=2
+        )
+        self.transcript.tag_configure(
+            "sys_msg", foreground=FG_MUTED, font=("Segoe UI", 8, "italic"), spacing1=3, spacing3=1
+        )
+        self.transcript.tag_configure(
+            "err_msg", foreground=RED, font=("Segoe UI", 9, "bold"), lmargin1=14, lmargin2=14, spacing1=2
+        )
+
+        # Barra de utilidades + compositor compacto debajo del chat
+        chat_tools = tk.Frame(chat_top, bg=BG_CANVAS)
+        chat_tools.pack(fill=tk.X, pady=(6, 4))
+
+        self.speak_var = tk.BooleanVar(value=self._speak_var_val)
+        _ModernToggle(
+            chat_tools, "Leer respuestas en voz alta", self.speak_var, command=self._on_toggle_speak, bg=BG_CANVAS
+        ).pack(side=tk.LEFT, padx=(2, 16))
+
+        self.show_think_var = tk.BooleanVar(value=False)
+        _ModernToggle(
+            chat_tools,
+            "Mostrar pensamiento en consola",
+            self.show_think_var,
+            command=lambda: setattr(self, "_show_thinking", bool(self.show_think_var.get())),
+            bg=BG_CANVAS,
+        ).pack(side=tk.LEFT)
+
+        self._make_btn(chat_tools, "Guardar chat", self._export_chat, bg=BG_SURFACE, padx=8, pady=2).pack(
+            side=tk.RIGHT, padx=2
+        )
+        self._make_btn(chat_tools, "Copiar último", self._copy_last_reply, bg=BG_SURFACE, padx=8, pady=2).pack(
+            side=tk.RIGHT, padx=2
+        )
+        self._make_btn(chat_tools, "Detener voz", self._stop_tts, bg=BG_SURFACE, padx=8, pady=2).pack(
+            side=tk.RIGHT, padx=2
+        )
+
+        composer = tk.Frame(chat_top, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        composer.pack(fill=tk.X, pady=(0, 4))
+
+        self.input_box = tk.Text(
+            composer,
+            height=2,
+            wrap=tk.WORD,
+            bg=BG_INPUT,
+            fg="#ffffff",
+            insertbackground=ACCENT,
+            relief=tk.FLAT,
+            bd=0,
+            font=("Segoe UI", 10),
+            padx=11,
+            pady=7,
+        )
+        self.input_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6, pady=6)
+        self.input_box.bind("<Return>", self._on_enter_key)
+        self.input_box.bind("<Shift-Return>", self._on_shift_enter_key)
+        self.input_box.bind("<FocusIn>", lambda _e: composer.config(highlightbackground=BORDER_FOCUS))
+        self.input_box.bind("<FocusOut>", lambda _e: composer.config(highlightbackground=BORDER))
+        self.input_box.focus_set()
+
+        btn_col = tk.Frame(composer, bg=BG_SURFACE)
+        btn_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 6), pady=6)
+
+        self.send_btn = self._make_primary_btn(btn_col, "Enviar  ↵", self._send_text_message, padx=14, pady=5)
+        self.send_btn.pack(fill=tk.X, pady=(0, 4))
+        self.mic_btn = self._make_btn(btn_col, "Dictar (voz)", self._dictate_once_async, padx=10, pady=3)
+        self.mic_btn.pack(fill=tk.X)
+
+        self.v_pane.add(chat_top, stretch="always", minsize=260)
+
+        # --- Mitad inferior: Consola / Terminal compacta ---
+        self.console_frame = tk.Frame(self.v_pane, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        c_hdr = tk.Frame(self.console_frame, bg=BG_SURFACE, height=28)
+        c_hdr.pack(fill=tk.X)
+        c_hdr.pack_propagate(False)
+        tk.Label(
+            c_hdr,
+            text="CONSOLA  ·  HERRAMIENTAS, PENSAMIENTO Y EVENTOS",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+        ).pack(side=tk.LEFT, padx=10)
+        self._make_btn(c_hdr, "Limpiar", self._clear_console, bg=BG_SURFACE, border_color=BG_SURFACE, padx=6, pady=1).pack(
+            side=tk.RIGHT, padx=4, pady=2
+        )
+
+        con_wrap, self.console_text = self._make_scrollable_text(
+            self.console_frame, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=10, pady=6, height=6
+        )
+        con_wrap.pack(fill=tk.BOTH, expand=True)
+        self.console_text.tag_configure("info", foreground=FG_MUTED)
+        self.console_text.tag_configure("tool", foreground=ACCENT_BRIGHT)
+        self.console_text.tag_configure("ok", foreground=GREEN)
+        self.console_text.tag_configure("warn", foreground=ACCENT)
+        self.console_text.tag_configure("err", foreground=RED)
+        self.console_text.tag_configure("think", foreground=VIOLET, font=("Consolas", 8, "italic"))
+
+        self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=138)
+
     def _build_statusbar(self) -> None:
         sb = tk.Frame(self.root, bg=BG_SURFACE, height=24, highlightthickness=1, highlightbackground=BORDER)
         sb.pack(side=tk.BOTTOM, fill=tk.X)
         sb.pack_propagate(False)
-        self.footer_left = tk.Label(
+        tk.Label(
             sb,
             text="100% Local • Sin APIs externas • Enter envía  |  Shift+Enter nueva línea",
             bg=BG_SURFACE,
             fg=FG_MUTED,
             font=("Segoe UI", 7),
-        )
-        self.footer_left.pack(side=tk.LEFT, padx=12)
+        ).pack(side=tk.LEFT, padx=12)
         self.footer_right = tk.Label(
             sb,
             text=f"Skills: {self.app.skills.count()}  •  Herramientas: {len(self.app.registry.list_names())}",
@@ -595,7 +850,7 @@ class JarvisChatWindow:
 
         c_model = self._make_card(f, "Modelo activo (Ollama)")
         mrow = tk.Frame(c_model, bg=BG_SURFACE)
-        mrow.pack(fill=tk.X, pady=(2, 4))
+        mrow.pack(fill=tk.X, pady=(0, 4))
         self.model_var = tk.StringVar()
         self.model_combo = ttk.Combobox(mrow, textvariable=self.model_var, state="normal")
         self.model_combo.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -607,238 +862,136 @@ class JarvisChatWindow:
 
         m_actions = tk.Frame(c_model, bg=BG_SURFACE)
         m_actions.pack(fill=tk.X)
-        self._make_btn(
-            m_actions,
-            "＋ Añadir / Cambiar modelo...",
-            self._open_model_manager_dialog,
-            bg=ACCENT_SOFT,
-            fg=ACCENT_TEXT,
-            hover_bg="#1a2d4f",
-            border_color=BORDER_FOCUS,
-            font=("Segoe UI", 8, "bold"),
-            pady=4,
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
-        self._make_btn(
-            m_actions,
-            "Ver VRAM",
-            self._open_vram_dialog,
-            font=("Segoe UI", 8),
-            pady=4,
-        ).pack(side=tk.RIGHT, padx=(3, 0))
+        self._make_soft_btn(m_actions, "＋ Añadir / Cambiar modelo...", self._open_model_manager_dialog).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
+        )
+        self._make_btn(m_actions, "VRAM", self._open_vram_dialog, pady=4).pack(side=tk.RIGHT, padx=(3, 0))
 
         c_params = self._make_card(f, "Parámetros de inferencia")
+        tk.Label(c_params, text="Temperatura", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
+        self.temp_var = tk.DoubleVar()
+        _ModernSlider(c_params, self.temp_var, from_=0.0, to=1.5, resolution=0.05, fmt="{:.2f}", bg=BG_SURFACE).pack(
+            fill=tk.X, pady=(0, 6)
+        )
+
         grid = tk.Frame(c_params, bg=BG_SURFACE)
         grid.pack(fill=tk.X)
         grid.columnconfigure(1, weight=1)
 
-        self.temp_var = tk.DoubleVar()
         self.ctx_var = tk.StringVar()
         self.predict_var = tk.StringVar()
         self.steps_var = tk.StringVar()
         self.keep_alive_var = tk.StringVar()
         self.base_url_var = tk.StringVar()
 
-        fields = [
-            ("Temperatura (0–1.5)", self.temp_var, "scale"),
-            ("Contexto (num_ctx)", self.ctx_var, "entry"),
-            ("Máx. tokens (predict)", self.predict_var, "entry"),
-            ("Máx. pasos agente", self.steps_var, "entry"),
-            ("Keep alive (ej. 90s)", self.keep_alive_var, "entry"),
-            ("URL de Ollama", self.base_url_var, "entry"),
-        ]
-        for row, (label, var, kind) in enumerate(fields):
+        for row, (label, var) in enumerate([
+            ("Contexto (num_ctx)", self.ctx_var),
+            ("Máx. tokens (predict)", self.predict_var),
+            ("Máx. pasos agente", self.steps_var),
+            ("Keep alive (ej. 90s)", self.keep_alive_var),
+            ("URL de Ollama", self.base_url_var),
+        ]):
             tk.Label(grid, text=label, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).grid(
-                row=row, column=0, sticky="w", pady=4, padx=(0, 8)
+                row=row, column=0, sticky="w", pady=3, padx=(0, 8)
             )
-            if kind == "scale":
-                tk.Scale(
-                    grid,
-                    from_=0.0,
-                    to=1.5,
-                    resolution=0.05,
-                    orient=tk.HORIZONTAL,
-                    variable=var,
-                    bg=BG_SURFACE,
-                    fg=FG_PRIMARY,
-                    highlightthickness=0,
-                    troughcolor=BG_INPUT,
-                    activebackground=ACCENT,
-                ).grid(row=row, column=1, sticky="ew", pady=2)
-            else:
-                tk.Entry(
-                    grid,
-                    textvariable=var,
-                    bg=BG_INPUT,
-                    fg=FG_PRIMARY,
-                    insertbackground=ACCENT,
-                    relief=tk.FLAT,
-                    font=("Consolas", 9),
-                    highlightthickness=1,
-                    highlightbackground=BORDER,
-                ).grid(row=row, column=1, sticky="ew", pady=3, ipady=3)
+            self._make_entry(grid, var).grid(row=row, column=1, sticky="ew", pady=3, ipady=3)
 
         self.think_var = tk.BooleanVar()
         self.warmup_var = tk.BooleanVar()
-        tk.Checkbutton(
-            c_params,
-            text="Activar razonamiento breve (think)",
-            variable=self.think_var,
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            selectcolor=BG_INPUT,
-            activebackground=BG_SURFACE,
-            activeforeground=FG_PRIMARY,
-            font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=(6, 1))
-        tk.Checkbutton(
-            c_params,
-            text="Precalentar modelo al iniciar Windows",
-            variable=self.warmup_var,
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            selectcolor=BG_INPUT,
-            activebackground=BG_SURFACE,
-            activeforeground=FG_PRIMARY,
-            font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=1)
+        _ModernToggle(c_params, "Razonamiento breve (think)", self.think_var, bg=BG_SURFACE).pack(anchor="w", pady=(8, 4))
+        _ModernToggle(c_params, "Precalentar al iniciar Windows", self.warmup_var, bg=BG_SURFACE).pack(anchor="w", pady=2)
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
-        self._make_btn(
-            btns,
-            "Aplicar y guardar config.yaml",
-            self._apply_model_settings,
-            bg=ACCENT,
-            fg="#ffffff",
-            hover_bg=ACCENT_HOVER,
-            border_color=ACCENT_HOVER,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(fill=tk.X, pady=3)
+        self._make_primary_btn(btns, "Aplicar y guardar config.yaml", self._apply_model_settings).pack(fill=tk.X, pady=3)
         row_vram = tk.Frame(btns, bg=BG_SIDEBAR)
         row_vram.pack(fill=tk.X, pady=2)
-        self._make_btn(
-            row_vram,
-            "Precalentar VRAM",
-            self._warmup_async,
-            font=("Segoe UI", 8),
-        ).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
-        self._make_btn(
-            row_vram,
-            "⏻ Cerrar modelo (0 MB)",
-            self._release_vram_async,
-            bg=AMBER_SOFT,
-            fg="#fcd34d",
-            hover_bg="#3f2d0f",
-            border_color="#5a4116",
-            font=("Segoe UI", 8, "bold"),
-        ).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0))
-        self._make_btn(btns, "Probar conexión con Ollama", self._test_ollama_async, font=("Segoe UI", 8)).pack(
-            fill=tk.X, pady=2
+        self._make_btn(row_vram, "Precalentar VRAM", self._warmup_async).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
         )
+        self._make_soft_btn(row_vram, "⏻ Cerrar VRAM", self._release_vram_async).pack(
+            side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
+        )
+        self._make_btn(btns, "Probar conexión con Ollama", self._test_ollama_async).pack(fill=tk.X, pady=2)
 
     # ------------------------------------------------------------------
-    # Tab 2: Voz (TTS / STT / Audio)
+    # Tab 2: Voz, Motores TTS e Identidad / Wake Words
     # ------------------------------------------------------------------
 
     def _build_voice_tab(self) -> None:
         f = self.tab_voice
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
-        c_tts = self._make_card(f, "Motor de voz local (TTS — 0 MB VRAM)")
+        # Identidad y Wake Words (renombrar Jarvis -> Ultron / Cortana / etc.)
+        c_id = self._make_card(f, "Identidad y palabra de activación")
+        tk.Label(c_id, text="Nombre del asistente", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
+        self.name_var = tk.StringVar()
+        self._make_entry(c_id, self.name_var, font=("Segoe UI", 9)).pack(fill=tk.X, pady=(2, 5), ipady=3)
+
+        tk.Label(
+            c_id,
+            text="Wake words (separadas por coma)",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w")
+        self.wake_words_var = tk.StringVar()
+        self._make_entry(c_id, self.wake_words_var, font=("Consolas", 8)).pack(fill=tk.X, pady=(2, 5), ipady=3)
+
+        self._make_soft_btn(c_id, "Aplicar nombre y wake words", self._apply_identity_settings).pack(fill=tk.X)
+
+        # Motor TTS
+        c_tts = self._make_card(f, "Motor de voz (TTS — 4 motores)")
         tk.Label(c_tts, text="Motor", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
         self.tts_engine_var = tk.StringVar()
-        ttk.Combobox(c_tts, textvariable=self.tts_engine_var, values=["kokoro", "piper"], state="readonly").pack(
-            fill=tk.X, pady=(2, 6)
+        eng_combo = ttk.Combobox(
+            c_tts, textvariable=self.tts_engine_var, values=["kokoro", "piper", "sapi", "edge"], state="readonly"
         )
+        eng_combo.pack(fill=tk.X, pady=(2, 5))
+        eng_combo.bind("<<ComboboxSelected>>", self._on_tts_engine_changed)
 
-        tk.Label(c_tts, text="Voz Kokoro (español)", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(
-            anchor="w"
-        )
-        self.kokoro_voice_var = tk.StringVar()
-        ttk.Combobox(
-            c_tts,
-            textvariable=self.kokoro_voice_var,
-            values=["em_alex", "ef_dora", "em_santa", "af_heart", "am_michael"],
-            state="normal",
-        ).pack(fill=tk.X, pady=(2, 6))
+        self.voice_sel_lbl = tk.Label(c_tts, text="Voz seleccionada", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8))
+        self.voice_sel_lbl.pack(anchor="w")
+        self.voice_key_var = tk.StringVar()
+        self.voice_key_combo = ttk.Combobox(c_tts, textvariable=self.voice_key_var, state="normal")
+        self.voice_key_combo.pack(fill=tk.X, pady=(2, 5))
 
         tk.Label(c_tts, text="Velocidad", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
         self.kokoro_speed_var = tk.DoubleVar()
-        tk.Scale(
-            c_tts,
-            from_=0.7,
-            to=1.5,
-            resolution=0.02,
-            orient=tk.HORIZONTAL,
-            variable=self.kokoro_speed_var,
-            bg=BG_SURFACE,
-            fg=FG_PRIMARY,
-            highlightthickness=0,
-            troughcolor=BG_INPUT,
-            activebackground=ACCENT,
-        ).pack(fill=tk.X)
+        _ModernSlider(c_tts, self.kokoro_speed_var, from_=0.7, to=1.5, resolution=0.02, fmt="{:.2f}x", bg=BG_SURFACE).pack(
+            fill=tk.X, pady=(0, 4)
+        )
 
         tk.Label(c_tts, text="Volumen", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
         self.tts_vol_var = tk.DoubleVar()
-        tk.Scale(
-            c_tts,
-            from_=0.1,
-            to=1.5,
-            resolution=0.05,
-            orient=tk.HORIZONTAL,
-            variable=self.tts_vol_var,
-            bg=BG_SURFACE,
-            fg=FG_PRIMARY,
-            highlightthickness=0,
-            troughcolor=BG_INPUT,
-            activebackground=ACCENT,
-        ).pack(fill=tk.X, pady=(0, 4))
+        _ModernSlider(c_tts, self.tts_vol_var, from_=0.1, to=1.5, resolution=0.05, fmt="{:.2f}", bg=BG_SURFACE).pack(
+            fill=tk.X, pady=(0, 6)
+        )
 
-        self._make_btn(
-            c_tts,
-            "? Cómo añadir más voces (Kokoro / Piper)",
-            self._open_voice_guide_dialog,
-            bg=ACCENT_SOFT,
-            fg=ACCENT_TEXT,
-            hover_bg="#1a2d4f",
-            border_color=BORDER_FOCUS,
-            font=("Segoe UI", 8, "bold"),
-            pady=4,
-        ).pack(fill=tk.X, pady=(2, 0))
+        self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X)
 
         c_io = self._make_card(f, "Dispositivos de audio")
-        tk.Label(c_io, text="Micrófono (entrada)", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(
-            anchor="w"
-        )
+        tk.Label(c_io, text="Micrófono (entrada)", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w")
         self.mic_combo_var = tk.StringVar()
         self.mic_combo = ttk.Combobox(c_io, textvariable=self.mic_combo_var, state="readonly")
-        self.mic_combo.pack(fill=tk.X, pady=(2, 6))
+        self.mic_combo.pack(fill=tk.X, pady=(2, 5))
 
         tk.Label(c_io, text="Altavoces / Audífonos (salida)", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(
             anchor="w"
         )
         self.spk_combo_var = tk.StringVar()
         self.spk_combo = ttk.Combobox(c_io, textvariable=self.spk_combo_var, state="readonly")
-        self.spk_combo.pack(fill=tk.X, pady=(2, 4))
+        self.spk_combo.pack(fill=tk.X, pady=(2, 2))
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
-        self._make_btn(
-            btns,
-            "Aplicar y guardar voz",
-            self._apply_voice_settings,
-            bg=ACCENT,
-            fg="#ffffff",
-            hover_bg=ACCENT_HOVER,
-            border_color=ACCENT_HOVER,
-            font=("Segoe UI", 9, "bold"),
-        ).pack(fill=tk.X, pady=3)
+        self._make_primary_btn(btns, "Aplicar y guardar voz", self._apply_voice_settings).pack(fill=tk.X, pady=3)
         row_v = tk.Frame(btns, bg=BG_SIDEBAR)
         row_v.pack(fill=tk.X, pady=2)
-        self._make_btn(row_v, "Probar voz", self._test_voice_async, font=("Segoe UI", 8)).pack(
+        self._make_btn(row_v, "Probar voz", self._test_voice_async).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
         )
-        self._make_btn(row_v, "↻ Dispositivos", self._refresh_audio_devices, font=("Segoe UI", 8)).pack(
+        self._make_btn(row_v, "↻ Dispositivos", self._refresh_audio_devices).pack(
             side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
         )
 
@@ -851,53 +1004,34 @@ class JarvisChatWindow:
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         c_gem = self._make_card(f, "Gem activo")
-        self.gem_var = tk.StringVar(value="(Ninguno — Jarvis general)")
+        self.gem_var = tk.StringVar(value="(Ninguno — General)")
         self.gem_combo = ttk.Combobox(c_gem, textvariable=self.gem_var, state="readonly")
         self.gem_combo.pack(fill=tk.X, pady=2)
         self.gem_combo.bind("<<ComboboxSelected>>", self._on_select_gem)
 
-        c_mcp = self._make_card(f, "Servidores MCP conectados")
+        c_ext = self._make_card(f, "Extensiones: Skills & MCP")
         mcp_count = len(self.app.mcp.get_status()) if hasattr(self.app, "mcp") and self.app.mcp else 0
         self.mcp_summary_lbl = tk.Label(
-            c_mcp,
-            text=f"{mcp_count} servidor(es) MCP configurado(s)",
+            c_ext,
+            text=f"{mcp_count} servidor(es) MCP • {self.app.skills.count()} skills",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
             anchor="w",
         )
-        self.mcp_summary_lbl.pack(fill=tk.X, pady=(0, 4))
-        self._make_btn(
-            c_mcp,
-            "Gestionar / Añadir servidores MCP...",
-            self._open_mcp_guide_dialog,
-            bg=ACCENT_SOFT,
-            fg=ACCENT_TEXT,
-            hover_bg="#1a2d4f",
-            border_color=BORDER_FOCUS,
-            font=("Segoe UI", 8, "bold"),
-            pady=4,
-        ).pack(fill=tk.X)
+        self.mcp_summary_lbl.pack(fill=tk.X, pady=(0, 5))
+        self._make_soft_btn(c_ext, "? Cómo añadir Skills y MCP...", self._open_skills_mcp_guide_dialog).pack(fill=tk.X)
 
-        self.skills_count_lbl = ttk.Label(f, text=f"Skills disponibles ({self.app.skills.count()}):", style="Section.TLabel")
+        self.skills_count_lbl = ttk.Label(f, text=f"Skills ({self.app.skills.count()}):", style="Section.TLabel")
         self.skills_count_lbl.pack(anchor="w", padx=12, pady=(2, 2))
 
         self.skill_search_var = tk.StringVar()
         self.skill_search_var.trace_add("write", lambda *_: self._filter_skills_list())
-        tk.Entry(
-            f,
-            textvariable=self.skill_search_var,
-            bg=BG_INPUT,
-            fg=FG_PRIMARY,
-            insertbackground=ACCENT,
-            relief=tk.FLAT,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        ).pack(fill=tk.X, padx=10, pady=2, ipady=4)
+        self._make_entry(f, self.skill_search_var, font=("Segoe UI", 9)).pack(fill=tk.X, padx=10, pady=2, ipady=3)
 
-        list_wrap = tk.Frame(f, bg=BG_SIDEBAR)
+        list_wrap = tk.Frame(f, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
         list_wrap.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-        sb = tk.Scrollbar(list_wrap)
+        sb = ttk.Scrollbar(list_wrap, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar")
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.skills_listbox = tk.Listbox(
             list_wrap,
@@ -906,33 +1040,24 @@ class JarvisChatWindow:
             selectbackground=ACCENT_SOFT,
             selectforeground=ACCENT_TEXT,
             relief=tk.FLAT,
-            highlightthickness=1,
-            highlightbackground=BORDER,
+            bd=0,
+            highlightthickness=0,
             font=("Consolas", 8),
             yscrollcommand=sb.set,
         )
-        self.skills_listbox.pack(fill=tk.BOTH, expand=True)
+        self.skills_listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.config(command=self.skills_listbox.yview)
         self.skills_listbox.bind("<Double-Button-1>", lambda _e: self._view_selected_skill())
 
         sbtns = tk.Frame(f, bg=BG_SIDEBAR)
         sbtns.pack(fill=tk.X, padx=10, pady=(2, 8))
-        self._make_btn(
-            sbtns,
-            "Activar / Desactivar skill",
-            self._toggle_selected_skill,
-            bg=ACCENT,
-            fg="#ffffff",
-            hover_bg=ACCENT_HOVER,
-            border_color=ACCENT_HOVER,
-            font=("Segoe UI", 8, "bold"),
-        ).pack(fill=tk.X, pady=2)
+        self._make_primary_btn(sbtns, "Activar / Desactivar skill", self._toggle_selected_skill).pack(fill=tk.X, pady=2)
         row2 = tk.Frame(sbtns, bg=BG_SIDEBAR)
         row2.pack(fill=tk.X)
-        self._make_btn(row2, "Ver SKILL.md", self._view_selected_skill, font=("Segoe UI", 8)).pack(
+        self._make_btn(row2, "Ver SKILL.md", self._view_selected_skill).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
         )
-        self._make_btn(row2, "↻ Refrescar", self._refresh_skills, font=("Segoe UI", 8)).pack(
+        self._make_btn(row2, "↻ Refrescar", self._refresh_skills).pack(
             side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
         )
 
@@ -945,91 +1070,56 @@ class JarvisChatWindow:
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         c_stat = self._make_card(f, "Telemetría local")
-        self.sys_status_box = tk.Text(
-            c_stat,
-            height=9,
-            bg=BG_INPUT,
-            fg=FG_SECONDARY,
-            relief=tk.FLAT,
-            font=("Consolas", 8),
-            padx=9,
-            pady=7,
-            state=tk.DISABLED,
-            highlightthickness=1,
-            highlightbackground=BORDER,
+        stat_wrap, self.sys_status_box = self._make_scrollable_text(
+            c_stat, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=8, pady=6, height=9
         )
-        self.sys_status_box.pack(fill=tk.X, pady=2)
+        stat_wrap.pack(fill=tk.X, pady=2)
 
         self.autostart_var = tk.BooleanVar(value=is_autostart_enabled())
-        tk.Checkbutton(
-            c_stat,
-            text="Iniciar Jarvis automáticamente con Windows",
-            variable=self.autostart_var,
-            command=self._toggle_autostart,
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            selectcolor=BG_INPUT,
-            activebackground=BG_SURFACE,
-            activeforeground=FG_PRIMARY,
-            font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=(6, 0))
+        _ModernToggle(
+            c_stat, "Iniciar automáticamente con Windows", self.autostart_var, command=self._toggle_autostart, bg=BG_SURFACE
+        ).pack(anchor="w", pady=(8, 0))
 
         c_acts = self._make_card(f, "Acciones rápidas")
-        self._make_btn(c_acts, "↻ Refrescar todo (config, modelos, skills)", self._refresh_all_async, font=("Segoe UI", 8)).pack(
+        self._make_btn(c_acts, "↻ Refrescar todo (config, modelos, skills)", self._refresh_all_async).pack(
             fill=tk.X, pady=2
         )
-        self._make_btn(c_acts, "Gestionar VRAM y modelos en GPU", self._open_vram_dialog, font=("Segoe UI", 8)).pack(
-            fill=tk.X, pady=2
-        )
-        self._make_btn(c_acts, "Limpiar historial de conversación", self._clear_chat, font=("Segoe UI", 8)).pack(
-            fill=tk.X, pady=2
-        )
-        self._make_btn(c_acts, "Abrir Edge rápido con Jarvis (CDP)", self._open_fast_edge, font=("Segoe UI", 8)).pack(
-            fill=tk.X, pady=2
-        )
+        self._make_btn(c_acts, "Gestionar VRAM y modelos en GPU", self._open_vram_dialog).pack(fill=tk.X, pady=2)
+        self._make_btn(c_acts, "Limpiar historial de conversación", self._clear_chat).pack(fill=tk.X, pady=2)
+        self._make_btn(c_acts, "Abrir Edge rápido con CDP (30 ms)", self._open_fast_edge).pack(fill=tk.X, pady=2)
         self._make_btn(
-            c_acts,
-            "Abrir carpeta de Jarvis",
-            lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT)]),
-            font=("Segoe UI", 8),
+            c_acts, "Abrir carpeta del proyecto", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT)])
         ).pack(fill=tk.X, pady=2)
         self._make_btn(
             c_acts,
             "Abrir carpeta de Memoria y Gems",
             lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "data" / "memory")]),
-            font=("Segoe UI", 8),
         ).pack(fill=tk.X, pady=2)
-        self._make_btn(c_acts, "Abrir archivo de logs", self._open_logs, font=("Segoe UI", 8)).pack(fill=tk.X, pady=2)
+        self._make_btn(c_acts, "Abrir archivo de logs", self._open_logs).pack(fill=tk.X, pady=2)
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
         self._make_btn(
             btns,
-            "Reiniciar Jarvis Studio",
+            f"Reiniciar {self.assistant_name} Studio",
             self._restart_jarvis,
             bg=RED_SOFT,
             fg="#fda4af",
             hover_bg=RED_HOVER,
             border_color="#5b1f2d",
-            font=("Segoe UI", 9, "bold"),
         ).pack(fill=tk.X, pady=2)
 
     # ------------------------------------------------------------------
-    # Ventanas emergentes profesionales (Modelos IA / Voz / VRAM / MCP)
+    # Modales interactivos
     # ------------------------------------------------------------------
 
     def _open_model_manager_dialog(self, prefill_model: str = "") -> None:
         win = _DarkModal(self.root, "Gestor de Modelos de IA Locales (Ollama)", width=680, height=580)
-
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
-        tk.Label(
-            hdr,
-            text="Modelos de IA Locales — Ollama",
-            bg=BG_SURFACE,
-            fg="#ffffff",
-            font=("Segoe UI", 12, "bold"),
-        ).pack(anchor="w", padx=16, pady=(12, 2))
+        tk.Label(hdr, text="Modelos de IA Locales — Ollama", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(12, 2)
+        )
         tk.Label(
             hdr,
             text="Cambia, descarga o cierra modelos de la VRAM para liberar memoria cuando juegues.",
@@ -1041,24 +1131,24 @@ class JarvisChatWindow:
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
 
-        # Lista de instalados
-        tk.Label(body, text="MODELOS INSTALADOS EN TU PC", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+        tk.Label(body, text="MODELOS INSTALADOS", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
             anchor="w", pady=(0, 4)
         )
-        list_frame = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        list_frame.pack(fill=tk.X, pady=(0, 10))
-
+        lwrap = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
+        lwrap.pack(fill=tk.X, pady=(0, 8))
         m_list = tk.Listbox(
-            list_frame,
+            lwrap,
             height=5,
             bg=BG_INPUT,
             fg=FG_PRIMARY,
             selectbackground=ACCENT_SOFT,
             selectforeground=ACCENT_TEXT,
             relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
             font=("Consolas", 9),
         )
-        m_list.pack(fill=tk.X, padx=8, pady=8)
+        m_list.pack(fill=tk.X, padx=8, pady=6)
 
         def _fill_installed() -> None:
             m_list.delete(0, tk.END)
@@ -1074,57 +1164,31 @@ class JarvisChatWindow:
             sel = m_list.curselection()
             if not sel or sel[0] >= len(self._installed_models):
                 return
-            chosen = self._installed_models[sel[0]]["name"]
-            self._switch_model_with_prompt(chosen, close_parent=win)
+            self._switch_model_with_prompt(self._installed_models[sel[0]]["name"], close_parent=win)
 
         l_btns = tk.Frame(body, bg=BG_CANVAS)
         l_btns.pack(fill=tk.X, pady=(0, 12))
-        self._make_btn(
-            l_btns,
-            "Usar modelo seleccionado",
-            _use_selected,
-            bg=ACCENT,
-            fg="#ffffff",
-            hover_bg=ACCENT_HOVER,
-            border_color=ACCENT_HOVER,
-            font=("Segoe UI", 9, "bold"),
+        self._make_primary_btn(l_btns, "Usar seleccionado", _use_selected).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_soft_btn(
+            l_btns, "⏻ Cerrar VRAM (0 MB)", lambda: (self._release_vram_async(), self._refresh_status_async())
         ).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(
-            l_btns,
-            "⏻ Cerrar modelos en VRAM (0 MB)",
-            lambda: (self._release_vram_async(), self._refresh_status_async()),
-            bg=AMBER_SOFT,
-            fg="#fcd34d",
-            hover_bg="#3f2d0f",
-            border_color="#5a4116",
-            font=("Segoe UI", 8, "bold"),
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        self._make_btn(l_btns, "↻ Actualizar lista", lambda: (self._refresh_models_async(), win.after(600, _fill_installed))).pack(
-            side=tk.RIGHT
-        )
+            l_btns, "↻ Actualizar", lambda: (self._refresh_models_async(), win.after(600, _fill_installed))
+        ).pack(side=tk.RIGHT)
 
-        # Guía y descarga directa
         guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        guide.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
-        tk.Label(
-            guide,
-            text="CÓMO AÑADIR NUEVOS MODELOS DE IA",
-            bg=BG_SURFACE,
-            fg=FG_MUTED,
-            font=("Segoe UI", 7, "bold"),
-        ).pack(anchor="w", padx=12, pady=(10, 4))
-        guide_txt = (
-            "1. Escribe el nombre del modelo abajo (ej. gemma4:e2b, qwen3:8b, llama3.2:3b) y pulsa Descargar.\n"
-            "2. O en PowerShell ejecuta:   ollama pull <nombre_del_modelo>\n"
-            "3. Recomendados para RTX 5070 (12 GB VRAM) con tool calling y español:\n"
-            "   • gemma4:e4b  (~6.6 GB) — Equilibrio ideal, visión y herramientas nativas (actual)\n"
-            "   • gemma4:e2b  (~3.2 GB) — Ultra ligero y más rápido\n"
-            "   • qwen3:8b    (~5.2 GB) — Excelente razonamiento y código\n"
-            "4. Consejo: antes de jugar, pulsa «Cerrar modelos en VRAM» para dejar 0 MB ocupados."
+        guide.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        tk.Label(guide, text="CÓMO AÑADIR NUEVOS MODELOS", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+            anchor="w", padx=12, pady=(10, 4)
         )
         tk.Label(
             guide,
-            text=guide_txt,
+            text=(
+                "• Escribe el tag abajo (ej. gemma4:e2b, qwen3:8b, llama3.2:3b) y pulsa Descargar.\n"
+                "• O en PowerShell ejecuta: ollama pull <modelo>\n"
+                "• Recomendados para RTX 5070 (12 GB VRAM):\n"
+                "    gemma4:e4b (~6.6 GB)  ·  gemma4:e2b (~3.2 GB)  ·  qwen3:8b (~5.2 GB)"
+            ),
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
@@ -1135,22 +1199,11 @@ class JarvisChatWindow:
         dl_row = tk.Frame(guide, bg=BG_SURFACE)
         dl_row.pack(fill=tk.X, padx=12, pady=(0, 6))
         pull_var = tk.StringVar(value=prefill_model or "gemma4:e2b")
-        ent = tk.Entry(
-            dl_row,
-            textvariable=pull_var,
-            bg=BG_INPUT,
-            fg=FG_PRIMARY,
-            insertbackground=ACCENT,
-            relief=tk.FLAT,
-            font=("Consolas", 9),
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
-        ent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
+        self._make_entry(dl_row, pull_var).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
 
         prog_lbl = tk.Label(guide, text="", bg=BG_SURFACE, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
         prog_lbl.pack(fill=tk.X, padx=12, pady=(0, 3))
-        prog_bar = ttk.Progressbar(guide, style="Jarvis.Horizontal.TProgressbar", mode="determinate", maximum=100)
+        prog_bar = ttk.Progressbar(guide, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
         prog_bar.pack(fill=tk.X, padx=12, pady=(0, 10))
 
         def _start_pull() -> None:
@@ -1158,7 +1211,7 @@ class JarvisChatWindow:
             if not target:
                 return
             pull_btn.config(state=tk.DISABLED)
-            prog_lbl.config(text=f"Iniciando descarga de '{target}'...")
+            prog_lbl.config(text=f"Descargando '{target}'...")
             prog_bar["value"] = 0
 
             def _worker() -> None:
@@ -1179,53 +1232,44 @@ class JarvisChatWindow:
                         return
                     pull_btn.config(state=tk.NORMAL)
                     if ok:
-                        prog_lbl.config(text=f"✓ '{target}' descargado correctamente.")
+                        prog_lbl.config(text=f"✓ '{target}' instalado.")
                         prog_bar["value"] = 100
                         self._refresh_models_async()
                         win.after(700, _fill_installed)
-                        self._append_system(f"Nuevo modelo descargado en Ollama: {target}")
+                        self._log_console(f"Modelo Ollama descargado: {target}", "ok")
                     else:
                         prog_lbl.config(text=f"✗ Falló la descarga de '{target}'.")
+                        self._log_console(f"Error descargando modelo: {target}", "err")
 
                 win.after(0, _done)
 
             threading.Thread(target=_worker, daemon=True).start()
 
-        pull_btn = self._make_btn(
-            dl_row,
-            "Descargar (ollama pull)",
-            _start_pull,
-            bg=ACCENT,
-            fg="#ffffff",
-            hover_bg=ACCENT_HOVER,
-            border_color=ACCENT_HOVER,
-            font=("Segoe UI", 8, "bold"),
-        )
+        pull_btn = self._make_primary_btn(dl_row, "Descargar (ollama pull)", _start_pull)
         pull_btn.pack(side=tk.RIGHT)
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(fill=tk.X, padx=16, pady=(0, 12))
-        self._make_btn(foot, "Explorar ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
+        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
             side=tk.LEFT, padx=(0, 6)
         )
         self._make_btn(
             foot,
-            "Abrir terminal PowerShell",
+            "Abrir PowerShell",
             lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
         ).pack(side=tk.LEFT)
         self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
-    def _open_voice_guide_dialog(self) -> None:
-        win = _DarkModal(self.root, "Cómo añadir y cambiar modelos de voz (TTS / STT)", width=650, height=520)
-
+    def _open_voice_manager_dialog(self) -> None:
+        win = _DarkModal(self.root, "Gestor e Instalador de Voces (1 Clic)", width=700, height=580)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
-        tk.Label(hdr, text="Guía de Modelos de Voz Offline", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+        tk.Label(hdr, text="Motores TTS e Instalador de Voces en 1 Clic", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
             anchor="w", padx=16, pady=(12, 2)
         )
         tk.Label(
             hdr,
-            text="Todo el sistema de voz corre en CPU (0 MB de VRAM) usando modelos locales en models/.",
+            text="Kokoro, Piper y Windows SAPI5 corren 100% offline (0 MB VRAM). Edge Neural es opcional.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 9),
@@ -1234,66 +1278,251 @@ class JarvisChatWindow:
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
 
-        info_box = scrolledtext.ScrolledText(
-            body,
-            wrap=tk.WORD,
+        prog_lbl = tk.Label(body, text="Listo para instalar o activar cualquier voz.", bg=BG_CANVAS, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
+        prog_lbl.pack(fill=tk.X, pady=(0, 3))
+        prog_bar = ttk.Progressbar(body, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
+        prog_bar.pack(fill=tk.X, pady=(0, 10))
+
+        for item in VOICE_CATALOG:
+            card = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+            card.pack(fill=tk.X, pady=3)
+            installed = is_item_installed(item)
+            left = tk.Frame(card, bg=BG_SURFACE)
+            left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=8)
+            tk.Label(left, text=item.label, bg=BG_SURFACE, fg=FG_PRIMARY, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+            tk.Label(
+                left,
+                text=f"Motor: {item.engine.upper()}  •  Idioma: {item.lang}  •  Tamaño: {item.size_mb}  •  100% offline",
+                bg=BG_SURFACE,
+                fg=FG_MUTED,
+                font=("Segoe UI", 7),
+            ).pack(anchor="w")
+
+            right = tk.Frame(card, bg=BG_SURFACE)
+            right.pack(side=tk.RIGHT, padx=10, pady=8)
+
+            def _make_install_and_use(it: VoiceCatalogItem, status_btn: tk.Button):
+                def _run() -> None:
+                    if is_item_installed(it):
+                        self._activate_voice_catalog_item(it)
+                        return
+                    status_btn.config(state=tk.DISABLED, text="Instalando...")
+
+                    def _w() -> None:
+                        ok = install_voice_item(
+                            it,
+                            progress_cb=lambda msg, pct: win.winfo_exists()
+                            and win.after(
+                                0,
+                                lambda: (
+                                    prog_lbl.config(text=msg),
+                                    prog_bar.config(value=pct) if pct is not None else None,
+                                ),
+                            ),
+                        )
+
+                        def _done() -> None:
+                            if not win.winfo_exists():
+                                return
+                            if ok:
+                                status_btn.config(state=tk.NORMAL, text="✓ Usar ahora")
+                                self._activate_voice_catalog_item(it)
+                                self._log_console(f"Voz instalada y activada: {it.label}", "ok")
+                            else:
+                                status_btn.config(state=tk.NORMAL, text="Reintentar")
+                                self._log_console(f"Error instalando voz: {it.label}", "err")
+
+                        win.after(0, _done)
+
+                    threading.Thread(target=_w, daemon=True).start()
+
+                return _run
+
+            btn_txt = "✓ Usar ahora" if installed else "Descargar e instalar"
+            btn = self._make_primary_btn(right, btn_txt, lambda: None) if not installed else self._make_soft_btn(right, btn_txt, lambda: None)
+            btn.config(command=_make_install_and_use(item, btn))
+            btn.pack()
+
+        # Tarjeta informativa SAPI5 y Edge Neural
+        extra = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        extra.pack(fill=tk.X, pady=(10, 6))
+        sapi_cnt = len(list_sapi_voices())
+        tk.Label(
+            extra,
+            text=f"• Windows SAPI5 (sin descargas, offline): {sapi_cnt} voz/voces detectadas en Windows.\n"
+            f"• Edge Neural TTS (opcional, requiere internet): {len(EDGE_SPANISH_VOICES)} voces neuronales en español.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
-            relief=tk.FLAT,
-            font=("Segoe UI", 9),
-            padx=14,
-            pady=12,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
-        info_box.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
-        info_box.insert(
-            "1.0",
-            "1. KOKORO-82M v1.0 (Voz más humana — Recomendada)\n"
-            "   • Archivos requeridos en: models/kokoro/\n"
-            "     - kokoro-v1.0.int8.onnx\n"
-            "     - voices-v1.0.bin\n"
-            "   • Voces en español integradas:\n"
-            "     - em_alex  (masculina natural)\n"
-            "     - ef_dora  (femenina natural)\n"
-            "     - em_santa (masculina grave)\n"
-            "   • Solo selecciona la voz en la pestaña 'Voz' y pulsa 'Aplicar y guardar voz'.\n\n"
-            "2. PIPER TTS (Respaldo ultraligero)\n"
-            "   • Archivos requeridos en: models/piper/\n"
-            "     - <nombre>.onnx  y  <nombre>.onnx.json\n"
-            "   • Puedes descargar más voces en español desde:\n"
-            "     https://huggingface.co/rhasspy/piper-voices/tree/main/es\n"
-            "     (Ejemplos: es_MX-claude-high, es_ES-davefx-medium, es_ES-carlfm-high)\n"
-            "   • Coloca ambos archivos en models/piper/ y actualiza config.yaml -> voice.tts.voice_model.\n\n"
-            "3. FASTER-WHISPER (Reconocimiento de voz STT)\n"
-            "   • Configurado en config.yaml -> voice.stt.model_size\n"
-            "   • Opciones: tiny (más rápido), base, small (equilibrio actual), medium (más preciso).\n"
-            "   • Se guarda automáticamente en models/whisper/.\n",
-        )
-        info_box.config(state=tk.DISABLED)
+            font=("Segoe UI", 8),
+            justify=tk.LEFT,
+            anchor="w",
+        ).pack(fill=tk.X, padx=12, pady=8)
 
-        row = tk.Frame(body, bg=BG_CANVAS)
-        row.pack(fill=tk.X)
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(fill=tk.X, padx=16, pady=(0, 12))
         self._make_btn(
-            row,
-            "Abrir models/kokoro",
-            lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "kokoro")]),
+            foot, "Abrir models/kokoro", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "kokoro")])
         ).pack(side=tk.LEFT, padx=(0, 5))
         self._make_btn(
-            row,
-            "Abrir models/piper",
-            lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "piper")]),
+            foot, "Abrir models/piper", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "piper")])
         ).pack(side=tk.LEFT, padx=(0, 5))
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+    def _activate_voice_catalog_item(self, item: VoiceCatalogItem) -> None:
+        v = self.app.config.voice
+        v.tts.engine = item.engine
+        if item.engine == "kokoro":
+            v.tts.kokoro_voice = item.voice_key or "em_alex"
+            self.voice_key_var.set(v.tts.kokoro_voice)
+        elif item.engine == "piper":
+            v.tts.voice_model = item.voice_key
+            v.tts.voice_config = f"{item.voice_key}.json"
+            self.voice_key_var.set(item.voice_key)
+        self.tts_engine_var.set(item.engine)
+        self._refresh_voice_key_options()
+        if self.app.tts is not None:
+            self.app.tts.config = v.tts
+            self.app.tts.reset_engine()
+        save_config(self.app.config, self.config_path)
+        self._append_system(f"Voz activada: {item.label}")
+
+    def _open_skills_mcp_guide_dialog(self) -> None:
+        win = _DarkModal(self.root, "Cómo añadir Skills (SKILL.md) y Servidores MCP", width=700, height=580)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(fill=tk.X)
+        tk.Label(hdr, text="Centro de Skills & MCP", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(12, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Extiende las capacidades del agente con manuales SKILL.md y servidores externos MCP.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 9),
+        ).pack(anchor="w", padx=16, pady=(0, 10))
+
+        nb = ttk.Notebook(win)
+        nb.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
+
+        # ---- Tab Skills ----
+        ts = ttk.Frame(nb)
+        nb.add(ts, text="Cómo añadir Skills")
+        _, sbox = self._make_scrollable_text(ts, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Consolas", 8), padx=12, pady=10)
+        sbox.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        sbox.config(state=tk.NORMAL)
+        sbox.insert(
+            "1.0",
+            "¿QUÉ ES UN SKILL?\n"
+            "Un skill es un manual paso a paso (SKILL.md) que el agente carga bajo demanda.\n\n"
+            "DÓNDE COLOCAR TUS SKILLS (se descubren automáticamente):\n"
+            "  • data/skills/<nombre>/SKILL.md                 (solo este proyecto)\n"
+            "  • ~/.gemini/antigravity/builtin/skills/         (skills integradas de Antigravity)\n"
+            "  • ~/.gemini/config/plugins/<plugin>/skills/     (plugins instalados en Antigravity)\n\n"
+            "FORMATO OBLIGATORIO DE SKILL.md:\n"
+            "---\n"
+            "name: mi-skill\n"
+            "description: Cuándo debe activarse este skill (ej. revisar informes IEEE en LaTeX).\n"
+            "---\n\n"
+            "# Instrucciones paso a paso\n"
+            "1. Primer paso...\n"
+            "2. Segundo paso...\n",
+        )
+        sbox.config(state=tk.DISABLED)
+
+        crow = tk.Frame(ts, bg=BG_SIDEBAR)
+        crow.pack(fill=tk.X, padx=8, pady=(0, 8))
+        new_skill_var = tk.StringVar(value="mi-nuevo-skill")
+        self._make_entry(crow, new_skill_var).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 6))
+
+        def _create_skill() -> None:
+            raw = re.sub(r"[^a-zA-Z0-9_-]+", "-", new_skill_var.get().strip().lower()).strip("-")
+            if not raw:
+                return
+            sk_dir = PROJECT_ROOT / "data" / "skills" / raw
+            sk_file = sk_dir / "SKILL.md"
+            sk_dir.mkdir(parents=True, exist_ok=True)
+            if not sk_file.exists():
+                sk_file.write_text(
+                    f"---\nname: {raw}\ndescription: Describe aquí cuándo debe usarse este skill.\n---\n\n"
+                    f"# {raw}\n\n1. Paso uno...\n2. Paso dos...\n",
+                    encoding="utf-8",
+                )
+            self._refresh_skills()
+            os.startfile(str(sk_file))  # type: ignore[attr-defined]
+            self._log_console(f"Skill creado: {sk_file}", "ok")
+
+        self._make_primary_btn(crow, "＋ Crear SKILL.md", _create_skill).pack(side=tk.LEFT, padx=(0, 5))
         self._make_btn(
-            row,
-            "Descargar voces Piper (web)",
-            lambda: webbrowser.open("https://huggingface.co/rhasspy/piper-voices/tree/main/es"),
-        ).pack(side=tk.LEFT, padx=(0, 5))
-        self._make_btn(row, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+            crow,
+            "Abrir data/skills",
+            lambda: (
+                (PROJECT_ROOT / "data" / "skills").mkdir(parents=True, exist_ok=True),
+                subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "data" / "skills")]),
+            ),
+        ).pack(side=tk.RIGHT)
+
+        # ---- Tab MCP ----
+        tm = ttk.Frame(nb)
+        nb.add(tm, text="Cómo añadir MCP")
+        _, mbox = self._make_scrollable_text(tm, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Consolas", 8), padx=12, pady=10)
+        mbox.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+        status = self.app.mcp.get_status() if hasattr(self.app, "mcp") and self.app.mcp else {}
+        lines = ["ESTADO ACTUAL DE SERVIDORES MCP:"]
+        if status:
+            for name, info in status.items():
+                ok = "CONECTADO" if info.get("connected") else "ERROR/OFF"
+                lines.append(f"  • {name}: {ok} ({info.get('tools', 0)} herramientas) {info.get('error', '')}")
+        else:
+            lines.append("  (Sin servidores MCP configurados aún)")
+
+        lines.append("\nARCHIVOS LEÍDOS AUTOMÁTICAMENTE AL INICIAR:")
+        lines.append("  1. <proyecto>/mcp_config.json")
+        lines.append("  2. ~/.gemini/config/mcp_config.json")
+        lines.append("\nEJEMPLO (Stdio local y Streamable HTTP remoto):")
+        lines.append(
+            '{\n'
+            '  "mcpServers": {\n'
+            '    "filesystem": {\n'
+            '      "command": "npx",\n'
+            '      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\\\Users\\\\TU_USUARIO\\\\Desktop"]\n'
+            '    },\n'
+            '    "remoto": {\n'
+            '      "url": "https://tu-servidor-mcp.com/mcp"\n'
+            '    }\n'
+            '  }\n'
+            '}'
+        )
+        lines.append("\nDespués de guardar, reinicia la app para descubrir sus herramientas automáticamente.")
+        mbox.config(state=tk.NORMAL)
+        mbox.insert("1.0", "\n".join(lines))
+        mbox.config(state=tk.DISABLED)
+
+        def _edit_mcp(path: Path) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists() or not path.read_text(encoding="utf-8", errors="replace").strip():
+                ex = PROJECT_ROOT / "mcp_config.example.json"
+                path.write_text(
+                    ex.read_text(encoding="utf-8") if ex.exists() else '{\n  "mcpServers": {}\n}\n',
+                    encoding="utf-8",
+                )
+            os.startfile(str(path))  # type: ignore[attr-defined]
+
+        mrow = tk.Frame(tm, bg=BG_SIDEBAR)
+        mrow.pack(fill=tk.X, padx=8, pady=(0, 8))
+        self._make_primary_btn(mrow, "Editar mcp_config.json", lambda: _edit_mcp(PROJECT_ROOT / "mcp_config.json")).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._make_btn(
+            mrow, "Abrir global ~/.gemini/config/mcp_config.json", lambda: _edit_mcp(Path.home() / ".gemini" / "config" / "mcp_config.json")
+        ).pack(side=tk.LEFT)
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(fill=tk.X, padx=14, pady=(0, 10))
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
     def _open_vram_dialog(self) -> None:
         win = _DarkModal(self.root, "Control de VRAM y Modelos en GPU", width=580, height=400)
-
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
         tk.Label(hdr, text="Memoria de Video (VRAM) — GPU", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
@@ -1309,20 +1538,8 @@ class JarvisChatWindow:
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
-
-        txt = tk.Text(
-            body,
-            height=9,
-            bg=BG_INPUT,
-            fg=FG_PRIMARY,
-            relief=tk.FLAT,
-            font=("Consolas", 9),
-            padx=12,
-            pady=10,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
-        txt.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        vwrap, txt = self._make_scrollable_text(body, bg=BG_INPUT, fg=FG_PRIMARY, font=("Consolas", 9), padx=12, pady=10, height=9)
+        vwrap.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
 
         def _refresh_view() -> None:
             def _worker() -> None:
@@ -1331,16 +1548,18 @@ class JarvisChatWindow:
                 lines = []
                 if vram_res.ok and isinstance(vram_res.output, dict):
                     lines.append(f"GPU: {vram_res.output.get('gpu')}")
-                    lines.append(f"Usada: {vram_res.output.get('vram_used')}  |  Libre: {vram_res.output.get('vram_free')}  |  Total: {vram_res.output.get('vram_total')}")
+                    lines.append(
+                        f"Usada: {vram_res.output.get('vram_used')}  |  "
+                        f"Libre: {vram_res.output.get('vram_free')}  |  Total: {vram_res.output.get('vram_total')}"
+                    )
                 else:
                     lines.append("GPU: No se pudo consultar nvidia-smi.")
-                lines.append("")
-                lines.append("Modelos de Ollama actualmente en VRAM:")
+                lines.append("\nModelos de Ollama en VRAM:")
                 if running:
                     for m in running:
                         lines.append(f"  • {m.get('name')}  —  {m.get('vram_gb')} GB VRAM")
                 else:
-                    lines.append("  (Ninguno cargado — 0 MB usados por Jarvis)")
+                    lines.append("  (Ninguno cargado — 0 MB usados por el asistente)")
                 content = "\n".join(lines)
                 if win.winfo_exists():
                     win.after(
@@ -1358,115 +1577,24 @@ class JarvisChatWindow:
         _refresh_view()
 
         def _unload_all() -> None:
-            self._append_system("Cerrando todos los modelos de Ollama en VRAM...")
+            self._log_console("Cerrando todos los modelos de Ollama en VRAM...", "warn")
+
             def _w() -> None:
                 n = self.app.llm.unload_all_models()
-                self._enqueue("append", ("sys_msg", f"VRAM liberada ({n} modelo(s) descargado(s)).\n"))
+                self._enqueue("console", ("ok", f"VRAM liberada ({n} modelo(s) descargado(s))."))
                 self._refresh_status_async()
                 if win.winfo_exists():
                     win.after(300, _refresh_view)
+
             threading.Thread(target=_w, daemon=True).start()
 
         row = tk.Frame(body, bg=BG_CANVAS)
         row.pack(fill=tk.X)
-        self._make_btn(
-            row,
-            "⏻ Cerrar todos (0 MB VRAM)",
-            _unload_all,
-            bg=AMBER_SOFT,
-            fg="#fcd34d",
-            hover_bg="#3f2d0f",
-            border_color="#5a4116",
-            font=("Segoe UI", 9, "bold"),
-        ).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_soft_btn(row, "⏻ Cerrar todos (0 MB VRAM)", _unload_all).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(row, "Precalentar activo", lambda: (self._warmup_async(), win.after(1500, _refresh_view))).pack(
             side=tk.LEFT, padx=(0, 6)
         )
         self._make_btn(row, "↻ Actualizar", _refresh_view).pack(side=tk.LEFT)
-        self._make_btn(row, "Cerrar", win.destroy).pack(side=tk.RIGHT)
-
-    def _open_mcp_guide_dialog(self) -> None:
-        win = _DarkModal(self.root, "Servidores MCP (Model Context Protocol)", width=650, height=500)
-
-        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        hdr.pack(fill=tk.X)
-        tk.Label(hdr, text="Conexiones MCP de Jarvis", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
-            anchor="w", padx=16, pady=(12, 2)
-        )
-        tk.Label(
-            hdr,
-            text="Conecta herramientas externas estándar desde mcp_config.json o ~/.gemini/config/mcp_config.json.",
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=16, pady=(0, 10))
-
-        body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
-
-        box = scrolledtext.ScrolledText(
-            body,
-            wrap=tk.WORD,
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            relief=tk.FLAT,
-            font=("Consolas", 8),
-            padx=12,
-            pady=10,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
-        box.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
-
-        status = self.app.mcp.get_status() if hasattr(self.app, "mcp") and self.app.mcp else {}
-        lines = ["ESTADO ACTUAL DE SERVIDORES MCP:"]
-        if status:
-            for name, info in status.items():
-                ok = "CONECTADO" if info.get("connected") else "ERROR/OFF"
-                lines.append(f"  • {name}: {ok} ({info.get('tools', 0)} herramientas) {info.get('error', '')}")
-        else:
-            lines.append("  (Sin servidores MCP configurados actualmente)")
-
-        lines.append("\nEJEMPLO PARA mcp_config.json (transporte Stdio o Streamable HTTP):")
-        lines.append(
-            '{\n'
-            '  "mcpServers": {\n'
-            '    "filesystem": {\n'
-            '      "command": "npx",\n'
-            '      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\\\Users\\\\TU_USUARIO\\\\Desktop"]\n'
-            '    },\n'
-            '    "remoto": {\n'
-            '      "url": "https://tu-servidor-mcp.com/mcp"\n'
-            '    }\n'
-            '  }\n'
-            '}'
-        )
-        lines.append("\nLuego reinicia Jarvis Studio para descubrir y registrar sus herramientas automáticamente.")
-        box.insert("1.0", "\n".join(lines))
-        box.config(state=tk.DISABLED)
-
-        def _edit_mcp_config() -> None:
-            cfg_path = PROJECT_ROOT / "mcp_config.json"
-            if not cfg_path.exists():
-                ex = PROJECT_ROOT / "mcp_config.example.json"
-                if ex.exists():
-                    cfg_path.write_text(ex.read_text(encoding="utf-8"), encoding="utf-8")
-                else:
-                    cfg_path.write_text('{\n  "mcpServers": {}\n}\n', encoding="utf-8")
-            os.startfile(str(cfg_path))  # type: ignore[attr-defined]
-
-        row = tk.Frame(body, bg=BG_CANVAS)
-        row.pack(fill=tk.X)
-        self._make_btn(
-            row,
-            "Editar mcp_config.json",
-            _edit_mcp_config,
-            bg=ACCENT,
-            fg="#ffffff",
-            hover_bg=ACCENT_HOVER,
-            border_color=ACCENT_HOVER,
-            font=("Segoe UI", 8, "bold"),
-        ).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(row, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
     def _switch_model_with_prompt(self, new_model: str, close_parent: Optional[tk.Toplevel] = None) -> None:
@@ -1474,37 +1602,30 @@ class JarvisChatWindow:
         new_model = new_model.strip()
         if not new_model:
             return
-
         installed_names = {m.get("name", "") for m in self._installed_models}
         if installed_names and not any(n == new_model or n.startswith(f"{new_model}:") for n in installed_names):
-            # Si el usuario intentó cambiar a un modelo NO instalado, mostrar ventana explicativa con pull
             self._open_model_manager_dialog(prefill_model=new_model)
             return
-
         unload_old = False
         if new_model != old_model and self._running_models:
             unload_old = messagebox.askyesno(
                 "Cambiar modelo local",
                 f"Vas a cambiar de '{old_model}' a '{new_model}'.\n\n"
-                "¿Deseas descargar el modelo anterior de la VRAM ahora mismo para no desperdiciar memoria de video?",
+                "¿Deseas descargar el modelo anterior de la VRAM ahora mismo?",
                 parent=close_parent or self.root,
             )
-
         self.model_var.set(new_model)
         self.app.config.llm.model = new_model
         save_config(self.app.config, self.config_path)
-        self.root.title(f"Jarvis Studio — {new_model}")
+        self._apply_window_identity()
         self.model_pill.config(text=f"⬡ {new_model}")
-        self._append_system(f"Modelo activo cambiado a: {new_model}")
-
+        self._log_console(f"Modelo activo cambiado a: {new_model}", "ok")
         if unload_old:
             threading.Thread(
-                target=lambda: (self.app.llm.unload_vram(old_model), self._refresh_status_async()),
-                daemon=True,
+                target=lambda: (self.app.llm.unload_vram(old_model), self._refresh_status_async()), daemon=True
             ).start()
         else:
             self._refresh_status_async()
-
         if close_parent is not None and close_parent.winfo_exists():
             close_parent.destroy()
 
@@ -1514,7 +1635,7 @@ class JarvisChatWindow:
             self._switch_model_with_prompt(chosen)
 
     # ------------------------------------------------------------------
-    # Helpers de UI / cola de eventos
+    # Helpers de UI / Consola / Cola
     # ------------------------------------------------------------------
 
     def _enqueue(self, kind: str, payload: Any = None) -> None:
@@ -1527,6 +1648,9 @@ class JarvisChatWindow:
                 if kind == "append":
                     tag, text = payload
                     self._append_raw(tag, text)
+                elif kind == "console":
+                    tag, msg = payload
+                    self._log_console(msg, tag)
                 elif kind == "status":
                     color, label = payload
                     self.status_dot.config(fg=color)
@@ -1540,7 +1664,6 @@ class JarvisChatWindow:
                 elif kind == "status_pills":
                     ollama_ok, vram_text, sys_dump, running = payload
                     self._running_models = running
-                    self._last_vram_text = vram_text
                     self.ollama_pill.config(
                         text="● Ollama" if ollama_ok else "● Ollama OFF",
                         fg=GREEN if ollama_ok else RED,
@@ -1555,7 +1678,7 @@ class JarvisChatWindow:
                 elif kind == "confirm_req":
                     summary, event, box = payload
                     box["ans"] = messagebox.askyesno(
-                        "Jarvis Studio — Confirmación de seguridad",
+                        f"{self.assistant_name} — Confirmación de seguridad",
                         f"{summary}\n\n¿Autorizas ejecutar esta acción?",
                         parent=self.root,
                     )
@@ -1571,17 +1694,28 @@ class JarvisChatWindow:
         self.transcript.see(tk.END)
         self.transcript.config(state=tk.DISABLED)
 
-    def _append_welcome_card(self, model: str, skills_count: int, tools_count: int, mcp_count: int) -> None:
-        self._append_raw("welcome_title", "Bienvenido a Jarvis Studio\n")
+    def _log_console(self, msg: str, tag: str = "info") -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        self.console_text.config(state=tk.NORMAL)
+        self.console_text.insert(tk.END, f"[{ts}] {msg}\n", tag)
+        self.console_text.see(tk.END)
+        self.console_text.config(state=tk.DISABLED)
+
+    def _clear_console(self) -> None:
+        self.console_text.config(state=tk.NORMAL)
+        self.console_text.delete("1.0", tk.END)
+        self.console_text.config(state=tk.DISABLED)
+
+    def _append_welcome_card(self, name: str, model: str, skills_count: int, tools_count: int, mcp_count: int) -> None:
+        self._append_raw("welcome_title", f"✦ {name} Studio listo\n")
         self._append_raw(
             "welcome_body",
-            f"Asistente 100% local • Modelo: {model} • {tools_count} herramientas • {skills_count} skills • {mcp_count} MCP.\n"
-            "Usa el panel derecho o haz clic en las etiquetas superiores para gestionar modelos, voces, VRAM y MCP.\n",
+            f"Modelo: {model}  •  {tools_count} herramientas  •  {skills_count} skills  •  {mcp_count} MCP.\n"
+            "El chat queda limpio arriba; las herramientas, logs y pensamiento aparecen en la consola inferior.\n",
         )
 
     def _append_system(self, msg: str) -> None:
-        ts = datetime.now().strftime("%H:%M:%S")
-        self._append_raw("sys_msg", f"[{ts}] {msg}\n")
+        self._log_console(msg, "info")
 
     def _append_user(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M")
@@ -1635,25 +1769,32 @@ class JarvisChatWindow:
                 elif kind == "thinking" and self._show_thinking:
                     txt = str(payload.get("text", "")).strip()
                     if txt:
-                        self._enqueue("append", ("think_msg", f"  ⋯ {txt[:420]}\n"))
+                        self._enqueue("console", ("think", f"THINK: {txt[:420]}"))
                 elif kind == "tool_call":
                     args = payload.get("arguments", {})
-                    self._enqueue("status", (AMBER, f"Ejecutando: {payload.get('name')}"))
-                    self._enqueue("append", ("tool_msg", f"  ▸ TOOL {payload.get('name')}({args})\n"))
+                    self._enqueue("status", (ACCENT, f"Ejecutando: {payload.get('name')}"))
+                    self._enqueue("console", ("tool", f"▸ {payload.get('name')}({args})"))
                 elif kind == "tool_result":
-                    mark = "✓" if payload.get("ok") else "✗"
-                    self._enqueue("append", ("tool_msg", f"  {mark} {payload.get('name')}: {payload.get('preview', '')[:160]}\n"))
+                    ok = bool(payload.get("ok"))
+                    self._enqueue(
+                        "console",
+                        ("ok" if ok else "err", f"{'✓' if ok else '✗'} {payload.get('name')}: {payload.get('preview', '')[:160]}"),
+                    )
 
             try:
                 reply = self.app.agent.run(text, on_event=on_event)
                 dt = time.monotonic() - t0
                 ts = datetime.now().strftime("%H:%M")
-                self._enqueue("append", ("bot_hdr", f"JARVIS · {self.app.config.llm.model} · {ts} ({dt:.1f}s)\n"))
+                self._enqueue(
+                    "append",
+                    ("bot_hdr", f"{self.assistant_name.upper()} · {self.app.config.llm.model} · {ts} ({dt:.1f}s)\n"),
+                )
                 self._enqueue("append", ("bot_msg", f"{reply}\n"))
                 if self.speak_var.get() and reply:
                     self._speak_text_worker(reply)
             except Exception as exc:
                 self._enqueue("append", ("err_msg", f"Error: {exc}\n"))
+                self._enqueue("console", ("err", f"Error: {exc}"))
             finally:
                 self._enqueue("busy", False)
                 self._enqueue("status", (GREEN, "Listo"))
@@ -1665,8 +1806,8 @@ class JarvisChatWindow:
         if self._is_busy:
             return
         self._enqueue("busy", True)
-        self._enqueue("status", (ACCENT, "Escuchando micrófono..."))
-        self._append_system("Escuchando tu voz... habla ahora.")
+        self._enqueue("status", (BLUE_INFO, "Escuchando micrófono..."))
+        self._log_console("Escuchando micrófono...", "info")
 
         def worker() -> None:
             try:
@@ -1683,12 +1824,12 @@ class JarvisChatWindow:
                     sample_rate=self.app.config.voice.sample_rate,
                     input_device=self.app.config.voice.input_device,
                     rms_threshold=float(self.app.config.voice.wake_word.min_rms_threshold),
-                    silence_duration_sec=1.8,
-                    max_duration_sec=25.0,
+                    silence_duration_sec=float(self.app.config.voice.wake_word.silence_duration_sec),
+                    max_duration_sec=float(self.app.config.voice.wake_word.max_command_sec),
                     initial_wait_sec=6.0,
                 )
                 if audio.size == 0:
-                    self._enqueue("append", ("sys_msg", "No se detectó voz.\n"))
+                    self._enqueue("console", ("warn", "No se detectó voz."))
                     return
                 self._enqueue("status", (VIOLET, "Transcribiendo..."))
                 text = self.app.stt.transcribe_pcm(audio, sample_rate=self.app.config.voice.sample_rate)
@@ -1696,9 +1837,9 @@ class JarvisChatWindow:
                     self._enqueue("busy", False)
                     self._enqueue("set_input", text.strip())
                     return
-                self._enqueue("append", ("sys_msg", "No pude transcribir un comando claro.\n"))
+                self._enqueue("console", ("warn", "No se pudo transcribir un comando claro."))
             except Exception as exc:
-                self._enqueue("append", ("err_msg", f"Error de micrófono/STT: {exc}\n"))
+                self._enqueue("console", ("err", f"Error de micrófono/STT: {exc}"))
             finally:
                 self._enqueue("busy", False)
                 self._enqueue("status", (GREEN, "Listo"))
@@ -1723,7 +1864,7 @@ class JarvisChatWindow:
     def _stop_tts(self) -> None:
         if self.app.tts is not None:
             self.app.tts.stop()
-            self._append_system("Lectura de voz detenida.")
+            self._log_console("Lectura de voz detenida.", "info")
 
     def _speak_text_worker(self, text: str) -> None:
         try:
@@ -1732,14 +1873,14 @@ class JarvisChatWindow:
             tts.output_device = self.app.config.voice.output_device
             tts.speak(text)
         except Exception as exc:
-            self._enqueue("append", ("sys_msg", f"[TTS no disponible: {exc}]\n"))
+            self._enqueue("console", ("warn", f"TTS no disponible: {exc}"))
 
     def _copy_last_reply(self) -> None:
         for msg in reversed(self.app.agent.history):
             if msg.get("role") == "assistant":
                 self.root.clipboard_clear()
                 self.root.clipboard_append(msg.get("content", ""))
-                self._append_system("Última respuesta copiada al portapapeles.")
+                self._log_console("Última respuesta copiada al portapapeles.", "ok")
                 return
 
     def _export_chat(self) -> None:
@@ -1749,18 +1890,18 @@ class JarvisChatWindow:
         path = filedialog.asksaveasfilename(
             defaultextension=".md",
             filetypes=[("Markdown", "*.md"), ("Texto", "*.txt")],
-            initialfile=f"jarvis_chat_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
+            initialfile=f"{self.assistant_name.lower()}_chat_{datetime.now().strftime('%Y%m%d_%H%M')}.md",
         )
         if path:
             Path(path).write_text(content, encoding="utf-8")
-            self._append_system(f"Conversación guardada en {path}")
+            self._log_console(f"Conversación exportada: {path}", "ok")
 
     def _clear_chat(self) -> None:
         self.app.agent.reset_memory()
         self.transcript.config(state=tk.NORMAL)
         self.transcript.delete("1.0", tk.END)
         self.transcript.config(state=tk.DISABLED)
-        self._append_system("Conversación y memoria de corto plazo reiniciadas.")
+        self._log_console("Conversación y memoria de corto plazo reiniciadas.", "info")
 
     def _toggle_panel(self) -> None:
         if self._panel_visible:
@@ -1770,6 +1911,14 @@ class JarvisChatWindow:
             self.side_panel.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 12), pady=(10, 6))
             self._panel_visible = True
 
+    def _toggle_console(self) -> None:
+        if self._console_visible:
+            self.v_pane.forget(self.console_frame)
+            self._console_visible = False
+        else:
+            self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=138)
+            self._console_visible = True
+
     def _on_toggle_speak(self) -> None:
         self.app.config.ui.chat_speak_replies = bool(self.speak_var.get())
         try:
@@ -1778,11 +1927,39 @@ class JarvisChatWindow:
             pass
 
     # ------------------------------------------------------------------
-    # Configuración de Modelo / Voz / Skills / Sistema
+    # Configuración de Identidad / Modelo / Voz / Skills / Sistema
     # ------------------------------------------------------------------
+
+    def _refresh_voice_key_options(self) -> None:
+        eng = (self.tts_engine_var.get() or "kokoro").strip().lower()
+        t = self.app.config.voice.tts
+        if eng == "kokoro":
+            self.voice_sel_lbl.config(text="Voz Kokoro (español)")
+            self.voice_key_combo["values"] = ["em_alex", "ef_dora", "em_santa", "af_heart", "am_michael"]
+            self.voice_key_var.set(t.kokoro_voice)
+        elif eng == "piper":
+            self.voice_sel_lbl.config(text="Voz Piper (.onnx local)")
+            installed = list_installed_piper_voices() or [t.voice_model]
+            self.voice_key_combo["values"] = installed
+            self.voice_key_var.set(t.voice_model)
+        elif eng == "sapi":
+            self.voice_sel_lbl.config(text="Voz Windows SAPI5")
+            vals = list_sapi_voices() or ["(Predeterminada de Windows)"]
+            self.voice_key_combo["values"] = vals
+            self.voice_key_var.set(t.sapi_voice or vals[0])
+        elif eng == "edge":
+            self.voice_sel_lbl.config(text="Voz Edge Neural (requiere internet)")
+            self.voice_key_combo["values"] = EDGE_SPANISH_VOICES
+            self.voice_key_var.set(t.edge_voice)
+
+    def _on_tts_engine_changed(self, _event: Any = None) -> None:
+        self._refresh_voice_key_options()
 
     def _populate_controls_from_config(self) -> None:
         cfg = self.app.config
+        self.name_var.set(self.assistant_name)
+        self.wake_words_var.set(", ".join(cfg.voice.wake_word.keywords))
+
         self.model_var.set(cfg.llm.model)
         self.temp_var.set(cfg.llm.temperature)
         self.ctx_var.set(str(cfg.llm.num_ctx))
@@ -1794,12 +1971,26 @@ class JarvisChatWindow:
         self.warmup_var.set(cfg.llm.warmup_on_start)
 
         self.tts_engine_var.set(cfg.voice.tts.engine)
-        self.kokoro_voice_var.set(cfg.voice.tts.kokoro_voice)
+        self._refresh_voice_key_options()
         self.kokoro_speed_var.set(cfg.voice.tts.kokoro_speed)
         self.tts_vol_var.set(cfg.voice.tts.volume)
         self._refresh_audio_devices()
         self._refresh_gems()
         self._filter_skills_list()
+
+    def _apply_identity_settings(self) -> None:
+        new_name = self.name_var.get().strip() or "Jarvis"
+        raw_kw = self.wake_words_var.get()
+        kws = [k.strip().lower() for k in raw_kw.split(",") if k.strip()]
+        if not kws:
+            kws = [new_name.lower(), f"hey {new_name.lower()}", f"oye {new_name.lower()}"]
+        self.app.config.identity.name = new_name
+        self.app.config.voice.wake_word.keywords = kws
+        save_config(self.app.config, self.config_path)
+        self._apply_window_identity()
+        self.header_title_lbl.config(text=f"{new_name} Studio")
+        self.wake_words_var.set(", ".join(kws))
+        self._log_console(f"Identidad actualizada: nombre='{new_name}', wake_words={kws}", "ok")
 
     def _apply_model_settings(self) -> None:
         try:
@@ -1826,10 +2017,11 @@ class JarvisChatWindow:
             self.app.llm.reload_client()
             save_config(self.app.config, self.config_path)
 
-            self.root.title(f"Jarvis Studio — {cfg.model}")
+            self._apply_window_identity()
             self.model_pill.config(text=f"⬡ {cfg.model}")
-            self._append_system(
-                f"Configuración guardada: {cfg.model} (temp={cfg.temperature}, ctx={cfg.num_ctx}, think={cfg.think})."
+            self._log_console(
+                f"Configuración de modelo guardada: {cfg.model} (temp={cfg.temperature:.2f}, ctx={cfg.num_ctx}, think={cfg.think})",
+                "ok",
             )
             if new_model != old_model and self._running_models:
                 if messagebox.askyesno(
@@ -1838,8 +2030,7 @@ class JarvisChatWindow:
                     parent=self.root,
                 ):
                     threading.Thread(
-                        target=lambda: (self.app.llm.unload_vram(old_model), self._refresh_status_async()),
-                        daemon=True,
+                        target=lambda: (self.app.llm.unload_vram(old_model), self._refresh_status_async()), daemon=True
                     ).start()
                     return
             self._refresh_all_async()
@@ -1849,18 +2040,28 @@ class JarvisChatWindow:
     def _apply_voice_settings(self) -> None:
         try:
             v = self.app.config.voice
-            v.tts.engine = self.tts_engine_var.get().strip() or "kokoro"
-            v.tts.kokoro_voice = self.kokoro_voice_var.get().strip() or "em_alex"
+            eng = (self.tts_engine_var.get() or "kokoro").strip().lower()
+            v.tts.engine = eng
+            key = self.voice_key_var.get().strip()
+            if eng == "kokoro":
+                v.tts.kokoro_voice = key or "em_alex"
+                if not self.app.config.resolve_path(v.tts.kokoro_model).exists():
+                    self._open_voice_manager_dialog()
+                    return
+            elif eng == "piper":
+                if key:
+                    v.tts.voice_model = key
+                    v.tts.voice_config = f"{key}.json"
+                if not self.app.config.resolve_path(v.tts.voice_model).exists():
+                    self._open_voice_manager_dialog()
+                    return
+            elif eng == "sapi":
+                v.tts.sapi_voice = "" if key.startswith("(") else key
+            elif eng == "edge":
+                v.tts.edge_voice = key or "es-MX-JorgeNeural"
+
             v.tts.kokoro_speed = float(self.kokoro_speed_var.get())
             v.tts.volume = float(self.tts_vol_var.get())
-
-            # Si el usuario eligió un motor cuyos archivos no existen, abrir guía de voces
-            if v.tts.engine == "kokoro" and not self.app.config.resolve_path(v.tts.kokoro_model).exists():
-                self._open_voice_guide_dialog()
-                return
-            if v.tts.engine == "piper" and not self.app.config.resolve_path(v.tts.voice_model).exists():
-                self._open_voice_guide_dialog()
-                return
 
             mic_sel = self.mic_combo_var.get()
             v.input_device = None if not mic_sel or mic_sel.startswith("Predeterminado") else int(mic_sel.split("]", 1)[0].lstrip("["))
@@ -1870,22 +2071,22 @@ class JarvisChatWindow:
             if self.app.tts is not None:
                 self.app.tts.config = v.tts
                 self.app.tts.output_device = v.output_device
-                self.app.tts._active_engine = None
+                self.app.tts.reset_engine()
 
             save_config(self.app.config, self.config_path)
-            self._append_system(
-                f"Voz guardada: motor={v.tts.engine}, voz={v.tts.kokoro_voice}, vel={v.tts.kokoro_speed:.2f}, vol={v.tts.volume:.2f}."
+            self._log_console(
+                f"Voz guardada: motor={eng}, voz={key}, vel={v.tts.kokoro_speed:.2f}, vol={v.tts.volume:.2f}",
+                "ok",
             )
         except Exception as exc:
             messagebox.showerror("Error en voz", str(exc), parent=self.root)
 
     def _test_voice_async(self) -> None:
         self._apply_voice_settings()
-        self._append_system("Probando voz local...")
+        self._log_console("Probando voz actual...", "info")
+        name = self.assistant_name
         threading.Thread(
-            target=lambda: self._speak_text_worker(
-                "Hola, soy Jarvis Studio. La voz local está configurada y lista."
-            ),
+            target=lambda: self._speak_text_worker(f"Hola, soy {name}. La voz está configurada y lista."),
             daemon=True,
         ).start()
 
@@ -1894,12 +2095,8 @@ class JarvisChatWindow:
             devs = list_audio_devices()
             self._audio_inputs = devs.get("inputs", [])
             self._audio_outputs = devs.get("outputs", [])
-            mic_vals = ["Predeterminado del sistema"] + [
-                f"[{d['index']}] {d['name']}" for d in self._audio_inputs
-            ]
-            spk_vals = ["Predeterminado del sistema"] + [
-                f"[{d['index']}] {d['name']}" for d in self._audio_outputs
-            ]
+            mic_vals = ["Predeterminado del sistema"] + [f"[{d['index']}] {d['name']}" for d in self._audio_inputs]
+            spk_vals = ["Predeterminado del sistema"] + [f"[{d['index']}] {d['name']}" for d in self._audio_outputs]
             self.mic_combo["values"] = mic_vals
             self.spk_combo["values"] = spk_vals
             cur_in = self.app.config.voice.input_device
@@ -1914,11 +2111,7 @@ class JarvisChatWindow:
             logger.warning("No se pudieron listar dispositivos de audio: %s", exc)
 
     def _refresh_models_async(self) -> None:
-        def worker() -> None:
-            models = self.app.llm.list_models()
-            self._enqueue("models", models)
-
-        threading.Thread(target=worker, daemon=True).start()
+        threading.Thread(target=lambda: self._enqueue("models", self.app.llm.list_models()), daemon=True).start()
 
     def _apply_models_list(self, models: list[dict[str, Any]]) -> None:
         self._installed_models = list(models)
@@ -1936,24 +2129,19 @@ class JarvisChatWindow:
             models = self.app.llm.list_models() if ok else []
             self._enqueue("models", models)
             if ok:
-                self._enqueue("append", ("sys_msg", f"Ollama conectado ({len(models)} modelo(s) instalados).\n"))
+                self._enqueue("console", ("ok", f"Ollama conectado ({len(models)} modelo(s) instalados)."))
             else:
-                self._enqueue("append", ("err_msg", "No pude conectar con Ollama en " + self.app.config.llm.base_url + "\n"))
+                self._enqueue("console", ("err", f"No pude conectar con Ollama en {self.app.config.llm.base_url}"))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def _warmup_async(self) -> None:
-        self._append_system(f"Precalentando {self.app.config.llm.model} en VRAM...")
+        self._log_console(f"Precalentando {self.app.config.llm.model} en VRAM...", "info")
         threading.Thread(
             target=lambda: (
                 self._enqueue(
-                    "append",
-                    (
-                        "sys_msg",
-                        "Modelo precalentado y listo en VRAM.\n"
-                        if self.app.llm.warmup()
-                        else "No se pudo precalentar el modelo.\n",
-                    ),
+                    "console",
+                    ("ok", "Modelo precalentado en VRAM.") if self.app.llm.warmup() else ("err", "No se pudo precalentar."),
                 ),
                 self._refresh_status_async(),
             ),
@@ -1961,13 +2149,13 @@ class JarvisChatWindow:
         ).start()
 
     def _release_vram_async(self) -> None:
-        self._append_system("Cerrando modelo de VRAM (Modo Juego — 0 MB)...")
+        self._log_console("Cerrando modelo de VRAM (0 MB)...", "warn")
 
         def worker() -> None:
             count = self.app.llm.unload_all_models()
             self._enqueue(
-                "append",
-                ("sys_msg", f"VRAM liberada ({count} modelo(s) descargado(s)).\n" if count else "No había modelos activos en VRAM.\n"),
+                "console",
+                ("ok", f"VRAM liberada ({count} modelo(s) descargado(s)).") if count else ("info", "No había modelos en VRAM."),
             )
             self._refresh_status_async()
 
@@ -1986,14 +2174,12 @@ class JarvisChatWindow:
                 vram_text = f"VRAM: {used} / {total}"
                 gpu_line = f"{vram_res.output.get('gpu', 'GPU')}: {used} / {total}"
             running_str = (
-                "\n".join(f"  • {m['name']} ({m['vram_gb']} GB VRAM)" for m in running)
-                if running
-                else "  (Ninguno cargado en VRAM)"
+                "\n".join(f"  • {m['name']} ({m['vram_gb']} GB)" for m in running) if running else "  (Ninguno cargado)"
             )
             mcp_count = len(self.app.mcp.get_status()) if hasattr(self.app, "mcp") and self.app.mcp else 0
             dump = (
+                f"Asistente: {self.assistant_name}\n"
                 f"Ollama: {'ACTIVO' if ollama_ok else 'INACTIVO'}\n"
-                f"URL: {self.app.config.llm.base_url}\n"
                 f"{gpu_line}\n"
                 f"En VRAM:\n{running_str}\n"
                 f"Herramientas: {len(self.app.registry.list_names())}\n"
@@ -2011,17 +2197,17 @@ class JarvisChatWindow:
         self._refresh_audio_devices()
         self._refresh_gems()
         self.app.skills.refresh()
-        self.skills_count_lbl.config(text=f"Skills disponibles ({self.app.skills.count()}):")
+        self.skills_count_lbl.config(text=f"Skills ({self.app.skills.count()}):")
         self.footer_right.config(
             text=f"Skills: {self.app.skills.count()}  •  Herramientas: {len(self.app.registry.list_names())}"
         )
         mcp_count = len(self.app.mcp.get_status()) if hasattr(self.app, "mcp") and self.app.mcp else 0
-        self.mcp_summary_lbl.config(text=f"{mcp_count} servidor(es) MCP configurado(s)")
+        self.mcp_summary_lbl.config(text=f"{mcp_count} servidor(es) MCP • {self.app.skills.count()} skills")
         self._filter_skills_list()
 
     def _refresh_gems(self) -> None:
         self._gem_items = self.app.memory._list_gem_names()
-        values = ["(Ninguno — Jarvis general)"] + [f"{g['title']} [{g['id']}]" for g in self._gem_items]
+        values = [f"(Ninguno — {self.assistant_name} general)"] + [f"{g['title']} [{g['id']}]" for g in self._gem_items]
         self.gem_combo["values"] = values
         active = self.app.memory.active_gem_name
         if not active:
@@ -2034,11 +2220,11 @@ class JarvisChatWindow:
         val = self.gem_var.get()
         if val.startswith("(Ninguno"):
             self.app.memory.deactivate_gem()
-            self._append_system("Gem desactivado. Modo Jarvis general.")
+            self._log_console("Gem desactivado. Modo general.", "info")
             return
         gem_id = val.rsplit("[", 1)[-1].rstrip("]")
         res = self.app.memory.activate_gem(gem_id)
-        self._append_system(str(res.output))
+        self._log_console(str(res.output), "ok")
 
     def _filter_skills_list(self) -> None:
         q = self.skill_search_var.get().strip().lower()
@@ -2057,9 +2243,7 @@ class JarvisChatWindow:
         if not sel:
             return None
         idx = sel[0]
-        if 0 <= idx < len(self._skill_items):
-            return self._skill_items[idx]
-        return None
+        return self._skill_items[idx] if 0 <= idx < len(self._skill_items) else None
 
     def _toggle_selected_skill(self) -> None:
         item = self._get_selected_skill()
@@ -2071,7 +2255,7 @@ class JarvisChatWindow:
         else:
             res = self.app.skills.activate_skill(sid)
         save_config(self.app.config, self.config_path)
-        self._append_system(str(res.output))
+        self._log_console(str(res.output), "ok")
         self._filter_skills_list()
         self._refresh_status_async()
 
@@ -2084,32 +2268,23 @@ class JarvisChatWindow:
             messagebox.showerror("Error", str(res.output), parent=self.root)
             return
         win = _DarkModal(self.root, f"Skill — {item['name']} ({item['source']})", width=760, height=560)
-        txt = scrolledtext.ScrolledText(
-            win,
-            wrap=tk.WORD,
-            bg=BG_SURFACE,
-            fg=FG_PRIMARY,
-            font=("Consolas", 9),
-            padx=14,
-            pady=12,
-            relief=tk.FLAT,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
-        txt.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        wrap, txt = self._make_scrollable_text(win, bg=BG_SURFACE, fg=FG_PRIMARY, font=("Consolas", 9), padx=14, pady=12)
+        wrap.pack(fill=tk.BOTH, expand=True, padx=12, pady=12)
+        txt.config(state=tk.NORMAL)
         txt.insert("1.0", res.output.get("content", ""))
         txt.config(state=tk.DISABLED)
 
     def _refresh_skills(self) -> None:
         n = self.app.skills.refresh()
-        self.skills_count_lbl.config(text=f"Skills disponibles ({n}):")
+        self.skills_count_lbl.config(text=f"Skills ({n}):")
         self._filter_skills_list()
-        self._append_system(f"Skills refrescadas: {n} encontradas.")
+        self._log_console(f"Skills refrescadas: {n} encontradas.", "ok")
 
     def _toggle_autostart(self) -> None:
         set_autostart(bool(self.autostart_var.get()))
-        self._append_system(
-            "Inicio automático con Windows activado." if self.autostart_var.get() else "Inicio automático desactivado."
+        self._log_console(
+            "Inicio automático con Windows activado." if self.autostart_var.get() else "Inicio automático desactivado.",
+            "info",
         )
 
     def _open_fast_edge(self) -> None:
@@ -2127,7 +2302,7 @@ class JarvisChatWindow:
             os.startfile(str(log_path.parent))  # type: ignore[attr-defined]
 
     def _restart_jarvis(self) -> None:
-        self._append_system("Reiniciando Jarvis Studio...")
+        self._log_console(f"Reiniciando {self.assistant_name} Studio...", "warn")
         try:
             py = sys.executable
             script = str(PROJECT_ROOT / "run_jarvis.py")

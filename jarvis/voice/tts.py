@@ -1,14 +1,18 @@
-"""Motor TTS (Texto a voz) 100% local en español (0 MB VRAM, corre en CPU).
+"""Motor TTS (Texto a voz) multi-motor para Jarvis (0 MB VRAM).
 
-Soporta dos motores offline intercambiables desde config.yaml:
-- 'kokoro' (predeterminado): Kokoro-82M v1.0 ONNX (24 kHz, voz 'em_alex' / 'ef_dora', mucho más humana).
-- 'piper' (respaldo automático): Piper TTS ONNX ('es_MX-claude-high').
+Motores soportados desde config.yaml:
+- 'kokoro' (100% offline, CPU, 24 kHz): Kokoro-82M v1.0 ONNX ('em_alex', 'ef_dora', 'em_santa').
+- 'piper'  (100% offline, CPU, ligero): Piper TTS ONNX (cualquier voz .onnx en models/piper/).
+- 'sapi'   (100% offline, nativo Win11): Voces integradas de Windows (SAPI5, sin descargas).
+- 'edge'   (opcional, requiere internet): Microsoft Edge Neural TTS (es-CO-GonzaloNeural, es-MX-JorgeNeural, etc.).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import tempfile
 import threading
 import wave
 from pathlib import Path
@@ -43,7 +47,7 @@ def split_sentences(text: str) -> list[str]:
 
 
 class LocalTTS:
-    """Sintetiza voz humana en español offline (Kokoro ONNX o Piper TTS) sin usar VRAM."""
+    """Sintetiza voz en español usando Kokoro, Piper, Windows SAPI5 o Edge TTS (opcional)."""
 
     def __init__(
         self,
@@ -69,16 +73,48 @@ class LocalTTS:
         )
         self.output_device = output_device
         self._active_engine: Optional[str] = None
+        self._loaded_piper_path: Optional[str] = None
         self._kokoro = None
         self._piper_voice = None
         self._lock = threading.Lock()
         self._stop_flag = threading.Event()
 
+    def reset_engine(self) -> None:
+        """Fuerza recargar el motor de voz tras cambiar de engine o archivo de modelo."""
+        self._active_engine = None
+        self._loaded_piper_path = None
+
     def load(self) -> None:
-        if self._active_engine is not None:
+        desired = (self.config.engine or "kokoro").strip().lower()
+
+        if desired == "sapi":
+            self._active_engine = "sapi"
             return
 
-        desired = (self.config.engine or "kokoro").strip().lower()
+        if desired == "edge":
+            self._active_engine = "edge"
+            return
+
+        if desired == "piper":
+            p_path = (PROJECT_ROOT / self.config.voice_model).resolve() if not Path(self.config.voice_model).is_absolute() else Path(self.config.voice_model)
+            c_path = Path(f"{p_path}.json")
+            if self._active_engine == "piper" and self._piper_voice is not None and self._loaded_piper_path == str(p_path):
+                return
+            if not p_path.exists():
+                raise FileNotFoundError(
+                    f"No se encontró la voz Piper en {p_path}. Instálala desde el Gestor de Voces (1 clic)."
+                )
+            from piper_tts import PiperVoice
+
+            logger.info("Cargando voz Piper TTS local: %s", p_path.name)
+            self._piper_voice = PiperVoice.load(str(p_path), config_path=str(c_path if c_path.exists() else self.config_path))
+            self._loaded_piper_path = str(p_path)
+            self._active_engine = "piper"
+            return
+
+        if self._active_engine == "kokoro" and self._kokoro is not None:
+            return
+
         if desired == "kokoro" and self.kokoro_model_path.exists() and self.kokoro_voices_path.exists():
             try:
                 from kokoro_onnx import Kokoro
@@ -94,15 +130,17 @@ class LocalTTS:
             except Exception as exc:
                 logger.warning("No se pudo cargar Kokoro ONNX (%s); usando respaldo Piper TTS.", exc)
 
-        if not self.model_path.exists():
-            raise FileNotFoundError(
-                f"No se encontró modelo TTS (ni Kokoro en {self.kokoro_model_path} ni Piper en {self.model_path})."
-            )
-        from piper_tts import PiperVoice
+        if self.model_path.exists():
+            from piper_tts import PiperVoice
 
-        logger.info("Cargando voz Piper TTS local: %s", self.model_path.name)
-        self._piper_voice = PiperVoice.load(str(self.model_path), config_path=str(self.config_path))
-        self._active_engine = "piper"
+            logger.info("Cargando voz Piper TTS de respaldo: %s", self.model_path.name)
+            self._piper_voice = PiperVoice.load(str(self.model_path), config_path=str(self.config_path))
+            self._loaded_piper_path = str(self.model_path)
+            self._active_engine = "piper"
+            return
+
+        logger.warning("Ni Kokoro ni Piper están disponibles; usando Windows SAPI5 integrado.")
+        self._active_engine = "sapi"
 
     @property
     def engine_name(self) -> str:
@@ -110,7 +148,7 @@ class LocalTTS:
         return self._active_engine or "unknown"
 
     def synthesize_pcm(self, text: str) -> tuple[np.ndarray, int]:
-        """Sintetiza texto a PCM int16 + sample_rate sin reproducir."""
+        """Sintetiza texto a PCM int16 + sample_rate sin reproducir (Kokoro/Piper)."""
         self.load()
         cleaned = clean_text_for_speech(text)
         if not cleaned:
@@ -127,26 +165,27 @@ class LocalTTS:
             arr = np.clip(arr, -1.0, 1.0)
             return (arr * 32767.0).astype(np.int16), int(sr)
 
-        assert self._piper_voice is not None
-        from piper_tts import SynthesisConfig
+        if self._active_engine == "piper" and self._piper_voice is not None:
+            from piper_tts import SynthesisConfig
 
-        syn_cfg = SynthesisConfig(
-            length_scale=self.config.length_scale,
-            volume=self.config.volume,
-        )
-        chunks: list[np.ndarray] = []
-        sample_rate = self._piper_voice.config.sample_rate
-        for audio_chunk in self._piper_voice.synthesize(cleaned, syn_config=syn_cfg):
-            sample_rate = audio_chunk.sample_rate
-            pcm = np.frombuffer(audio_chunk.audio_int16_bytes, dtype=np.int16)
-            chunks.append(pcm)
+            syn_cfg = SynthesisConfig(
+                length_scale=self.config.length_scale,
+                volume=self.config.volume,
+            )
+            chunks: list[np.ndarray] = []
+            sample_rate = self._piper_voice.config.sample_rate
+            for audio_chunk in self._piper_voice.synthesize(cleaned, syn_config=syn_cfg):
+                sample_rate = audio_chunk.sample_rate
+                pcm = np.frombuffer(audio_chunk.audio_int16_bytes, dtype=np.int16)
+                chunks.append(pcm)
+            if not chunks:
+                return np.zeros(0, dtype=np.int16), sample_rate
+            return np.concatenate(chunks), sample_rate
 
-        if not chunks:
-            return np.zeros(0, dtype=np.int16), sample_rate
-        return np.concatenate(chunks), sample_rate
+        return np.zeros(0, dtype=np.int16), 24000
 
     def synthesize_to_wav(self, text: str, wav_path: str | Path) -> Path:
-        """Guarda la síntesis de voz en un archivo WAV (útil para pruebas)."""
+        """Guarda la síntesis de voz en un archivo WAV."""
         pcm, sr = self.synthesize_pcm(text)
         out = Path(wav_path)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -157,6 +196,55 @@ class LocalTTS:
             wf.writeframes(pcm.tobytes())
         return out
 
+    def _speak_sapi(self, text: str) -> None:
+        import pythoncom
+        import win32com.client
+
+        pythoncom.CoInitialize()
+        speaker = win32com.client.Dispatch("SAPI.SpVoice")
+        speaker.Volume = max(0, min(100, int(self.config.volume * 85)))
+        target = (self.config.sapi_voice or "").strip().lower()
+        if target:
+            voices = speaker.GetVoices()
+            for i in range(voices.Count):
+                v = voices.Item(i)
+                if target in str(v.GetDescription()).lower():
+                    speaker.Voice = v
+                    break
+        speaker.Speak(text)
+
+    def _speak_edge(self, text: str) -> None:
+        import edge_tts
+
+        async def _gen(out_path: str) -> None:
+            comm = edge_tts.Communicate(text, self.config.edge_voice or "es-MX-JorgeNeural")
+            await comm.save(out_path)
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+            tmp_mp3 = tf.name
+        try:
+            asyncio.run(_gen(tmp_mp3))
+            # Reproducir con Windows Media (av) ya instalado en .venv
+            import av
+
+            container = av.open(tmp_mp3)
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
+            chunks = []
+            for frame in container.decode(stream):
+                for rf in resampler.resample(frame):
+                    chunks.append(rf.to_ndarray().reshape(-1))
+            container.close()
+            if chunks and not self._stop_flag.is_set():
+                pcm = np.concatenate(chunks).astype(np.float32) * float(self.config.volume)
+                pcm = np.clip(pcm, -32768, 32767).astype(np.int16)
+                sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
+        finally:
+            try:
+                Path(tmp_mp3).unlink(missing_ok=True)
+            except Exception:
+                pass
+
     def stop(self) -> None:
         self._stop_flag.set()
         try:
@@ -165,7 +253,7 @@ class LocalTTS:
             pass
 
     def speak(self, text: str) -> None:
-        """Habla el texto frase por frase localmente (con pre-activación suave para auriculares inalámbricos)."""
+        """Habla el texto usando el motor TTS configurado."""
         cleaned = clean_text_for_speech(text)
         if not cleaned:
             return
@@ -173,6 +261,13 @@ class LocalTTS:
 
         with self._lock:
             self._stop_flag.clear()
+            if self._active_engine == "sapi":
+                self._speak_sapi(cleaned)
+                return
+            if self._active_engine == "edge":
+                self._speak_edge(cleaned)
+                return
+
             sentences = split_sentences(cleaned)
             for idx, sentence in enumerate(sentences):
                 if self._stop_flag.is_set():
@@ -181,7 +276,6 @@ class LocalTTS:
                 if pcm.size == 0 or self._stop_flag.is_set():
                     continue
                 if idx == 0:
-                    # 90 ms de silencio inicial para evitar recortes en auriculares inalámbricos
                     pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
                 try:
                     sd.play(pcm, samplerate=sr, device=self.output_device, blocking=True)

@@ -17,7 +17,7 @@ from jarvis.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
 
-SYSTEM_PROMPT = """Eres Jarvis, asistente personal de ingeniería y productividad 100% local en Windows 11 con ACCESO TOTAL autorizado por el dueño del equipo. Fecha y hora: {now}.
+SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal de ingeniería y productividad 100% local en Windows 11 con ACCESO TOTAL autorizado por el dueño del equipo. Fecha y hora: {now}.
 
 {user_profile_block}
 {active_gem_block}
@@ -99,9 +99,11 @@ class JarvisAgent:
         if self._last_sent_whatsapp:
             playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP ===\n{self._last_sent_whatsapp}"
 
+        assistant_name = getattr(getattr(self.config, "identity", None), "name", None) or "Jarvis"
         system_msg = {
             "role": "system",
             "content": SYSTEM_PROMPT.format(
+                assistant_name=assistant_name,
                 now=now,
                 user_profile_block=user_profile_block,
                 active_gem_block=active_gem_block,
