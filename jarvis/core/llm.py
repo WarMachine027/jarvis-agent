@@ -165,19 +165,55 @@ class LocalLLMClient:
             logger.warning("No se pudo precalentar %s: %s", self.config.model, exc)
             return False
 
-    def unload_vram(self) -> bool:
-        """Descarga inmediatamente el modelo de la VRAM (0 MB usados por Ollama, ideal para juegos)."""
+    def unload_vram(self, model_name: Optional[str] = None) -> bool:
+        """Descarga inmediatamente el modelo indicado (o el activo) de la VRAM (0 MB usados)."""
+        target = (model_name or self.config.model).strip()
         try:
             self.client.chat(
-                model=self.config.model,
+                model=target,
                 messages=[],
                 keep_alive=0,
                 stream=False,
             )
-            logger.info("VRAM liberada: modelo %s descargado de GPU (0 MB).", self.config.model)
+            logger.info("VRAM liberada: modelo %s descargado de GPU (0 MB).", target)
             return True
         except Exception as exc:
-            logger.warning("No se pudo descargar modelo de VRAM: %s", exc)
+            logger.warning("No se pudo descargar modelo %s de VRAM: %s", target, exc)
+            return False
+
+    def unload_all_models(self) -> int:
+        """Descarga TODOS los modelos actualmente cargados en VRAM por Ollama."""
+        running = self.get_running_models()
+        unloaded = 0
+        for m in running:
+            name = m.get("name", "")
+            if name and self.unload_vram(name):
+                unloaded += 1
+        if not running:
+            # Intentar descargar el activo por si acaso
+            if self.unload_vram():
+                unloaded = 1
+        return unloaded
+
+    def pull_model(self, model_name: str, progress_cb=None) -> bool:
+        """Descarga un modelo local en Ollama reportando progreso opcionalmente."""
+        target = model_name.strip()
+        if not target:
+            return False
+        try:
+            stream = self.client.pull(target, stream=True)
+            for chunk in stream:
+                if progress_cb is not None:
+                    status = getattr(chunk, "status", "") or ""
+                    total = getattr(chunk, "total", None) or 0
+                    completed = getattr(chunk, "completed", None) or 0
+                    pct = int((completed / total) * 100) if total else None
+                    progress_cb(status, pct)
+            return True
+        except Exception as exc:
+            logger.error("Error descargando modelo %s: %s", target, exc)
+            if progress_cb is not None:
+                progress_cb(f"Error: {exc}", None)
             return False
 
     def chat(
