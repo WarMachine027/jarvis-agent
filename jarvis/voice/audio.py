@@ -91,6 +91,89 @@ def play_chime(kind: str = "wake", output_device: Optional[int] = None, volume: 
         logger.debug("No se pudo reproducir tono %s: %s", kind, exc)
 
 
+class ThinkingHeartbeat:
+    """Reproduce en bucle un latido grave y sutil mientras el agente está pensando o ejecutando una tarea."""
+
+    def __init__(self, output_device: Optional[int] = None, volume: float = 0.28, interval_sec: float = 1.25) -> None:
+        self.output_device = output_device
+        self.volume = max(0.05, min(0.85, float(volume)))
+        self.interval_sec = max(0.7, float(interval_sec))
+        self._stop_evt = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._lock = threading.Lock()
+        self._sr = 22050
+        self._pulse = self._build_heartbeat_buffer()
+
+    def _build_heartbeat_buffer(self) -> np.ndarray:
+        """Sintetiza un doble pulso grave tipo 'lub-dub' (~54-62 Hz) suave y sin chasquidos."""
+        sr = self._sr
+
+        def _thump(freq_start: float, freq_end: float, dur_sec: float, gain: float) -> np.ndarray:
+            n = int(sr * dur_sec)
+            t = np.linspace(0.0, dur_sec, n, endpoint=False, dtype=np.float32)
+            # Barrido descendente de frecuencia para dar cuerpo de latido grave
+            freqs = np.linspace(freq_start, freq_end, n, dtype=np.float32)
+            phase = 2.0 * np.pi * np.cumsum(freqs) / sr
+            wave = 0.78 * np.sin(phase) + 0.22 * np.sin(phase * 0.5)
+            # Envolvente suave de ataque y caída exponencial
+            attack = max(1, int(sr * 0.018))
+            env = np.exp(-t * 14.0).astype(np.float32)
+            env[:attack] *= np.linspace(0.0, 1.0, attack, dtype=np.float32)
+            fade_out = max(1, int(sr * 0.025))
+            env[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
+            return wave * env * gain
+
+        lub = _thump(68.0, 44.0, 0.20, gain=1.0)
+        gap_inner = np.zeros(int(sr * 0.14), dtype=np.float32)
+        dub = _thump(58.0, 38.0, 0.17, gain=0.68)
+        tail = np.zeros(max(1, int(sr * max(0.25, self.interval_sec - 0.51))), dtype=np.float32)
+        buf = np.concatenate([lub, gap_inner, dub, tail])
+        return (buf * self.volume).astype(np.float32)
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._stop_evt.clear()
+            self._thread = threading.Thread(target=self._loop, name="JarvisThinkingHeartbeat", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_evt.set()
+            t = self._thread
+            self._thread = None
+        if t is not None and t.is_alive():
+            t.join(timeout=0.35)
+
+    def _loop(self) -> None:
+        sr = self._sr
+        block = 1024
+        try:
+            with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", device=self.output_device) as stream:
+                buf = self._pulse
+                idx = 0
+                n = len(buf)
+                while not self._stop_evt.is_set():
+                    end = idx + block
+                    if end <= n:
+                        chunk = buf[idx:end]
+                        idx = end if end < n else 0
+                    else:
+                        part1 = buf[idx:]
+                        rem = block - len(part1)
+                        chunk = np.concatenate([part1, buf[:rem]])
+                        idx = rem % n
+                    stream.write(chunk.reshape(-1, 1))
+        except Exception as exc:
+            logger.debug("Heartbeat de pensamiento no disponible: %s", exc)
+
+
 def record_command(
     sample_rate: int = 16000,
     input_device: Optional[int] = None,

@@ -27,10 +27,14 @@ SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal de ingeniería y pr
 
 Reglas obligatorias:
 1. ACCESO TOTAL Y EJECUCIÓN SIN EXCUSAS: el usuario te ha dado autorización completa sobre su PC para leer, escribir, adaptar y reenviar mensajes en WhatsApp, ejecutar comandos de PowerShell/Python (`run_powershell`), crear/editar/copiar/mover archivos, buscar archivos (`search_files`), buscar en la web (`web_search`/`fetch_url`), usar el portapapeles, controlar cualquier app del escritorio, navegar en Edge y acceder a todas las skills de Antigravity/plugins (`list_skills`/`search_skills`/`read_skill`/`read_skill_resource`/`activate_skill`). NUNCA digas "no puedo" o "no tengo esa capacidad" si puedes resolverlo con tus herramientas.
-2. CERO PLACEHOLDERS Y CERO MENTIRAS:
+2. CERO PLACEHOLDERS, CERO MENTIRAS Y NO TE RINDAS ANTES DE TERMINAR:
    - NUNCA envíes marcadores de posición como "[Mensaje de presentación]" o "[Texto aquí]". Escribe SIEMPRE el texto completo real.
-   - NUNCA afirmes que completaste una acción a menos que la herramienta haya devuelto `ok: true` en este turno.
-3. WHATSAPP COMPLETO (LEER, ESCRIBIR, ADAPTAR Y REENVIAR):
+   - NUNCA afirmes que completaste una acción ni digas "tarea completada" a menos que CADA paso pedido por el usuario haya devuelto `ok: true` y lo hayas verificado en este turno.
+   - Si el usuario pide una tarea de varios pasos, encadena todas las herramientas necesarias hasta terminarla por completo antes de dar tu respuesta final.
+3. LECTURA DE PANTALLA Y VISIÓN:
+   - SIEMPRE que el usuario te pida LEER, resumir o revisar texto que hay en pantalla (un error, documento, chat, navegador, código), llama primero a `desktop_read_screen_ocr` (devuelve el texto exacto por OCR local + captura limpia sin líneas rojas).
+   - Para hacer clic en coordenadas exactas, usa `desktop_screenshot(show_grid=True)` o `desktop_click_ui`.
+4. WHATSAPP COMPLETO (LEER, ESCRIBIR, ADAPTAR Y REENVIAR):
    - Para LEER mensajes de un chat (o ver qué enviaste antes y reenviarlo/adaptarlo a otro contacto): usa `whatsapp_read_chat(contact_name=...)` para ver el chat con tu visión, lee el texto real de la imagen y luego llama a `whatsapp_write_message` con el texto completo adaptado.
    - Si el chat correcto YA está abierto frente al usuario (o dice "aquí mismo", "el chat ya está abierto", "manda ajajajaja"), llama directamente a `whatsapp_write_message(message=..., already_open=True, send=True)`.
    - Si pide escribir a otro contacto, usa `whatsapp_write_message(contact_name=..., message=..., already_open=False, send=True)`.
@@ -163,6 +167,9 @@ class JarvisAgent:
         executed_actions_log: list[str] = []
         max_steps = self.config.llm.max_agent_steps
 
+        empty_retries = 0
+        had_tool_calls = False
+
         for step in range(1, max_steps + 1):
             logger.info("Paso agéntico %d/%d", step, max_steps)
             self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
@@ -178,8 +185,36 @@ class JarvisAgent:
                 _emit("thinking", {"step": step, "text": resp.thinking})
 
             if not resp.tool_calls:
-                final_reply = resp.content or "Listo, tarea completada."
+                content = (resp.content or "").strip()
+                if not content and step < max_steps and empty_retries < 2:
+                    # Evitar detenerse con un falso "Listo, tarea completada" si el modelo devolvió vacío
+                    empty_retries += 1
+                    logger.warning(
+                        "El modelo devolvió respuesta vacía sin herramientas (intento %d); pidiendo continuar.",
+                        empty_retries,
+                    )
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": (
+                                f"No devolviste ninguna acción ni respuesta final. La instrucción original del usuario es: "
+                                f"«{user_text or 'analizar los archivos adjuntos'}». "
+                                "Continúa ejecutando las herramientas necesarias hasta completarla y responde con el resultado real."
+                            ),
+                        }
+                    )
+                    continue
+                if content:
+                    final_reply = content
+                    break
+                final_reply = (
+                    "No obtuve una respuesta clara tras varios intentos. "
+                    "¿Puedes repetirme brevemente qué paso deseas que haga?"
+                )
                 break
+
+            had_tool_calls = True
+            empty_retries = 0
 
             # Registrar mensaje del asistente con las llamadas solicitadas
             assistant_msg: dict[str, Any] = {
@@ -229,7 +264,12 @@ class JarvisAgent:
                     messages.append(
                         {
                             "role": "user",
-                            "content": "Aquí tienes la captura de pantalla solicitada por la herramienta. Analízala y continúa con la tarea.",
+                            "content": (
+                                f"Aquí tienes la captura de pantalla solicitada por la herramienta. "
+                                f"Objetivo original del usuario: «{user_text or 'analizar pantalla'}». "
+                                "Analízala con cuidado, ejecuta el siguiente paso si la tarea aún no está terminada "
+                                "y no te detengas hasta completarla por completo."
+                            ),
                             "images": b64_images,
                         }
                     )

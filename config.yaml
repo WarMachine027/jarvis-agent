@@ -19,9 +19,9 @@ llm:
   model: gemma4:e4b
   num_ctx: 12288
   temperature: 0.15
-  think: true
+  think: false
   num_predict: 1024
-  max_agent_steps: 5
+  max_agent_steps: 10
   timeout_seconds: 90
   keep_alive: 90s
   warmup_on_start: true
@@ -50,16 +50,18 @@ voice:
     max_command_sec: 30.0
     play_chimes: true
     chime_volume: 0.55
+    thinking_heartbeat: true
+    heartbeat_volume: 0.28
   stt:
     model_size: small
     device: cpu
     compute_type: int8
     beam_size: 3
   tts:
-    engine: piper
+    engine: kokoro
     kokoro_model: models/kokoro/kokoro-v1.0.int8.onnx
     kokoro_voices: models/kokoro/voices-v1.0.bin
-    kokoro_voice: am_michael
+    kokoro_voice: em_alex
     kokoro_speed: 1.03
     voice_model: models/piper/es_MX-claude-high.onnx
     voice_config: models/piper/es_MX-claude-high.onnx.json

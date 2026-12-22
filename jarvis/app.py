@@ -26,7 +26,7 @@ from jarvis.tools.system_power import register_system_power_tools
 from jarvis.tools.web_access import register_web_and_search_tools
 from jarvis.tools.windows_apps import register_windows_tools
 from jarvis.ui.tray import JarvisTray
-from jarvis.voice.audio import play_chime, record_command
+from jarvis.voice.audio import ThinkingHeartbeat, play_chime, record_command
 from jarvis.voice.stt import LocalSTT
 from jarvis.voice.tts import LocalTTS
 from jarvis.voice.wakeword import WakeWordDetector
@@ -136,6 +136,21 @@ class JarvisApplication:
         self.wake: Optional[WakeWordDetector] = None
         self.tray: Optional[JarvisTray] = None
         self._voice_thread: Optional[threading.Thread] = None
+        self._heartbeat = ThinkingHeartbeat(
+            output_device=config.voice.output_device,
+            volume=config.voice.wake_word.heartbeat_volume,
+        )
+        self.state.subscribe(self._on_state_for_heartbeat)
+
+    def _on_state_for_heartbeat(self, new_state: AgentState, _detail: str) -> None:
+        if not self.config.voice.wake_word.thinking_heartbeat:
+            self._heartbeat.stop()
+            return
+        if new_state in (AgentState.THINKING, AgentState.EXECUTING):
+            self._heartbeat.output_device = self.config.voice.output_device
+            self._heartbeat.start()
+        else:
+            self._heartbeat.stop()
 
     def _schedule_vram_release(self) -> ToolResult:
         self._pending_vram_unload = True
@@ -340,6 +355,7 @@ class JarvisApplication:
 
     def shutdown(self) -> None:
         self.state.request_stop()
+        self._heartbeat.stop()
         if self.tts:
             self.tts.stop()
         if hasattr(self, "mcp") and self.mcp is not None:

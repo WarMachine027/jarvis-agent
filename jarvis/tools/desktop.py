@@ -220,16 +220,85 @@ def desktop_screenshot(window_title: str = "", show_grid: bool = True) -> ToolRe
         return ToolResult(
             ok=True,
             output={
-                "message": "Captura de pantalla lista con cuadrícula de píxeles reales (cada 200 px).",
+                "message": "Captura de pantalla lista con cuadrícula de píxeles reales (cada 200 px)."
+                if show_grid
+                else "Captura de pantalla limpia lista para leer texto e interfaz.",
                 "active_window": active_title,
                 "screen_resolution": {"width": orig_w, "height": orig_h},
-                "note": "Usa los números amarillos de la cuadrícula como coordenadas (x, y) exactas para desktop_click.",
+                "note": "Usa los números amarillos de la cuadrícula como coordenadas (x, y) exactas para desktop_click."
+                if show_grid
+                else "Lee directamente el contenido visible. Si necesitas el texto literal exacto, usa desktop_read_screen_ocr.",
             },
             image_path=str(out_path),
             requires_followup_vision=True,
         )
     except Exception as exc:
         return ToolResult(ok=False, output=f"No se pudo tomar la captura de pantalla: {exc}")
+
+
+def _run_windows_ocr(image_path: Path, max_chars: int = 4500) -> str:
+    """Extrae texto literal de una imagen usando el motor OCR nativo local de Windows 11 (sin APIs externas)."""
+    import subprocess
+
+    escaped_path = str(image_path).replace("'", "''")
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+}})[0]
+function Await($op, $type) {{
+    $netTask = $asTaskGeneric.MakeGenericMethod($type).Invoke($null, @($op))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+}}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{escaped_path}')) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$lines = $result.Lines | ForEach-Object {{ $_.Text }}
+Write-Output ($lines -join "`n")
+"""
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=0x08000000,
+        )
+        txt = (proc.stdout or "").strip()
+        if len(txt) > max_chars:
+            txt = txt[:max_chars] + "\n...[OCR truncado]"
+        return txt
+    except Exception as exc:
+        logger.warning("Windows OCR falló: %s", exc)
+        return ""
+
+
+def desktop_read_screen_ocr(window_title: str = "") -> ToolResult:
+    """Lee TODO el texto visible en pantalla usando OCR nativo de Windows 11 + captura limpia sin cuadrícula."""
+    res = desktop_screenshot(window_title=window_title, show_grid=False)
+    if not res.ok or not res.image_path:
+        return res
+    ocr_text = _run_windows_ocr(Path(res.image_path))
+    data = dict(res.output) if isinstance(res.output, dict) else {"message": str(res.output)}
+    data["ocr_text"] = ocr_text or "(No se detectó texto con OCR; lee la imagen adjunta directamente.)"
+    data["note"] = "Tienes el texto literal extraído por OCR local (`ocr_text`) y además la captura limpia adjunta."
+    return ToolResult(
+        ok=True,
+        output=data,
+        image_path=res.image_path,
+        requires_followup_vision=True,
+    )
 
 
 def _fuzzy_ui_score(query: str, label: str) -> float:
@@ -764,6 +833,20 @@ def register_desktop_tools(registry: ToolRegistry) -> None:
                 "required": ["start_x", "start_y", "end_x", "end_y"],
             },
             handler=desktop_drag,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="desktop_read_screen_ocr",
+            description="Lee TODO el texto visible en la pantalla o ventana indicada usando OCR local nativo de Windows 11 + captura limpia (sin líneas de cuadrícula). Úsala SIEMPRE que el usuario pida leer, transcribir, resumir o revisar lo que aparece en pantalla.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "window_title": {"type": "string", "description": "Título parcial de ventana a enfocar antes de leer (vacío = pantalla actual)."},
+                },
+                "required": [],
+            },
+            handler=desktop_read_screen_ocr,
         )
     )
     registry.register(

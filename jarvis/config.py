@@ -43,6 +43,8 @@ class WakeWordConfig(BaseModel):
     max_command_sec: float = 30.0
     play_chimes: bool = True
     chime_volume: float = 0.55
+    thinking_heartbeat: bool = True
+    heartbeat_volume: float = 0.28
 
 
 class STTConfig(BaseModel):
