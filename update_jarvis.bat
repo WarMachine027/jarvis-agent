@@ -1,0 +1,47 @@
+@echo off
+chcp 65001 >nul
+setlocal
+cd /d "%~dp0"
+
+echo ========================================================
+echo   Actualizando Jarvis Agent a la ultima version (GitHub)
+echo ========================================================
+echo.
+
+echo [1/5] Deteniendo procesos en segundo plano de Jarvis...
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+timeout /t 1 /nobreak >nul
+
+echo [2/5] Respaldando config.yaml personal...
+if exist "config.yaml" (
+    copy /Y "config.yaml" "config.yaml.bak" >nul
+)
+
+echo [3/5] Descargando cambios desde GitHub (git pull)...
+if exist "config.yaml" (
+    git stash push -m "jarvis-auto-backup" -- config.yaml >nul 2>&1
+)
+git pull --ff-only origin main
+if errorlevel 1 (
+    echo [ERROR] Fallo git pull. Revisa tu conexion o conflictos locales.
+    if exist "config.yaml.bak" copy /Y "config.yaml.bak" "config.yaml" >nul
+    pause
+    exit /b 1
+)
+git stash pop >nul 2>&1
+
+echo [4/5] Actualizando dependencias en .venv...
+if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -m pip install -r requirements.txt --quiet
+    ".venv\Scripts\python.exe" scripts\setup_shortcuts.py
+) else (
+    echo [AVISO] No se encontro .venv. Ejecuta install.bat primero.
+)
+
+echo [5/5] Reiniciando servicio de voz 24/7 en segundo plano...
+start "" wscript.exe "%~dp0start_jarvis.vbs"
+
+echo.
+echo Actualizacion completada. Tu respaldo quedo en config.yaml.bak.
+echo (Tus datos en data\memory\ y tus modelos no fueron tocados.)
+pause

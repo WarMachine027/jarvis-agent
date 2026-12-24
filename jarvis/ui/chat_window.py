@@ -31,6 +31,7 @@ from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from jarvis.config import PROJECT_ROOT, ThemeConfig, save_config
+from jarvis.core.model_catalog import MODEL_CATALOG, TIER_LABELS, ModelCatalogItem
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.voice.audio import list_audio_devices, record_command
 from jarvis.voice.tts_installer import (
@@ -213,10 +214,14 @@ def _set_windows_app_id(app_id: str = "Jarvis.Agent.Studio.1") -> None:
     """Asigna un AppUserModelID propio para que Windows 11 muestre el ícono mandala y no el de Python en la barra de tareas."""
     try:
         import ctypes
+        from ctypes import wintypes
 
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(app_id)
-    except Exception:
-        pass
+        fn = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
+        fn.argtypes = [wintypes.LPCWSTR]
+        fn.restype = ctypes.c_long
+        fn(app_id)
+    except Exception as exc:
+        logger.debug("SetCurrentProcessExplicitAppUserModelID falló: %s", exc)
 
 
 _HICON_CACHE: list[int] = []
@@ -233,22 +238,112 @@ def _hex_to_colorref(hex_color: str) -> int:
 
 def _get_root_hwnd(window: tk.Misc) -> int:
     import ctypes
+    from ctypes import wintypes
 
     window.update_idletasks()
-    wid = window.winfo_id()
+    wid = int(window.winfo_id())
+    user32 = ctypes.windll.user32
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    user32.GetAncestor.restype = wintypes.HWND
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
     GA_ROOT = 2
-    hwnd = ctypes.windll.user32.GetAncestor(wid, GA_ROOT)
-    return hwnd or ctypes.windll.user32.GetParent(wid) or wid
+    hwnd = user32.GetAncestor(wid, GA_ROOT)
+    return int(hwnd) if hwnd else (int(user32.GetParent(wid)) or wid)
 
 
-def _apply_windows_taskbar_icon(window: tk.Misc, ico_path: Path) -> None:
-    """Fuerza WM_SETICON y GCLP_HICON en Windows 11 para mostrar el logo mandala en barra de tareas y Alt+Tab."""
+def _set_window_aumid_properties(
+    hwnd: int,
+    app_id: str,
+    icon_resource: str,
+    display_name: str,
+) -> bool:
+    """Establece PKEY_AppUserModel_ID / RelaunchIconResource / RelaunchDisplayName vía SHGetPropertyStoreForWindow."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        class PROPERTYKEY(ctypes.Structure):
+            _fields_ = [("fmtid", GUID), ("pid", wintypes.DWORD)]
+
+        class PROPVARIANT(ctypes.Structure):
+            _fields_ = [
+                ("vt", wintypes.USHORT),
+                ("wReserved1", wintypes.WORD),
+                ("wReserved2", wintypes.WORD),
+                ("wReserved3", wintypes.WORD),
+                ("pwszVal", wintypes.LPWSTR),
+                ("pad", ctypes.c_void_p),
+            ]
+
+        # IID_IPropertyStore = {886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99}
+        iid_ps = GUID(0x886D8EEB, 0x8CF2, 0x4446, (ctypes.c_ubyte * 8)(0x8D, 0x02, 0xCD, 0xBA, 0x1D, 0xBD, 0xCF, 0x99))
+        # fmtid AppUserModel = {9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3}
+        fmtid_aumid = GUID(0x9F4C2855, 0x9F79, 0x4B39, (ctypes.c_ubyte * 8)(0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3))
+        pkey_id = PROPERTYKEY(fmtid_aumid, 5)
+        pkey_icon = PROPERTYKEY(fmtid_aumid, 3)
+        pkey_name = PROPERTYKEY(fmtid_aumid, 4)
+
+        shell32 = ctypes.windll.shell32
+        shell32.SHGetPropertyStoreForWindow.argtypes = [wintypes.HWND, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p)]
+        shell32.SHGetPropertyStoreForWindow.restype = ctypes.c_long
+
+        ps_ptr = ctypes.c_void_p()
+        hr = shell32.SHGetPropertyStoreForWindow(hwnd, ctypes.byref(iid_ps), ctypes.byref(ps_ptr))
+        if hr != 0 or not ps_ptr.value:
+            return False
+
+        vtbl = ctypes.cast(ctypes.cast(ps_ptr, ctypes.POINTER(ctypes.c_void_p)).contents, ctypes.POINTER(ctypes.c_void_p))
+        # IPropertyStore: 0=QI, 1=AddRef, 2=Release, 3=GetCount, 4=GetAt, 5=GetValue, 6=SetValue, 7=Commit
+        SetValueProto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(PROPERTYKEY), ctypes.POINTER(PROPVARIANT))
+        CommitProto = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)
+        ReleaseProto = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+
+        set_val = SetValueProto(vtbl[6])
+        commit = CommitProto(vtbl[7])
+        release = ReleaseProto(vtbl[2])
+
+        VT_LPWSTR = 31
+        for key, text in ((pkey_id, app_id), (pkey_icon, icon_resource), (pkey_name, display_name)):
+            pv = PROPVARIANT()
+            pv.vt = VT_LPWSTR
+            pv.pwszVal = text
+            set_val(ps_ptr, ctypes.byref(key), ctypes.byref(pv))
+        commit(ps_ptr)
+        release(ps_ptr)
+        return True
+    except Exception as exc:
+        logger.debug("SHGetPropertyStoreForWindow falló: %s", exc)
+        return False
+
+
+def _apply_windows_taskbar_icon(
+    window: tk.Misc,
+    ico_path: Path,
+    app_id: str = "Jarvis.Agent.Studio.1",
+    display_name: str = "Jarvis Studio",
+) -> None:
+    """Fuerza WM_SETICON, GCLP_HICON y PropertyStore AUMID en Windows 11 (64 bits seguro)."""
     if not ico_path.exists():
         return
     try:
         import ctypes
+        from ctypes import wintypes
 
-        hwnd = _get_root_hwnd(window)
+        root_hwnd = _get_root_hwnd(window)
+        inner_hwnd = int(window.winfo_id())
+        targets = [root_hwnd]
+        if inner_hwnd != root_hwnd:
+            targets.append(inner_hwnd)
+
         user32 = ctypes.windll.user32
         IMAGE_ICON = 1
         LR_LOADFROMFILE = 0x0010
@@ -256,24 +351,35 @@ def _apply_windows_taskbar_icon(window: tk.Misc, ico_path: Path) -> None:
         GCLP_HICON = -14
         GCLP_HICONSM = -34
 
+        user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
         user32.LoadImageW.restype = ctypes.c_void_p
+
+        user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+
+        set_class_ptr = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
+        set_class_ptr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_class_ptr.restype = ctypes.c_void_p
+
         hicon_big = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
         hicon_small = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
 
-        set_class_ptr = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
-        set_class_ptr.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p]
-        set_class_ptr.restype = ctypes.c_void_p
-
         if hicon_big:
             _HICON_CACHE.append(int(hicon_big))
-            user32.SendMessageW(hwnd, WM_SETICON, 1, ctypes.c_void_p(hicon_big))
-            set_class_ptr(hwnd, GCLP_HICON, ctypes.c_void_p(hicon_big))
         if hicon_small:
             _HICON_CACHE.append(int(hicon_small))
-            user32.SendMessageW(hwnd, WM_SETICON, 0, ctypes.c_void_p(hicon_small))
-            set_class_ptr(hwnd, GCLP_HICONSM, ctypes.c_void_p(hicon_small))
-    except Exception:
-        pass
+
+        for hwnd in targets:
+            if hicon_big:
+                user32.SendMessageW(hwnd, WM_SETICON, 1, int(hicon_big))
+                set_class_ptr(hwnd, GCLP_HICON, ctypes.c_void_p(int(hicon_big)))
+            if hicon_small:
+                user32.SendMessageW(hwnd, WM_SETICON, 0, int(hicon_small))
+                set_class_ptr(hwnd, GCLP_HICONSM, ctypes.c_void_p(int(hicon_small)))
+
+        _set_window_aumid_properties(root_hwnd, app_id, f"{ico_path},0", display_name)
+    except Exception as exc:
+        logger.debug("_apply_windows_taskbar_icon falló: %s", exc)
 
 
 class _HoverTooltip:
@@ -661,10 +767,15 @@ class JarvisChatWindow:
         png_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_logo.png"
         if ico_path.exists():
             try:
+                disp = f"{self.assistant_name} Studio"
                 self.root.iconbitmap(default=str(ico_path))
-                self.root.bind("<Map>", lambda _e, p=ico_path: _apply_windows_taskbar_icon(self.root, p), add="+")
-                self.root.after(120, lambda p=ico_path: _apply_windows_taskbar_icon(self.root, p))
-                self.root.after(500, lambda p=ico_path: _apply_windows_taskbar_icon(self.root, p))
+                self.root.bind(
+                    "<Map>",
+                    lambda _e, p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d),
+                    add="+",
+                )
+                self.root.after(120, lambda p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d))
+                self.root.after(500, lambda p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d))
             except Exception:
                 pass
         if png_path.exists():
@@ -1699,7 +1810,7 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _open_model_manager_dialog(self, prefill_model: str = "") -> None:
-        win = _DarkModal(self.root, "Gestor de Modelos de IA Locales (Ollama)", width=680, height=580)
+        win = _DarkModal(self.root, "Gestor de Modelos de IA Locales (Ollama)", width=820, height=700)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
         tk.Label(hdr, text="Modelos de IA Locales — Ollama", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
@@ -1707,23 +1818,24 @@ class JarvisChatWindow:
         )
         tk.Label(
             hdr,
-            text="Cambia, descarga o cierra modelos de la VRAM para liberar memoria cuando juegues.",
+            text="Empieza por los modelos de Google. Elige según tu GPU, RAM o portátil sin GPU dedicada.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 9),
         ).pack(anchor="w", padx=16, pady=(0, 10))
 
         body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=10)
 
-        tk.Label(body, text="MODELOS INSTALADOS", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
-            anchor="w", pady=(0, 4)
+        # ---- 1. Modelos instalados ----
+        tk.Label(body, text="MODELOS INSTALADOS EN TU PC", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+            anchor="w", pady=(0, 3)
         )
         lwrap = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
-        lwrap.pack(fill=tk.X, pady=(0, 8))
+        lwrap.pack(fill=tk.X, pady=(0, 6))
         m_list = tk.Listbox(
             lwrap,
-            height=5,
+            height=4,
             bg=BG_INPUT,
             fg=FG_PRIMARY,
             selectbackground=ACCENT_SOFT,
@@ -1733,7 +1845,14 @@ class JarvisChatWindow:
             highlightthickness=0,
             font=("Consolas", 9),
         )
-        m_list.pack(fill=tk.X, padx=8, pady=6)
+        m_list.pack(fill=tk.X, padx=8, pady=5)
+
+        def _installed_tags() -> set[str]:
+            return {m.get("name", "") for m in self._installed_models if m.get("name")}
+
+        def _is_tag_installed(tag: str) -> bool:
+            inst = _installed_tags()
+            return any(n == tag or n.startswith(f"{tag}:") or tag.startswith(f"{n}:") for n in inst)
 
         def _fill_installed() -> None:
             m_list.delete(0, tk.END)
@@ -1752,49 +1871,77 @@ class JarvisChatWindow:
             self._switch_model_with_prompt(self._installed_models[sel[0]]["name"], close_parent=win)
 
         l_btns = tk.Frame(body, bg=BG_CANVAS)
-        l_btns.pack(fill=tk.X, pady=(0, 12))
+        l_btns.pack(fill=tk.X, pady=(0, 10))
         self._make_primary_btn(l_btns, "Usar seleccionado", _use_selected).pack(side=tk.LEFT, padx=(0, 6))
         self._make_soft_btn(
             l_btns, "⏻ Cerrar VRAM (0 MB)", lambda: (self._release_vram_async(), self._refresh_status_async())
         ).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(
-            l_btns, "↻ Actualizar", lambda: (self._refresh_models_async(), win.after(600, _fill_installed))
+            l_btns, "↻ Actualizar", lambda: (self._refresh_models_async(), win.after(600, lambda: (_fill_installed(), _render_catalog())))
         ).pack(side=tk.RIGHT)
 
-        guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        guide.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
-        tk.Label(guide, text="CÓMO AÑADIR NUEVOS MODELOS", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
-            anchor="w", padx=12, pady=(10, 4)
-        )
+        # ---- 2. Catálogo recomendado (Google primero + Portátil / Sin GPU) ----
+        cat_hdr = tk.Frame(body, bg=BG_CANVAS)
+        cat_hdr.pack(fill=tk.X, pady=(0, 4))
         tk.Label(
-            guide,
-            text=(
-                "• Escribe el tag abajo (ej. gemma4:e2b, qwen3:8b, llama3.2:3b) y pulsa Descargar.\n"
-                "• O en PowerShell ejecuta: ollama pull <modelo>\n"
-                "• Recomendados para RTX 5070 (12 GB VRAM):\n"
-                "    gemma4:e4b (~6.6 GB)  ·  gemma4:e2b (~3.2 GB)  ·  qwen3:8b (~5.2 GB)"
-            ),
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            font=("Segoe UI", 8),
-            justify=tk.LEFT,
-            anchor="w",
-        ).pack(fill=tk.X, padx=12, pady=(0, 8))
+            cat_hdr,
+            text="CATÁLOGO RECOMENDADO (GOOGLE PRIMERO · INCLUYE PORTÁTIL / SIN GPU)",
+            bg=BG_CANVAS,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+        ).pack(side=tk.LEFT)
 
+        filter_var = tk.StringVar(value="Todos")
+        filter_bar = tk.Frame(body, bg=BG_CANVAS)
+        filter_bar.pack(fill=tk.X, pady=(0, 6))
+
+        cat_outer = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
+        cat_outer.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+
+        cat_canvas = tk.Canvas(cat_outer, bg=BG_INPUT, highlightthickness=0, bd=0)
+        cat_sb = ttk.Scrollbar(cat_outer, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar", command=cat_canvas.yview)
+        cat_inner = tk.Frame(cat_canvas, bg=BG_INPUT)
+        cat_win_id = cat_canvas.create_window((0, 0), window=cat_inner, anchor="nw")
+        cat_canvas.configure(yscrollcommand=cat_sb.set)
+        cat_sb.pack(side=tk.RIGHT, fill=tk.Y)
+        cat_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        cat_inner.bind("<Configure>", lambda _e: cat_canvas.configure(scrollregion=cat_canvas.bbox("all")))
+        cat_canvas.bind("<Configure>", lambda e: cat_canvas.itemconfig(cat_win_id, width=e.width))
+
+        def _on_mousewheel(ev: tk.Event) -> None:
+            if cat_canvas.winfo_exists():
+                cat_canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
+
+        cat_canvas.bind("<Enter>", lambda _e: cat_canvas.bind_all("<MouseWheel>", _on_mousewheel))
+        cat_canvas.bind("<Leave>", lambda _e: cat_canvas.unbind_all("<MouseWheel>"))
+
+        # ---- 3. Barra de descarga (definida antes para que las tarjetas la rellenen) ----
+        guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        guide.pack(fill=tk.X, pady=(0, 6))
         dl_row = tk.Frame(guide, bg=BG_SURFACE)
-        dl_row.pack(fill=tk.X, padx=12, pady=(0, 6))
+        dl_row.pack(fill=tk.X, padx=12, pady=(8, 4))
+        tk.Label(dl_row, text="Tag:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT, padx=(0, 6))
         pull_var = tk.StringVar(value=prefill_model or "gemma4:e2b")
         self._make_entry(dl_row, pull_var).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
 
-        prog_lbl = tk.Label(guide, text="", bg=BG_SURFACE, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
+        prog_lbl = tk.Label(
+            guide,
+            text="*Los tamaños en Ollama pueden variar ligeramente según cuantización y versión.",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7),
+            anchor="w",
+        )
         prog_lbl.pack(fill=tk.X, padx=12, pady=(0, 3))
         prog_bar = ttk.Progressbar(guide, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        prog_bar.pack(fill=tk.X, padx=12, pady=(0, 10))
+        prog_bar.pack(fill=tk.X, padx=12, pady=(0, 8))
 
-        def _start_pull() -> None:
-            target = pull_var.get().strip()
+        def _start_pull(target_override: str = "") -> None:
+            target = (target_override or pull_var.get()).strip()
             if not target:
                 return
+            pull_var.set(target)
             pull_btn.config(state=tk.DISABLED)
             prog_lbl.config(text=f"Descargando '{target}'...")
             prog_bar["value"] = 0
@@ -1817,10 +1964,10 @@ class JarvisChatWindow:
                         return
                     pull_btn.config(state=tk.NORMAL)
                     if ok:
-                        prog_lbl.config(text=f"✓ '{target}' instalado.")
+                        prog_lbl.config(text=f"✓ '{target}' instalado. Ya puedes seleccionarlo arriba.")
                         prog_bar["value"] = 100
                         self._refresh_models_async()
-                        win.after(700, _fill_installed)
+                        win.after(700, lambda: (_fill_installed(), _render_catalog()))
                         self._log_console(f"Modelo Ollama descargado: {target}", "ok")
                     else:
                         prog_lbl.config(text=f"✗ Falló la descarga de '{target}'.")
@@ -1833,8 +1980,146 @@ class JarvisChatWindow:
         pull_btn = self._make_primary_btn(dl_row, "Descargar (ollama pull)", _start_pull)
         pull_btn.pack(side=tk.RIGHT)
 
+        filter_buttons: dict[str, tk.Button] = {}
+
+        def _render_catalog() -> None:
+            for w in cat_inner.winfo_children():
+                w.destroy()
+            flt = filter_var.get()
+            for name, b in filter_buttons.items():
+                if name == flt:
+                    b.config(bg=ACCENT_SOFT, fg=ACCENT_TEXT, highlightbackground=BORDER_FOCUS)
+                else:
+                    b.config(bg=BG_ELEVATED, fg=FG_SECONDARY, highlightbackground=BORDER)
+
+            def _matches(item: ModelCatalogItem) -> bool:
+                if flt == "Google":
+                    return item.provider == "Google"
+                if flt == "Portátil / Sin GPU":
+                    return item.tier in ("ultra", "laptop")
+                if flt == "Visión":
+                    return item.vision
+                if flt == "Potentes":
+                    return item.tier in ("balanced", "workstation")
+                return True
+
+            shown = [it for it in MODEL_CATALOG if _matches(it)]
+            for it in shown:
+                installed = _is_tag_installed(it.tag)
+                is_active = it.tag == self.app.config.llm.model
+                card_border = BORDER_FOCUS if is_active else BORDER
+                card = tk.Frame(cat_inner, bg=BG_SURFACE, highlightthickness=1, highlightbackground=card_border)
+                card.pack(fill=tk.X, padx=8, pady=(6, 0))
+
+                top = tk.Frame(card, bg=BG_SURFACE)
+                top.pack(fill=tk.X, padx=10, pady=(7, 2))
+                star = "★ " if is_active else ""
+                tk.Label(
+                    top,
+                    text=f"{star}{it.tag}",
+                    bg=BG_SURFACE,
+                    fg=ACCENT_BRIGHT if (is_active or it.provider == "Google") else FG_PRIMARY,
+                    font=("Consolas", 9, "bold"),
+                ).pack(side=tk.LEFT)
+                tk.Label(
+                    top,
+                    text=f" {it.provider} ",
+                    bg=BG_ELEVATED,
+                    fg=FG_SECONDARY,
+                    font=("Segoe UI", 7, "bold"),
+                    padx=4,
+                ).pack(side=tk.LEFT, padx=(6, 3))
+                tier_bg = GREEN_SOFT if it.tier in ("ultra", "laptop") else ACCENT_SOFT
+                tier_fg = GREEN if it.tier in ("ultra", "laptop") else ACCENT_TEXT
+                tk.Label(
+                    top,
+                    text=f" {TIER_LABELS.get(it.tier, it.tier.upper())} ",
+                    bg=tier_bg,
+                    fg=tier_fg,
+                    font=("Segoe UI", 7, "bold"),
+                    padx=4,
+                ).pack(side=tk.LEFT, padx=3)
+                caps = []
+                if it.vision:
+                    caps.append("👁 Visión")
+                if it.tools:
+                    caps.append("🛠 Tools")
+                if caps:
+                    tk.Label(
+                        top,
+                        text=" · ".join(caps),
+                        bg=BG_SURFACE,
+                        fg=BLUE_INFO,
+                        font=("Segoe UI", 7, "bold"),
+                    ).pack(side=tk.LEFT, padx=6)
+
+                if installed:
+                    self._make_soft_btn(
+                        top,
+                        "Activo" if is_active else "Usar ahora",
+                        lambda t=it.tag: self._switch_model_with_prompt(t, close_parent=win),
+                        padx=8,
+                        pady=2,
+                    ).pack(side=tk.RIGHT)
+                else:
+                    self._make_btn(
+                        top,
+                        "Descargar",
+                        lambda t=it.tag: _start_pull(t),
+                        bg=BG_ELEVATED,
+                        fg=FG_PRIMARY,
+                        padx=8,
+                        pady=2,
+                    ).pack(side=tk.RIGHT)
+
+                meta = tk.Frame(card, bg=BG_SURFACE)
+                meta.pack(fill=tk.X, padx=10, pady=(1, 6))
+                tk.Label(
+                    meta,
+                    text=f"Peso: {it.size_label}   •   Hardware: {it.hw_label}",
+                    bg=BG_SURFACE,
+                    fg=FG_PRIMARY,
+                    font=("Segoe UI", 8, "bold"),
+                    anchor="w",
+                ).pack(fill=tk.X)
+                tk.Label(
+                    meta,
+                    text=f"Para qué sirve: {it.best_for}",
+                    bg=BG_SURFACE,
+                    fg=FG_SECONDARY,
+                    font=("Segoe UI", 8),
+                    justify=tk.LEFT,
+                    wraplength=730,
+                    anchor="w",
+                ).pack(fill=tk.X, pady=(1, 0))
+                tk.Label(
+                    meta,
+                    text=f"Recomendado para: {it.audience}",
+                    bg=BG_SURFACE,
+                    fg=FG_MUTED,
+                    font=("Segoe UI", 8),
+                    justify=tk.LEFT,
+                    wraplength=730,
+                    anchor="w",
+                ).pack(fill=tk.X, pady=(1, 0))
+            tk.Frame(cat_inner, bg=BG_INPUT, height=8).pack()
+            cat_canvas.yview_moveto(0)
+
+        for fname in ("Todos", "Google", "Portátil / Sin GPU", "Visión", "Potentes"):
+            b = self._make_btn(
+                filter_bar,
+                fname,
+                lambda n=fname: (filter_var.set(n), _render_catalog()),
+                padx=9,
+                pady=3,
+            )
+            b.pack(side=tk.LEFT, padx=(0, 5))
+            filter_buttons[fname] = b
+
+        _render_catalog()
+
         foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(fill=tk.X, padx=16, pady=(0, 12))
+        foot.pack(fill=tk.X, padx=16, pady=(0, 10))
         self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
             side=tk.LEFT, padx=(0, 6)
         )

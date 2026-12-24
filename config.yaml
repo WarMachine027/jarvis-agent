@@ -43,6 +43,10 @@ voice:
     - despierta
     - buenos dias
     - buenas tardes
+    - eciende
+    - he vuelto
+    - iniciate
+    - enciende
     oww_threshold: 0.45
     energy_multiplier: 2.2
     min_rms_threshold: 280
@@ -51,7 +55,7 @@ voice:
     play_chimes: true
     chime_volume: 0.55
     thinking_heartbeat: true
-    heartbeat_volume: 0.28
+    heartbeat_volume: 0.32
   stt:
     model_size: small
     device: cpu
@@ -61,12 +65,12 @@ voice:
     engine: kokoro
     kokoro_model: models/kokoro/kokoro-v1.0.int8.onnx
     kokoro_voices: models/kokoro/voices-v1.0.bin
-    kokoro_voice: em_alex
-    kokoro_speed: 1.03
+    kokoro_voice: am_michael
+    kokoro_speed: 1.1
     voice_model: models/piper/es_MX-claude-high.onnx
     voice_config: models/piper/es_MX-claude-high.onnx.json
-    sapi_voice: ''
-    edge_voice: es-MX-JorgeNeural
+    sapi_voice: Microsoft Sabina Desktop - Spanish (Mexico)
+    edge_voice: es-CO-SalomeNeural
     length_scale: 0.96
     volume: 1.0
 browser:

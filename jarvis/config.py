@@ -44,7 +44,7 @@ class WakeWordConfig(BaseModel):
     play_chimes: bool = True
     chime_volume: float = 0.55
     thinking_heartbeat: bool = True
-    heartbeat_volume: float = 0.28
+    heartbeat_volume: float = 0.32
 
 
 class STTConfig(BaseModel):

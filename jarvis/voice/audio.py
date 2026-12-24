@@ -92,30 +92,67 @@ def play_chime(kind: str = "wake", output_device: Optional[int] = None, volume: 
 
 
 class ThinkingHeartbeat:
-    """Reproduce en bucle un latido grave y sutil mientras el agente está pensando o ejecutando una tarea."""
+    """Reproduce en bucle un sonido ambiental grave mientras el agente piensa o ejecuta una tarea.
 
-    def __init__(self, output_device: Optional[int] = None, volume: float = 0.28, interval_sec: float = 1.25) -> None:
+    Usa `jarvis/voice/assets/thinking_loop.wav` (segmento grave del pulso sci-fi 100% local);
+    si el archivo no existe, usa un latido grave sintetizado como respaldo.
+    """
+
+    def __init__(
+        self,
+        output_device: Optional[int] = None,
+        volume: float = 0.32,
+        interval_sec: float = 1.25,
+        sound_path: Optional[str] = None,
+    ) -> None:
+        from pathlib import Path
+
         self.output_device = output_device
-        self.volume = max(0.05, min(0.85, float(volume)))
+        self.volume = max(0.05, min(0.95, float(volume)))
         self.interval_sec = max(0.7, float(interval_sec))
+        self.sound_path = Path(sound_path) if sound_path else (Path(__file__).resolve().parent / "assets" / "thinking_loop.wav")
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._sr = 22050
-        self._pulse = self._build_heartbeat_buffer()
+        self._pulse = self._load_loop_buffer()
+
+    def _load_loop_buffer(self) -> np.ndarray:
+        """Carga el loop WAV local si existe; si no, genera el latido sintetizado."""
+        import wave
+
+        if self.sound_path and self.sound_path.exists():
+            try:
+                with wave.open(str(self.sound_path), "rb") as wf:
+                    sr = wf.getframerate()
+                    ch = wf.getnchannels()
+                    sw = wf.getsampwidth()
+                    raw = wf.readframes(wf.getnframes())
+                if sw == 2:
+                    data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                elif sw == 1:
+                    data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+                else:
+                    raise ValueError(f"Ancho de muestra no soportado: {sw}")
+                if ch > 1:
+                    data = data.reshape(-1, ch).mean(axis=1)
+                if data.size > 0:
+                    self._sr = sr
+                    return (data * self.volume).astype(np.float32)
+            except Exception as exc:
+                logger.warning("No se pudo cargar %s (%s); usando latido sintetizado.", self.sound_path, exc)
+        return self._build_heartbeat_buffer()
 
     def _build_heartbeat_buffer(self) -> np.ndarray:
-        """Sintetiza un doble pulso grave tipo 'lub-dub' (~54-62 Hz) suave y sin chasquidos."""
+        """Respaldo sintetizado: doble pulso grave tipo 'lub-dub' (~54-62 Hz) suave y sin chasquidos."""
         sr = self._sr
 
         def _thump(freq_start: float, freq_end: float, dur_sec: float, gain: float) -> np.ndarray:
             n = int(sr * dur_sec)
             t = np.linspace(0.0, dur_sec, n, endpoint=False, dtype=np.float32)
-            # Barrido descendente de frecuencia para dar cuerpo de latido grave
             freqs = np.linspace(freq_start, freq_end, n, dtype=np.float32)
             phase = 2.0 * np.pi * np.cumsum(freqs) / sr
             wave = 0.78 * np.sin(phase) + 0.22 * np.sin(phase * 0.5)
-            # Envolvente suave de ataque y caída exponencial
             attack = max(1, int(sr * 0.018))
             env = np.exp(-t * 14.0).astype(np.float32)
             env[:attack] *= np.linspace(0.0, 1.0, attack, dtype=np.float32)
@@ -154,6 +191,8 @@ class ThinkingHeartbeat:
     def _loop(self) -> None:
         sr = self._sr
         block = 1024
+        fade_samples = int(sr * 0.10)
+        written = 0
         try:
             with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", device=self.output_device) as stream:
                 buf = self._pulse
@@ -162,13 +201,17 @@ class ThinkingHeartbeat:
                 while not self._stop_evt.is_set():
                     end = idx + block
                     if end <= n:
-                        chunk = buf[idx:end]
+                        chunk = buf[idx:end].copy()
                         idx = end if end < n else 0
                     else:
                         part1 = buf[idx:]
                         rem = block - len(part1)
-                        chunk = np.concatenate([part1, buf[:rem]])
+                        chunk = np.concatenate([part1, buf[:rem]]).copy()
                         idx = rem % n
+                    if written < fade_samples:
+                        ramp = np.clip((np.arange(len(chunk)) + written) / float(fade_samples), 0.0, 1.0).astype(np.float32)
+                        chunk *= ramp
+                    written += len(chunk)
                     stream.write(chunk.reshape(-1, 1))
         except Exception as exc:
             logger.debug("Heartbeat de pensamiento no disponible: %s", exc)
