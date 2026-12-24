@@ -62,7 +62,7 @@ copy data\memory\user_profile.example.md data\memory\user_profile.md
 
 ---
 
-## Modelos recomendados (Google primero · incluye portátiles sin GPU)
+## Modelos recomendados
 
 Desde **Jarvis Studio → Modelo → ＋ Añadir / Cambiar modelo...** tienes el catálogo interactivo con filtros (*Todos*, *Google*, *Portátil / Sin GPU*, *Visión*, *Potentes*) e instalación en 1 clic.
 
