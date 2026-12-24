@@ -104,7 +104,7 @@ Desde **Jarvis Studio → Modelo → ＋ Añadir / Cambiar modelo...** tienes el
 | **TTS (Voz humana)** | **Kokoro-82M v1.0 ONNX** (`em_alex` / `ef_dora`, 24 kHz) + respaldo **Piper TTS** | CPU (0 MB VRAM) | ~120 MB disco · ~250 MB RAM |
 | **Navegador** | **Microsoft Edge** habitual (`open_in_my_edge`) + **Playwright / CDP** (puerto 9222) | Local Windows 11 | 0 MB navegador extra |
 | **Control Total PC** | `pywinauto`, `win32gui`, `pyautogui`, `mss`, **Windows 11 OCR nativo** (`es-MX`), PowerShell | Local Windows 11 | Mínimo |
-| **Audio de espera** | Pulso ambiental grave (`jarvis/voice/assets/thinking_loop.wav`) durante *pensando/ejecutando* | Local (0% GPU) | ~400 KB disco |
+| **Audio de espera** | Pulso sci-fi algorítmico (100% NumPy procedural, velocidad `1.25×`) durante *pensando/ejecutando* | Local (0% GPU) | **0 KB disco** · ~130 KB RAM |
 | **Bandeja 24/7 + Studio** | `pystray` (ícono mandala con aro de estado) + ventana **Jarvis Studio** (chat, consola inferior, tema, adjuntos, Skills & MCP) | Segundo plano | ~25 MB RAM |
 
 ---

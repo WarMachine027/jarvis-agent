@@ -92,79 +92,82 @@ def play_chime(kind: str = "wake", output_device: Optional[int] = None, volume: 
 
 
 class ThinkingHeartbeat:
-    """Reproduce en bucle un sonido ambiental grave mientras el agente piensa o ejecuta una tarea.
+    """Reproduce en bucle un pulso sci-fi algorítmico 100% procedural (0 KB en disco, mínima RAM).
 
-    Usa `jarvis/voice/assets/thinking_loop.wav` (segmento grave del pulso sci-fi 100% local);
-    si el archivo no existe, usa un latido grave sintetizado como respaldo.
+    Inspirado en un sonar/interfaz futurista, ligeramente menos grave y a velocidad 1.25×,
+    sintetizado con NumPy al vuelo (~130 KB en memoria, sin archivos de audio externos).
     """
 
     def __init__(
         self,
         output_device: Optional[int] = None,
         volume: float = 0.32,
-        interval_sec: float = 1.25,
-        sound_path: Optional[str] = None,
+        speed: float = 1.25,
     ) -> None:
-        from pathlib import Path
-
         self.output_device = output_device
         self.volume = max(0.05, min(0.95, float(volume)))
-        self.interval_sec = max(0.7, float(interval_sec))
-        self.sound_path = Path(sound_path) if sound_path else (Path(__file__).resolve().parent / "assets" / "thinking_loop.wav")
+        self.speed = max(0.5, min(2.5, float(speed)))
         self._stop_evt = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
         self._sr = 22050
-        self._pulse = self._load_loop_buffer()
+        self._pulse = self._build_scifi_pulse_buffer()
 
-    def _load_loop_buffer(self) -> np.ndarray:
-        """Carga el loop WAV local si existe; si no, genera el latido sintetizado."""
-        import wave
-
-        if self.sound_path and self.sound_path.exists():
-            try:
-                with wave.open(str(self.sound_path), "rb") as wf:
-                    sr = wf.getframerate()
-                    ch = wf.getnchannels()
-                    sw = wf.getsampwidth()
-                    raw = wf.readframes(wf.getnframes())
-                if sw == 2:
-                    data = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
-                elif sw == 1:
-                    data = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
-                else:
-                    raise ValueError(f"Ancho de muestra no soportado: {sw}")
-                if ch > 1:
-                    data = data.reshape(-1, ch).mean(axis=1)
-                if data.size > 0:
-                    self._sr = sr
-                    return (data * self.volume).astype(np.float32)
-            except Exception as exc:
-                logger.warning("No se pudo cargar %s (%s); usando latido sintetizado.", self.sound_path, exc)
-        return self._build_heartbeat_buffer()
-
-    def _build_heartbeat_buffer(self) -> np.ndarray:
-        """Respaldo sintetizado: doble pulso grave tipo 'lub-dub' (~54-62 Hz) suave y sin chasquidos."""
+    def _build_scifi_pulse_buffer(self) -> np.ndarray:
+        """Sintetiza un pulso ambiental futurista (cálido-grave, velocidad 1.25×) con eco suave."""
         sr = self._sr
+        # Duración de un ciclo completo escalada por velocidad (a 1.25x ≈ 1.48 s por pulso)
+        cycle_sec = 1.85 / self.speed
+        n_total = max(1, int(sr * cycle_sec))
+        t = np.linspace(0.0, cycle_sec, n_total, endpoint=False, dtype=np.float32)
 
-        def _thump(freq_start: float, freq_end: float, dur_sec: float, gain: float) -> np.ndarray:
-            n = int(sr * dur_sec)
-            t = np.linspace(0.0, dur_sec, n, endpoint=False, dtype=np.float32)
-            freqs = np.linspace(freq_start, freq_end, n, dtype=np.float32)
-            phase = 2.0 * np.pi * np.cumsum(freqs) / sr
-            wave = 0.78 * np.sin(phase) + 0.22 * np.sin(phase * 0.5)
-            attack = max(1, int(sr * 0.018))
-            env = np.exp(-t * 14.0).astype(np.float32)
-            env[:attack] *= np.linspace(0.0, 1.0, attack, dtype=np.float32)
-            fade_out = max(1, int(sr * 0.025))
+        def _synth_ping(offset_sec: float, f0: float, f1: float, dur: float, amp: float) -> np.ndarray:
+            out = np.zeros(n_total, dtype=np.float32)
+            s_idx = int(offset_sec * sr)
+            length = min(int(dur * sr), n_total - s_idx)
+            if length <= 0:
+                return out
+            lt = np.linspace(0.0, dur, length, endpoint=False, dtype=np.float32)
+            # Deslizamiento suave descendente (un poco menos grave: ~165-115 Hz + sub armónico ~82 Hz)
+            freq_curve = f0 * ((f1 / f0) ** (lt / max(dur, 1e-4)))
+            phase = 2.0 * np.pi * np.cumsum(freq_curve) / sr
+            # Fundamental + sub suave + toque armónico vítreo sutil (textura UI sci-fi)
+            sig = (
+                0.62 * np.sin(phase)
+                + 0.28 * np.sin(phase * 0.5)
+                + 0.14 * np.sin(phase * 2.0 + 0.3) * np.exp(-lt * 9.0)
+                + 0.06 * np.sin(phase * 3.01) * np.exp(-lt * 14.0)
+            )
+            # Envolvente de ataque blando + caída exponencial musical
+            attack = max(1, int(sr * 0.028))
+            env = np.exp(-lt * (5.2 * self.speed)).astype(np.float32)
+            env[:attack] *= np.linspace(0.0, 1.0, attack, dtype=np.float32) ** 1.4
+            fade_out = max(1, int(sr * 0.06))
             env[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
-            return wave * env * gain
+            out[s_idx : s_idx + length] = sig * env * amp
+            return out
 
-        lub = _thump(68.0, 44.0, 0.20, gain=1.0)
-        gap_inner = np.zeros(int(sr * 0.14), dtype=np.float32)
-        dub = _thump(58.0, 38.0, 0.17, gain=0.68)
-        tail = np.zeros(max(1, int(sr * max(0.25, self.interval_sec - 0.51))), dtype=np.float32)
-        buf = np.concatenate([lub, gap_inner, dub, tail])
+        # Doble pulso tipo eco resonante sci-fi
+        buf = (
+            _synth_ping(0.02, 168.0, 112.0, 0.68 / self.speed, amp=0.92)
+            + _synth_ping(0.28 / self.speed, 134.0, 96.0, 0.72 / self.speed, amp=0.44)
+            + _synth_ping(0.62 / self.speed, 198.0, 146.0, 0.55 / self.speed, amp=0.22)
+        )
+        # Cama sub-armónica muy sutil de fondo para dar sensación de "IA procesando"
+        sub_bed = 0.08 * np.sin(2.0 * np.pi * 78.0 * t) * (0.6 + 0.4 * np.sin(2.0 * np.pi * (t / cycle_sec)))
+        buf = buf + sub_bed.astype(np.float32)
+
+        # Normalización suave + volumen del usuario (sin clipping)
+        peak = float(np.max(np.abs(buf)))
+        if peak > 1e-5:
+            buf = buf * (0.72 / peak)
+
+        # Micro-crossfade de cierre para bucle 100% continuo
+        xf = min(int(sr * 0.04), n_total // 8)
+        if xf > 0:
+            ramp = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+            buf[:xf] = buf[:xf] * ramp + buf[-xf:] * (1.0 - ramp)
+
         return (buf * self.volume).astype(np.float32)
 
     @property
@@ -191,7 +194,7 @@ class ThinkingHeartbeat:
     def _loop(self) -> None:
         sr = self._sr
         block = 1024
-        fade_samples = int(sr * 0.10)
+        fade_samples = int(sr * 0.08)
         written = 0
         try:
             with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", device=self.output_device) as stream:

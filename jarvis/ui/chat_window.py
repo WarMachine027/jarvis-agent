@@ -31,7 +31,13 @@ from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from jarvis.config import PROJECT_ROOT, ThemeConfig, save_config
-from jarvis.core.model_catalog import MODEL_CATALOG, TIER_LABELS, ModelCatalogItem
+from jarvis.core.model_catalog import (
+    ALL_PROVIDERS,
+    MODEL_CATALOG,
+    TIER_LABELS,
+    ModelCatalogItem,
+    recommend_for_vram,
+)
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.voice.audio import list_audio_devices, record_command
 from jarvis.voice.tts_installer import (
@@ -42,6 +48,7 @@ from jarvis.voice.tts_installer import (
     is_item_installed,
     list_installed_piper_voices,
     list_sapi_voices,
+    uninstall_voice_item,
 )
 
 if TYPE_CHECKING:
@@ -1810,32 +1817,32 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _open_model_manager_dialog(self, prefill_model: str = "") -> None:
-        win = _DarkModal(self.root, "Gestor de Modelos de IA Locales (Ollama)", width=820, height=700)
+        win = _DarkModal(self.root, "Gestor y Catálogo de Modelos de IA Locales (Ollama)", width=900, height=740)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
-        tk.Label(hdr, text="Modelos de IA Locales — Ollama", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
-            anchor="w", padx=16, pady=(12, 2)
+        tk.Label(hdr, text="Modelos de IA Locales — Catálogo Completo (Ollama)", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
         )
         tk.Label(
             hdr,
-            text="Empieza por los modelos de Google. Elige según tu GPU, RAM o portátil sin GPU dedicada.",
+            text=f"{len(MODEL_CATALOG)} modelos de Google, Qwen, Meta, DeepSeek, Mistral, Microsoft, OpenAI, NVIDIA, IBM y comunidad abierta.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=16, pady=(0, 10))
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
 
         body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=10)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
 
         # ---- 1. Modelos instalados ----
         tk.Label(body, text="MODELOS INSTALADOS EN TU PC", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
-            anchor="w", pady=(0, 3)
+            anchor="w", pady=(0, 2)
         )
         lwrap = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
-        lwrap.pack(fill=tk.X, pady=(0, 6))
+        lwrap.pack(fill=tk.X, pady=(0, 5))
         m_list = tk.Listbox(
             lwrap,
-            height=4,
+            height=3,
             bg=BG_INPUT,
             fg=FG_PRIMARY,
             selectbackground=ACCENT_SOFT,
@@ -1845,7 +1852,7 @@ class JarvisChatWindow:
             highlightthickness=0,
             font=("Consolas", 9),
         )
-        m_list.pack(fill=tk.X, padx=8, pady=5)
+        m_list.pack(fill=tk.X, padx=8, pady=4)
 
         def _installed_tags() -> set[str]:
             return {m.get("name", "") for m in self._installed_models if m.get("name")}
@@ -1871,7 +1878,7 @@ class JarvisChatWindow:
             self._switch_model_with_prompt(self._installed_models[sel[0]]["name"], close_parent=win)
 
         l_btns = tk.Frame(body, bg=BG_CANVAS)
-        l_btns.pack(fill=tk.X, pady=(0, 10))
+        l_btns.pack(fill=tk.X, pady=(0, 8))
         self._make_primary_btn(l_btns, "Usar seleccionado", _use_selected).pack(side=tk.LEFT, padx=(0, 6))
         self._make_soft_btn(
             l_btns, "⏻ Cerrar VRAM (0 MB)", lambda: (self._release_vram_async(), self._refresh_status_async())
@@ -1880,23 +1887,80 @@ class JarvisChatWindow:
             l_btns, "↻ Actualizar", lambda: (self._refresh_models_async(), win.after(600, lambda: (_fill_installed(), _render_catalog())))
         ).pack(side=tk.RIGHT)
 
-        # ---- 2. Catálogo recomendado (Google primero + Portátil / Sin GPU) ----
-        cat_hdr = tk.Frame(body, bg=BG_CANVAS)
-        cat_hdr.pack(fill=tk.X, pady=(0, 4))
+        # ---- 2. Presupuesto de VRAM (Slider) + Recomendación inteligente ----
+        vram_card = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        vram_card.pack(fill=tk.X, pady=(0, 6))
+        vtop = tk.Frame(vram_card, bg=BG_SURFACE)
+        vtop.pack(fill=tk.X, padx=12, pady=(6, 2))
         tk.Label(
-            cat_hdr,
-            text="CATÁLOGO RECOMENDADO (GOOGLE PRIMERO · INCLUYE PORTÁTIL / SIN GPU)",
-            bg=BG_CANVAS,
+            vtop,
+            text="VRAM / MEMORIA QUE QUIERES DESTINAR (0 GB = SOLO CPU / PORTÁTIL)",
+            bg=BG_SURFACE,
             fg=FG_MUTED,
             font=("Segoe UI", 7, "bold"),
         ).pack(side=tk.LEFT)
+        filter_by_vram_var = tk.BooleanVar(value=True)
+        _ModernToggle(
+            vtop,
+            "Ocultar modelos que excedan mi VRAM",
+            filter_by_vram_var,
+            command=lambda: _render_catalog(),
+            bg=BG_SURFACE,
+            font=("Segoe UI", 7),
+        ).pack(side=tk.RIGHT)
 
-        filter_var = tk.StringVar(value="Todos")
-        filter_bar = tk.Frame(body, bg=BG_CANVAS)
-        filter_bar.pack(fill=tk.X, pady=(0, 6))
+        vram_var = tk.DoubleVar(value=12.0)
+        v_slider_row = tk.Frame(vram_card, bg=BG_SURFACE)
+        v_slider_row.pack(fill=tk.X, padx=12, pady=(0, 2))
+        _ModernSlider(v_slider_row, vram_var, from_=0.0, to=48.0, resolution=1.0, fmt="{:.0f} GB", bg=BG_SURFACE).pack(
+            fill=tk.X
+        )
 
+        rec_lbl = tk.Label(
+            vram_card,
+            text="",
+            bg=BG_SURFACE,
+            fg=ACCENT_TEXT,
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        )
+        rec_lbl.pack(fill=tk.X, padx=12, pady=(0, 6))
+
+        # ---- 3. Barra de filtros multicriterio ----
+        fbar = tk.Frame(body, bg=BG_CANVAS)
+        fbar.pack(fill=tk.X, pady=(0, 5))
+
+        provider_var = tk.StringVar(value="Todos")
+        size_var = tk.StringVar(value="Cualquiera")
+        cap_var = tk.StringVar(value="Todas")
+        sort_var = tk.StringVar(value="Google primero")
+        search_var = tk.StringVar(value="")
+
+        def _make_filter_combo(lbl_txt: str, var: tk.StringVar, values: list[str] | tuple[str, ...], width: int) -> None:
+            grp = tk.Frame(fbar, bg=BG_CANVAS)
+            grp.pack(side=tk.LEFT, padx=(0, 6))
+            tk.Label(grp, text=lbl_txt, bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+            cb = ttk.Combobox(grp, textvariable=var, values=list(values), state="readonly", width=width)
+            cb.pack()
+            cb.bind("<<ComboboxSelected>>", lambda _e: _render_catalog())
+
+        _make_filter_combo("CREADOR", provider_var, ALL_PROVIDERS, 15)
+        _make_filter_combo("PESO MÁX.", size_var, ("Cualquiera", "≤ 2 GB", "≤ 4 GB", "≤ 8 GB", "≤ 12 GB", "≤ 20 GB"), 10)
+        _make_filter_combo("CAPACIDAD", cap_var, ("Todas", "Visión", "Tools", "Código", "Razonamiento", "Solo CPU"), 13)
+        _make_filter_combo("ORDENAR", sort_var, ("Google primero", "Recomendado", "Menor peso", "Mayor capacidad"), 15)
+
+        sgrp = tk.Frame(fbar, bg=BG_CANVAS)
+        sgrp.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(sgrp, text="BUSCAR (NOMBRE, USO, HW)", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+        sent = self._make_entry(sgrp, search_var, font=("Segoe UI", 8))
+        sent.pack(fill=tk.X, ipady=3)
+
+        count_lbl = tk.Label(body, text="", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold"), anchor="w")
+        count_lbl.pack(fill=tk.X, pady=(0, 3))
+
+        # ---- 4. Lista scrollable de tarjetas ----
         cat_outer = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
-        cat_outer.pack(fill=tk.BOTH, expand=True, pady=(0, 8))
+        cat_outer.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
 
         cat_canvas = tk.Canvas(cat_outer, bg=BG_INPUT, highlightthickness=0, bd=0)
         cat_sb = ttk.Scrollbar(cat_outer, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar", command=cat_canvas.yview)
@@ -1916,26 +1980,26 @@ class JarvisChatWindow:
         cat_canvas.bind("<Enter>", lambda _e: cat_canvas.bind_all("<MouseWheel>", _on_mousewheel))
         cat_canvas.bind("<Leave>", lambda _e: cat_canvas.unbind_all("<MouseWheel>"))
 
-        # ---- 3. Barra de descarga (definida antes para que las tarjetas la rellenen) ----
+        # ---- 5. Barra de descarga ----
         guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        guide.pack(fill=tk.X, pady=(0, 6))
+        guide.pack(fill=tk.X, pady=(0, 4))
         dl_row = tk.Frame(guide, bg=BG_SURFACE)
-        dl_row.pack(fill=tk.X, padx=12, pady=(8, 4))
+        dl_row.pack(fill=tk.X, padx=12, pady=(7, 3))
         tk.Label(dl_row, text="Tag:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT, padx=(0, 6))
         pull_var = tk.StringVar(value=prefill_model or "gemma4:e2b")
-        self._make_entry(dl_row, pull_var).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
+        self._make_entry(dl_row, pull_var).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 6))
 
         prog_lbl = tk.Label(
             guide,
-            text="*Los tamaños en Ollama pueden variar ligeramente según cuantización y versión.",
+            text="*Los pesos en Ollama son aproximados y pueden variar según cuantización.",
             bg=BG_SURFACE,
             fg=FG_MUTED,
             font=("Segoe UI", 7),
             anchor="w",
         )
-        prog_lbl.pack(fill=tk.X, padx=12, pady=(0, 3))
+        prog_lbl.pack(fill=tk.X, padx=12, pady=(0, 2))
         prog_bar = ttk.Progressbar(guide, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        prog_bar.pack(fill=tk.X, padx=12, pady=(0, 8))
+        prog_bar.pack(fill=tk.X, padx=12, pady=(0, 7))
 
         def _start_pull(target_override: str = "") -> None:
             target = (target_override or pull_var.get()).strip()
@@ -1980,78 +2044,134 @@ class JarvisChatWindow:
         pull_btn = self._make_primary_btn(dl_row, "Descargar (ollama pull)", _start_pull)
         pull_btn.pack(side=tk.RIGHT)
 
-        filter_buttons: dict[str, tk.Button] = {}
+        def _max_size_from_combo() -> Optional[float]:
+            val = size_var.get()
+            return {"≤ 2 GB": 2.0, "≤ 4 GB": 4.0, "≤ 8 GB": 8.0, "≤ 12 GB": 12.0, "≤ 20 GB": 20.0}.get(val)
+
+        _render_job: dict[str, Optional[str]] = {"id": None}
+
+        def _schedule_render(*_args: Any) -> None:
+            if _render_job["id"] is not None:
+                try:
+                    win.after_cancel(_render_job["id"])
+                except Exception:
+                    pass
+            if win.winfo_exists():
+                _render_job["id"] = win.after(90, _render_catalog)
 
         def _render_catalog() -> None:
+            _render_job["id"] = None
+            if not win.winfo_exists():
+                return
             for w in cat_inner.winfo_children():
                 w.destroy()
-            flt = filter_var.get()
-            for name, b in filter_buttons.items():
-                if name == flt:
-                    b.config(bg=ACCENT_SOFT, fg=ACCENT_TEXT, highlightbackground=BORDER_FOCUS)
-                else:
-                    b.config(bg=BG_ELEVATED, fg=FG_SECONDARY, highlightbackground=BORDER)
 
-            def _matches(item: ModelCatalogItem) -> bool:
-                if flt == "Google":
-                    return item.provider == "Google"
-                if flt == "Portátil / Sin GPU":
-                    return item.tier in ("ultra", "laptop")
-                if flt == "Visión":
-                    return item.vision
-                if flt == "Potentes":
-                    return item.tier in ("balanced", "workstation")
+            vram_budget = float(vram_var.get())
+            rec_item, rec_msg = recommend_for_vram(vram_budget)
+            rec_tag = rec_item.tag if rec_item else ""
+            rec_lbl.config(text=f"★ Recomendación ({int(vram_budget)} GB VRAM): {rec_msg}")
+
+            prov = provider_var.get()
+            max_sz = _max_size_from_combo()
+            cap = cap_var.get()
+            q = search_var.get().strip().lower()
+            hide_over = bool(filter_by_vram_var.get())
+
+            def _matches(it: ModelCatalogItem) -> bool:
+                if prov != "Todos" and it.provider != prov:
+                    return False
+                if max_sz is not None and it.size_gb > max_sz:
+                    return False
+                if hide_over and it.min_vram_gb > vram_budget:
+                    return False
+                if cap == "Visión" and not it.vision:
+                    return False
+                if cap == "Tools" and not it.tools:
+                    return False
+                if cap == "Código" and not it.coding:
+                    return False
+                if cap == "Razonamiento" and not it.reasoning:
+                    return False
+                if cap == "Solo CPU" and it.min_vram_gb > 0:
+                    return False
+                if q:
+                    blob = f"{it.tag} {it.provider} {it.best_for} {it.audience} {it.hw_label}".lower()
+                    if q not in blob:
+                        return False
                 return True
 
             shown = [it for it in MODEL_CATALOG if _matches(it)]
+            order = sort_var.get()
+            if order == "Menor peso":
+                shown.sort(key=lambda it: (it.size_gb, it.provider != "Google"))
+            elif order == "Mayor capacidad":
+                shown.sort(key=lambda it: (-it.size_gb, it.provider != "Google"))
+            elif order == "Recomendado":
+                shown.sort(key=lambda it: (it.tag != rec_tag, it.min_vram_gb > vram_budget, -(it.size_gb if it.min_vram_gb <= vram_budget else -it.size_gb), it.provider != "Google"))
+            else:  # Google primero
+                shown.sort(key=lambda it: (it.tag != rec_tag, it.provider != "Google", it.size_gb))
+
+            count_lbl.config(
+                text=f"Mostrando {len(shown)} de {len(MODEL_CATALOG)} modelos  ·  VRAM máx.: {int(vram_budget)} GB"
+                + (" (filtro activo)" if hide_over else "")
+            )
+
+            if not shown:
+                tk.Label(
+                    cat_inner,
+                    text="Ningún modelo coincide con los filtros actuales.\nPrueba subir el slider de VRAM o desactivar 'Ocultar modelos que excedan mi VRAM'.",
+                    bg=BG_INPUT,
+                    fg=FG_MUTED,
+                    font=("Segoe UI", 9),
+                    justify=tk.CENTER,
+                    pady=28,
+                ).pack(fill=tk.X)
+                return
+
             for it in shown:
                 installed = _is_tag_installed(it.tag)
                 is_active = it.tag == self.app.config.llm.model
-                card_border = BORDER_FOCUS if is_active else BORDER
+                is_rec = it.tag == rec_tag
+                card_border = BORDER_FOCUS if (is_active or is_rec) else BORDER
                 card = tk.Frame(cat_inner, bg=BG_SURFACE, highlightthickness=1, highlightbackground=card_border)
-                card.pack(fill=tk.X, padx=8, pady=(6, 0))
+                card.pack(fill=tk.X, padx=8, pady=(5, 0))
 
                 top = tk.Frame(card, bg=BG_SURFACE)
-                top.pack(fill=tk.X, padx=10, pady=(7, 2))
-                star = "★ " if is_active else ""
+                top.pack(fill=tk.X, padx=10, pady=(6, 2))
+                prefix = "★ " if is_active else ("✦ " if is_rec else "")
                 tk.Label(
                     top,
-                    text=f"{star}{it.tag}",
+                    text=f"{prefix}{it.tag}",
                     bg=BG_SURFACE,
-                    fg=ACCENT_BRIGHT if (is_active or it.provider == "Google") else FG_PRIMARY,
+                    fg=ACCENT_BRIGHT if (is_active or is_rec or it.provider == "Google") else FG_PRIMARY,
                     font=("Consolas", 9, "bold"),
                 ).pack(side=tk.LEFT)
-                tk.Label(
-                    top,
-                    text=f" {it.provider} ",
-                    bg=BG_ELEVATED,
-                    fg=FG_SECONDARY,
-                    font=("Segoe UI", 7, "bold"),
-                    padx=4,
-                ).pack(side=tk.LEFT, padx=(6, 3))
+                tk.Label(top, text=f" {it.provider} ", bg=BG_ELEVATED, fg=FG_SECONDARY, font=("Segoe UI", 7, "bold"), padx=4).pack(
+                    side=tk.LEFT, padx=(6, 3)
+                )
                 tier_bg = GREEN_SOFT if it.tier in ("ultra", "laptop") else ACCENT_SOFT
                 tier_fg = GREEN if it.tier in ("ultra", "laptop") else ACCENT_TEXT
-                tk.Label(
-                    top,
-                    text=f" {TIER_LABELS.get(it.tier, it.tier.upper())} ",
-                    bg=tier_bg,
-                    fg=tier_fg,
-                    font=("Segoe UI", 7, "bold"),
-                    padx=4,
-                ).pack(side=tk.LEFT, padx=3)
+                tk.Label(top, text=f" {TIER_LABELS.get(it.tier, it.tier.upper())} ", bg=tier_bg, fg=tier_fg, font=("Segoe UI", 7, "bold"), padx=4).pack(
+                    side=tk.LEFT, padx=2
+                )
+                if is_rec:
+                    tk.Label(top, text=" RECOMENDADO ", bg=ACCENT, fg="#090b10", font=("Segoe UI", 6, "bold"), padx=4).pack(
+                        side=tk.LEFT, padx=3
+                    )
+
                 caps = []
                 if it.vision:
                     caps.append("👁 Visión")
                 if it.tools:
                     caps.append("🛠 Tools")
+                if it.coding:
+                    caps.append("💻 Código")
+                if it.reasoning:
+                    caps.append("🧠 Raz.")
                 if caps:
-                    tk.Label(
-                        top,
-                        text=" · ".join(caps),
-                        bg=BG_SURFACE,
-                        fg=BLUE_INFO,
-                        font=("Segoe UI", 7, "bold"),
-                    ).pack(side=tk.LEFT, padx=6)
+                    tk.Label(top, text=" · ".join(caps), bg=BG_SURFACE, fg=BLUE_INFO, font=("Segoe UI", 7, "bold")).pack(
+                        side=tk.LEFT, padx=6
+                    )
 
                 if installed:
                     self._make_soft_btn(
@@ -2062,64 +2182,38 @@ class JarvisChatWindow:
                         pady=2,
                     ).pack(side=tk.RIGHT)
                 else:
-                    self._make_btn(
-                        top,
-                        "Descargar",
-                        lambda t=it.tag: _start_pull(t),
-                        bg=BG_ELEVATED,
-                        fg=FG_PRIMARY,
-                        padx=8,
-                        pady=2,
-                    ).pack(side=tk.RIGHT)
+                    self._make_btn(top, "Descargar", lambda t=it.tag: _start_pull(t), padx=8, pady=2).pack(side=tk.RIGHT)
 
+                vram_tag = "Solo CPU (0 GB)" if it.min_vram_gb == 0 else f"≥ {int(it.min_vram_gb)} GB VRAM"
                 meta = tk.Frame(card, bg=BG_SURFACE)
                 meta.pack(fill=tk.X, padx=10, pady=(1, 6))
                 tk.Label(
                     meta,
-                    text=f"Peso: {it.size_label}   •   Hardware: {it.hw_label}",
+                    text=f"Peso: {it.size_label}   •   Mín.: {vram_tag}   •   HW: {it.hw_label}",
                     bg=BG_SURFACE,
                     fg=FG_PRIMARY,
-                    font=("Segoe UI", 8, "bold"),
+                    font=("Segoe UI", 7, "bold"),
                     anchor="w",
                 ).pack(fill=tk.X)
                 tk.Label(
                     meta,
-                    text=f"Para qué sirve: {it.best_for}",
+                    text=f"{it.best_for}  —  Ideal para: {it.audience}",
                     bg=BG_SURFACE,
                     fg=FG_SECONDARY,
                     font=("Segoe UI", 8),
                     justify=tk.LEFT,
-                    wraplength=730,
-                    anchor="w",
-                ).pack(fill=tk.X, pady=(1, 0))
-                tk.Label(
-                    meta,
-                    text=f"Recomendado para: {it.audience}",
-                    bg=BG_SURFACE,
-                    fg=FG_MUTED,
-                    font=("Segoe UI", 8),
-                    justify=tk.LEFT,
-                    wraplength=730,
+                    wraplength=800,
                     anchor="w",
                 ).pack(fill=tk.X, pady=(1, 0))
             tk.Frame(cat_inner, bg=BG_INPUT, height=8).pack()
             cat_canvas.yview_moveto(0)
 
-        for fname in ("Todos", "Google", "Portátil / Sin GPU", "Visión", "Potentes"):
-            b = self._make_btn(
-                filter_bar,
-                fname,
-                lambda n=fname: (filter_var.set(n), _render_catalog()),
-                padx=9,
-                pady=3,
-            )
-            b.pack(side=tk.LEFT, padx=(0, 5))
-            filter_buttons[fname] = b
-
+        vram_var.trace_add("write", _schedule_render)
+        search_var.trace_add("write", _schedule_render)
         _render_catalog()
 
         foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(fill=tk.X, padx=16, pady=(0, 10))
+        foot.pack(fill=tk.X, padx=16, pady=(0, 8))
         self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
             side=tk.LEFT, padx=(0, 6)
         )
@@ -2131,102 +2225,201 @@ class JarvisChatWindow:
         self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
     def _open_voice_manager_dialog(self) -> None:
-        win = _DarkModal(self.root, "Gestor e Instalador de Voces (1 Clic)", width=700, height=580)
+        win = _DarkModal(self.root, "Gestor, Instalador y Desinstalador de Voces (1 Clic)", width=780, height=650)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
-        tk.Label(hdr, text="Motores TTS e Instalador de Voces en 1 Clic", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
-            anchor="w", padx=16, pady=(12, 2)
+        tk.Label(hdr, text="Motores TTS — Instalar o Desinstalar Voces en 1 Clic", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
         )
         tk.Label(
             hdr,
-            text="Kokoro, Piper y Windows SAPI5 corren 100% offline (0 MB VRAM). Edge Neural es opcional.",
+            text=f"{len(VOICE_CATALOG)} paquetes offline (Kokoro + Piper es_MX / es_ES / es_AR / en_GB / en_US) + SAPI5 + {len(EDGE_SPANISH_VOICES)} voces Edge Neural.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
-            font=("Segoe UI", 9),
-        ).pack(anchor="w", padx=16, pady=(0, 10))
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
 
         body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=12)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
 
-        prog_lbl = tk.Label(body, text="Listo para instalar o activar cualquier voz.", bg=BG_CANVAS, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
-        prog_lbl.pack(fill=tk.X, pady=(0, 3))
+        # Barra de filtros de voces
+        vbar = tk.Frame(body, bg=BG_CANVAS)
+        vbar.pack(fill=tk.X, pady=(0, 5))
+        region_var = tk.StringVar(value="Todas")
+        status_var = tk.StringVar(value="Todas")
+
+        for lbl, var, vals, wd in (
+            ("REGIÓN / MOTOR", region_var, ("Todas", "Kokoro", "México", "España", "Argentina", "Inglés"), 14),
+            ("ESTADO", status_var, ("Todas", "Instaladas", "No instaladas"), 14),
+        ):
+            grp = tk.Frame(vbar, bg=BG_CANVAS)
+            grp.pack(side=tk.LEFT, padx=(0, 8))
+            tk.Label(grp, text=lbl, bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+            cb = ttk.Combobox(grp, textvariable=var, values=list(vals), state="readonly", width=wd)
+            cb.pack()
+            cb.bind("<<ComboboxSelected>>", lambda _e: _render_voices())
+
+        v_count_lbl = tk.Label(vbar, text="", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 8, "bold"))
+        v_count_lbl.pack(side=tk.RIGHT, anchor="s", pady=4)
+
+        prog_lbl = tk.Label(body, text="Listo para instalar, activar o desinstalar cualquier voz.", bg=BG_CANVAS, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
+        prog_lbl.pack(fill=tk.X, pady=(0, 2))
         prog_bar = ttk.Progressbar(body, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        prog_bar.pack(fill=tk.X, pady=(0, 10))
+        prog_bar.pack(fill=tk.X, pady=(0, 6))
 
-        for item in VOICE_CATALOG:
-            card = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-            card.pack(fill=tk.X, pady=3)
-            installed = is_item_installed(item)
-            left = tk.Frame(card, bg=BG_SURFACE)
-            left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=8)
-            tk.Label(left, text=item.label, bg=BG_SURFACE, fg=FG_PRIMARY, font=("Segoe UI", 9, "bold")).pack(anchor="w")
-            tk.Label(
-                left,
-                text=f"Motor: {item.engine.upper()}  •  Idioma: {item.lang}  •  Tamaño: {item.size_mb}  •  100% offline",
-                bg=BG_SURFACE,
-                fg=FG_MUTED,
-                font=("Segoe UI", 7),
-            ).pack(anchor="w")
+        # Contenedor scrollable para muchas voces
+        list_outer = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
+        list_outer.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        v_canvas = tk.Canvas(list_outer, bg=BG_INPUT, highlightthickness=0, bd=0)
+        v_sb = ttk.Scrollbar(list_outer, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar", command=v_canvas.yview)
+        v_inner = tk.Frame(v_canvas, bg=BG_INPUT)
+        v_win_id = v_canvas.create_window((0, 0), window=v_inner, anchor="nw")
+        v_canvas.configure(yscrollcommand=v_sb.set)
+        v_sb.pack(side=tk.RIGHT, fill=tk.Y)
+        v_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        v_inner.bind("<Configure>", lambda _e: v_canvas.configure(scrollregion=v_canvas.bbox("all")))
+        v_canvas.bind("<Configure>", lambda e: v_canvas.itemconfig(v_win_id, width=e.width))
 
-            right = tk.Frame(card, bg=BG_SURFACE)
-            right.pack(side=tk.RIGHT, padx=10, pady=8)
+        def _on_vwheel(ev: tk.Event) -> None:
+            if v_canvas.winfo_exists():
+                v_canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
 
-            def _make_install_and_use(it: VoiceCatalogItem, status_btn: tk.Button):
-                def _run() -> None:
-                    if is_item_installed(it):
-                        self._activate_voice_catalog_item(it)
-                        return
-                    status_btn.config(state=tk.DISABLED, text="Instalando...")
+        v_canvas.bind("<Enter>", lambda _e: v_canvas.bind_all("<MouseWheel>", _on_vwheel))
+        v_canvas.bind("<Leave>", lambda _e: v_canvas.unbind_all("<MouseWheel>"))
 
-                    def _w() -> None:
-                        ok = install_voice_item(
-                            it,
-                            progress_cb=lambda msg, pct: win.winfo_exists()
-                            and win.after(
-                                0,
-                                lambda: (
-                                    prog_lbl.config(text=msg),
-                                    prog_bar.config(value=pct) if pct is not None else None,
-                                ),
-                            ),
-                        )
+        def _render_voices() -> None:
+            for w in v_inner.winfo_children():
+                w.destroy()
+            reg = region_var.get()
+            st_f = status_var.get()
+            shown: list[VoiceCatalogItem] = []
+            inst_total = 0
+            for it in VOICE_CATALOG:
+                inst = is_item_installed(it)
+                if inst:
+                    inst_total += 1
+                if reg != "Todas" and it.region != reg:
+                    continue
+                if st_f == "Instaladas" and not inst:
+                    continue
+                if st_f == "No instaladas" and inst:
+                    continue
+                shown.append(it)
+            v_count_lbl.config(text=f"Mostrando {len(shown)} · {inst_total} instaladas")
 
-                        def _done() -> None:
-                            if not win.winfo_exists():
-                                return
-                            if ok:
-                                status_btn.config(state=tk.NORMAL, text="✓ Usar ahora")
-                                self._activate_voice_catalog_item(it)
-                                self._log_console(f"Voz instalada y activada: {it.label}", "ok")
-                            else:
-                                status_btn.config(state=tk.NORMAL, text="Reintentar")
-                                self._log_console(f"Error instalando voz: {it.label}", "err")
+            for item in shown:
+                installed = is_item_installed(item)
+                card = tk.Frame(v_inner, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER_FOCUS if installed else BORDER)
+                card.pack(fill=tk.X, padx=8, pady=(5, 0))
 
-                        win.after(0, _done)
+                left = tk.Frame(card, bg=BG_SURFACE)
+                left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=7)
+                tk.Label(left, text=item.label, bg=BG_SURFACE, fg=FG_PRIMARY, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+                tk.Label(
+                    left,
+                    text=f"Motor: {item.engine.upper()}  •  Región: {item.region or item.lang}  •  Calidad: {item.quality or 'Estándar'}  •  Peso: {item.size_mb}  •  100% offline",
+                    bg=BG_SURFACE,
+                    fg=FG_MUTED,
+                    font=("Segoe UI", 7),
+                ).pack(anchor="w")
 
-                    threading.Thread(target=_w, daemon=True).start()
+                right = tk.Frame(card, bg=BG_SURFACE)
+                right.pack(side=tk.RIGHT, padx=10, pady=7)
 
-                return _run
+                if installed:
+                    def _uninstall_it(it: VoiceCatalogItem) -> None:
+                        if not messagebox.askyesno(
+                            "Desinstalar voz",
+                            f"¿Eliminar los archivos locales de:\n{it.label}\n({it.size_mb})?",
+                            parent=win,
+                        ):
+                            return
+                        ok, freed_mb = uninstall_voice_item(it)
+                        if ok:
+                            prog_lbl.config(text=f"✓ {it.label} desinstalada ({freed_mb} MB liberados).")
+                            self._log_console(f"Voz desinstalada: {it.id} ({freed_mb} MB liberados).", "warn")
+                            self._refresh_voice_key_options()
+                            _render_voices()
+                        else:
+                            prog_lbl.config(text=f"✗ No se pudo desinstalar {it.label}.")
 
-            btn_txt = "✓ Usar ahora" if installed else "Descargar e instalar"
-            btn = self._make_primary_btn(right, btn_txt, lambda: None) if not installed else self._make_soft_btn(right, btn_txt, lambda: None)
-            btn.config(command=_make_install_and_use(item, btn))
-            btn.pack()
+                    self._make_soft_btn(
+                        right, "✓ Usar", lambda it=item: self._activate_voice_catalog_item(it), padx=9, pady=3
+                    ).pack(side=tk.LEFT, padx=(0, 5))
+                    self._make_btn(
+                        right,
+                        "Desinstalar",
+                        lambda it=item: _uninstall_it(it),
+                        bg=RED_SOFT,
+                        fg="#fda4af",
+                        hover_bg=RED_HOVER,
+                        border_color="#5b1f2d",
+                        padx=8,
+                        pady=3,
+                    ).pack(side=tk.LEFT)
+                else:
+                    def _make_install(it: VoiceCatalogItem):
+                        btn_ref: dict[str, tk.Button] = {}
+
+                        def _run() -> None:
+                            b = btn_ref.get("b")
+                            if b:
+                                b.config(state=tk.DISABLED, text="Instalando...")
+
+                            def _w() -> None:
+                                ok = install_voice_item(
+                                    it,
+                                    progress_cb=lambda msg, pct: win.winfo_exists()
+                                    and win.after(
+                                        0,
+                                        lambda: (
+                                            prog_lbl.config(text=msg),
+                                            prog_bar.config(value=pct) if pct is not None else None,
+                                        ),
+                                    ),
+                                )
+
+                                def _done() -> None:
+                                    if not win.winfo_exists():
+                                        return
+                                    if ok:
+                                        self._activate_voice_catalog_item(it)
+                                        self._log_console(f"Voz instalada y activada: {it.label}", "ok")
+                                        _render_voices()
+                                    else:
+                                        if b and b.winfo_exists():
+                                            b.config(state=tk.NORMAL, text="Reintentar")
+                                        self._log_console(f"Error instalando voz: {it.label}", "err")
+
+                                win.after(0, _done)
+
+                            threading.Thread(target=_w, daemon=True).start()
+
+                        btn = self._make_primary_btn(right, "Instalar (1 clic)", _run, padx=10, pady=3)
+                        btn_ref["b"] = btn
+                        return btn
+
+                    _make_install(item).pack(side=tk.LEFT)
+
+            tk.Frame(v_inner, bg=BG_INPUT, height=8).pack()
+            v_canvas.yview_moveto(0)
+
+        _render_voices()
 
         # Tarjeta informativa SAPI5 y Edge Neural
         extra = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        extra.pack(fill=tk.X, pady=(10, 6))
+        extra.pack(fill=tk.X, pady=(0, 4))
         sapi_cnt = len(list_sapi_voices())
         tk.Label(
             extra,
             text=f"• Windows SAPI5 (sin descargas, offline): {sapi_cnt} voz/voces detectadas en Windows.\n"
-            f"• Edge Neural TTS (opcional, requiere internet): {len(EDGE_SPANISH_VOICES)} voces neuronales en español.",
+            f"• Edge Neural TTS (opcional, requiere internet): {len(EDGE_SPANISH_VOICES)} voces neuronales en español (MX, CO, AR, ES, CL, PE, US, VE, EC).",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
             justify=tk.LEFT,
             anchor="w",
-        ).pack(fill=tk.X, padx=12, pady=8)
+        ).pack(fill=tk.X, padx=12, pady=6)
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(fill=tk.X, padx=16, pady=(0, 12))
