@@ -1933,7 +1933,7 @@ class JarvisChatWindow:
         provider_var = tk.StringVar(value="Todos")
         size_var = tk.StringVar(value="Cualquiera")
         cap_var = tk.StringVar(value="Todas")
-        sort_var = tk.StringVar(value="Google primero")
+        sort_var = tk.StringVar(value="Recomendado")
         search_var = tk.StringVar(value="")
 
         def _make_filter_combo(lbl_txt: str, var: tk.StringVar, values: list[str] | tuple[str, ...], width: int) -> None:
@@ -1947,7 +1947,7 @@ class JarvisChatWindow:
         _make_filter_combo("CREADOR", provider_var, ALL_PROVIDERS, 15)
         _make_filter_combo("PESO MÁX.", size_var, ("Cualquiera", "≤ 2 GB", "≤ 4 GB", "≤ 8 GB", "≤ 12 GB", "≤ 20 GB"), 10)
         _make_filter_combo("CAPACIDAD", cap_var, ("Todas", "Visión", "Tools", "Código", "Razonamiento", "Solo CPU"), 13)
-        _make_filter_combo("ORDENAR", sort_var, ("Google primero", "Recomendado", "Menor peso", "Mayor capacidad"), 15)
+        _make_filter_combo("ORDENAR", sort_var, ("Recomendado", "Menor peso", "Mayor capacidad", "Mejor para portátil (CPU)", "Alfabético (A–Z)"), 20)
 
         sgrp = tk.Frame(fbar, bg=BG_CANVAS)
         sgrp.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -2103,13 +2103,15 @@ class JarvisChatWindow:
             shown = [it for it in MODEL_CATALOG if _matches(it)]
             order = sort_var.get()
             if order == "Menor peso":
-                shown.sort(key=lambda it: (it.size_gb, it.provider != "Google"))
+                shown.sort(key=lambda it: (it.size_gb, it.tag))
             elif order == "Mayor capacidad":
-                shown.sort(key=lambda it: (-it.size_gb, it.provider != "Google"))
-            elif order == "Recomendado":
-                shown.sort(key=lambda it: (it.tag != rec_tag, it.min_vram_gb > vram_budget, -(it.size_gb if it.min_vram_gb <= vram_budget else -it.size_gb), it.provider != "Google"))
-            else:  # Google primero
-                shown.sort(key=lambda it: (it.tag != rec_tag, it.provider != "Google", it.size_gb))
+                shown.sort(key=lambda it: (-it.size_gb, it.tag))
+            elif order == "Mejor para portátil (CPU)":
+                shown.sort(key=lambda it: (it.min_vram_gb > 0, not it.tools, it.size_gb, it.tag))
+            elif order == "Alfabético (A–Z)":
+                shown.sort(key=lambda it: it.tag.lower())
+            else:  # Recomendado
+                shown.sort(key=lambda it: (it.tag != rec_tag, it.min_vram_gb > vram_budget, -(it.size_gb if it.min_vram_gb <= vram_budget else -it.size_gb), it.tag))
 
             count_lbl.config(
                 text=f"Mostrando {len(shown)} de {len(MODEL_CATALOG)} modelos  ·  VRAM máx.: {int(vram_budget)} GB"
@@ -2233,7 +2235,7 @@ class JarvisChatWindow:
         )
         tk.Label(
             hdr,
-            text=f"{len(VOICE_CATALOG)} paquetes offline (Kokoro + Piper es_MX / es_ES / es_AR / en_GB / en_US) + SAPI5 + {len(EDGE_SPANISH_VOICES)} voces Edge Neural.",
+            text=f"{len(VOICE_CATALOG)} paquetes offline (Kokoro + Piper ES / EN / PT / FR / IT / DE) + SAPI5 + {len(EDGE_SPANISH_VOICES)} voces Edge Neural.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
@@ -2249,7 +2251,7 @@ class JarvisChatWindow:
         status_var = tk.StringVar(value="Todas")
 
         for lbl, var, vals, wd in (
-            ("REGIÓN / MOTOR", region_var, ("Todas", "Kokoro", "México", "España", "Argentina", "Inglés"), 14),
+            ("REGIÓN / IDIOMA", region_var, ("Todas", "Kokoro", "México", "España", "Argentina", "Inglés", "Portugués", "Francés", "Italiano", "Alemán"), 14),
             ("ESTADO", status_var, ("Todas", "Instaladas", "No instaladas"), 14),
         ):
             grp = tk.Frame(vbar, bg=BG_CANVAS)
@@ -2413,7 +2415,7 @@ class JarvisChatWindow:
         tk.Label(
             extra,
             text=f"• Windows SAPI5 (sin descargas, offline): {sapi_cnt} voz/voces detectadas en Windows.\n"
-            f"• Edge Neural TTS (opcional, requiere internet): {len(EDGE_SPANISH_VOICES)} voces neuronales en español (MX, CO, AR, ES, CL, PE, US, VE, EC).",
+            f"• Edge Neural TTS (opcional, requiere internet): {len(EDGE_SPANISH_VOICES)} voces neuronales en español de toda Hispanoamérica y España.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
