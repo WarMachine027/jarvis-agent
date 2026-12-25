@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -61,6 +62,138 @@ Nota importante: actualmente estás ejecutándote con un modelo ligero de solo c
 Responde siempre en español claro, útil y conciso. Si el usuario te pide ejecutar acciones en su PC (abrir programas, controlar WhatsApp o leer la pantalla), indícale brevemente que cambie en la pestaña Modelo a un modelo compatible con 🛠 Tools (por ejemplo `qwen3:1.7b` en CPU o `gemma4:e2b` / `gemma4:e4b`).
 """
 
+FAST_CHAT_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal 100% local en Windows 11. Fecha y hora: {now}.
+Responde de forma amable, natural y muy breve (1 frase corta en español, sin markdown)."""
+
+_GREETING_RE = re.compile(
+    r"^(hola+|buenas|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|hey|oye|saludos|"
+    r"qu[eé]\s+tal|c[oó]mo\s+est[aá]s|todo\s+bien|gracias|muchas\s+gracias|mil\s+gracias|"
+    r"ok+|vale|listo|perfecto|genial|excelente|entendido|chao|adi[oó]s|hasta\s+luego|"
+    r"nos\s+vemos|me\s+escuchas|est[aá]s\s+ah[ií]|qui[eé]n\s+eres|c[oó]mo\s+te\s+llamas)"
+    r"[\s,!?.¡¿a-záéíóúñ]*$",
+    re.IGNORECASE,
+)
+_ACTION_BLOCK_RE = re.compile(
+    r"\b(abre|abrir|cierra|cerrar|busca|buscar|pon|poner|reproduce|escribe|manda|env[ií]a|"
+    r"lee|leer|mira|captura|pantalla|clic|click|whatsapp|spotify|edge|chrome|solidworks|"
+    r"correo|gmail|outlook|archivo|carpeta|pdf|word|excel|precio|carrito|compra|apaga|"
+    r"reinicia|suspende|vram|gpu|juego|recuerda|aprende|guarda|cuando\s+te\s+pida|skill|"
+    r"mcp|powershell|comando|ventana|youtube|google|descarga)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_greeting_or_chitchat(text: str, has_attachments: bool = False) -> bool:
+    """Detecta saludos, agradecimientos o despedidas simples para responder al instante sin cargar 64 herramientas."""
+    if has_attachments:
+        return False
+    clean = (text or "").strip()
+    if not clean or len(clean.split()) > 7:
+        return False
+    if _ACTION_BLOCK_RE.search(clean):
+        return False
+    return bool(_GREETING_RE.match(clean))
+
+
+def _select_relevant_tool_schemas(
+    user_text: str,
+    all_schemas: list[dict[str, Any]],
+    has_attachments: bool = False,
+) -> list[dict[str, Any]]:
+    """Selecciona únicamente las herramientas relevantes para evitar desbordar num_ctx=4096 y acelerar CPU 5x–10x."""
+    if not all_schemas:
+        return []
+    q = (user_text or "").lower()
+    # Conjunto base compacto (siempre útil para abrir apps/archivos y ejecutar tareas simples)
+    selected: set[str] = {
+        "open_app",
+        "open_file",
+        "focus_window",
+        "run_powershell",
+    }
+
+    if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escribe", "manda", "reenv", "responde", "dile", "contacto")):
+        selected.update({"whatsapp_open_chat", "whatsapp_read_chat", "whatsapp_write_message", "desktop_read_screen_ocr"})
+
+    if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ")):
+        selected.update({"spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library"})
+
+    if any(k in q for k in ("edge", "navegador", "chrome", "web", "página", "pagina", "url", "http", "www", "google", "youtube", "correo", "gmail", "outlook", "email", "precio", "compra", "carrito", "amazon", "mercado libre", "busca", "buscar", "internet")):
+        selected.update({
+            "open_in_my_edge",
+            "web_search",
+            "fetch_url",
+            "browser_open_url",
+            "browser_search",
+            "browser_get_page_state",
+            "browser_click",
+            "browser_fill",
+            "browser_press_key",
+            "browser_scroll",
+            "browser_send_email",
+            "browser_screenshot",
+        })
+
+    if has_attachments or any(k in q for k in ("pantalla", "lee", "leer", "mira", "ve ", "ver ", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "escribe en", "tecla", "atajo", "escríb", "scroll", "baja", "sube")):
+        selected.update({
+            "desktop_read_screen_ocr",
+            "desktop_screenshot",
+            "desktop_click",
+            "desktop_click_ui",
+            "desktop_type",
+            "desktop_hotkey",
+            "desktop_scroll",
+            "desktop_list_windows",
+            "desktop_inspect_window",
+            "desktop_drag",
+            "desktop_wait",
+        })
+
+    if any(k in q for k in ("archivo", "carpeta", "documento", "txt", "pdf", "word", "excel", "código", "codigo", "copia", "mueve", "borra", "elimina", "busca archivo", "reciente", "portapapeles", "clipboard", "crea", "edita", "escribe")):
+        selected.update({
+            "list_recent_files",
+            "search_files",
+            "list_directory",
+            "read_text_file",
+            "write_text_file",
+            "edit_text_file",
+            "copy_or_move_file",
+            "delete_file",
+            "clipboard_get",
+            "clipboard_set",
+        })
+
+    if any(k in q for k in ("app", "programa", "abre", "abrir", "cierra", "cerrar", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
+        selected.update({"open_app", "close_app", "list_apps", "list_recent_files", "focus_window", "desktop_list_windows"})
+
+    if any(k in q for k in ("recuerda", "recuerdame", "aprende", "guarda", "siempre", "cuando te pida", "regla", "preferencia", "playbook", "skill", "gem", "mcp", "memoria")):
+        selected.update({
+            "remember_fact",
+            "recall_memory",
+            "save_app_playbook",
+            "list_skills",
+            "search_skills",
+            "read_skill",
+            "read_skill_resource",
+            "activate_skill",
+            "deactivate_skill",
+            "list_gems",
+            "activate_gem",
+            "deactivate_gem",
+            "create_or_update_gem",
+            "mcp_list_servers",
+        })
+
+    if any(k in q for k in ("vram", "gpu", "memoria de video", "modo juego", "libera")):
+        selected.update({"get_vram_status", "release_vram"})
+
+    # Si no se activó ningún dominio adicional, añadir utilidades básicas esenciales
+    if len(selected) <= 4:
+        selected.update({"web_search", "list_recent_files", "close_app", "desktop_read_screen_ocr", "remember_fact", "save_app_playbook"})
+
+    filtered = [s for s in all_schemas if s.get("function", {}).get("name") in selected]
+    return filtered or all_schemas[:10]
+
 
 class JarvisAgent:
     """Orquesta el razonamiento de Gemma 4 con memoria persistente, Gems y herramientas locales."""
@@ -93,34 +226,47 @@ class JarvisAgent:
         user_text: str,
         images_b64: Optional[list[str]] = None,
         tools_enabled: bool = True,
+        fast_chat: bool = False,
     ) -> list[dict[str, Any]]:
         now = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
+        assistant_name = getattr(getattr(self.config, "identity", None), "name", None) or "Jarvis"
+        if fast_chat:
+            sys_content = FAST_CHAT_SYSTEM_PROMPT.format(assistant_name=assistant_name, now=now)
+            trimmed = self.history[-6:]
+            user_msg: dict[str, Any] = {"role": "user", "content": user_text}
+            return [{"role": "system", "content": sys_content}, *trimmed, user_msg]
+
         user_profile_block = ""
         active_gem_block = ""
         skills_block = ""
         playbooks_block = ""
 
         if self.memory is not None:
-            prof = self.memory.get_user_profile_summary(max_chars=1400)
+            prof = self.memory.get_user_profile_summary(max_chars=900)
             if prof:
                 user_profile_block = f"=== CONTEXTO DEL USUARIO ===\n{prof}"
-            gem_txt = self.memory.get_active_gem_instructions(max_chars=1200)
+            gem_txt = self.memory.get_active_gem_instructions(max_chars=900)
             if gem_txt:
                 active_gem_block = f"\n=== GEM ACTIVO ({self.memory.active_gem_name}) ===\n{gem_txt}"
             if tools_enabled:
-                pbs = self.memory.get_playbooks_index(max_items=8)
+                pbs = self.memory.get_playbooks_index(max_items=6)
                 if pbs:
                     playbooks_block = f"\n=== PROCEDIMIENTOS APRENDIDOS DE APPS ===\n{pbs}"
         if tools_enabled and self.skills is not None:
-            s_idx = self.skills.get_skills_summary_index(max_items=10)
-            s_act = self.skills.get_active_skills_prompt(max_chars=1800)
+            # Mantener el índice compacto para no desbordar num_ctx=4096 en portátiles CPU
+            q_low = (user_text or "").lower()
+            s_act = self.skills.get_active_skills_prompt(max_chars=1200)
+            s_idx = (
+                self.skills.get_skills_summary_index(max_items=8)
+                if (s_act or any(k in q_low for k in ("skill", "habilidad", "plugin", "manual")))
+                else ""
+            )
             parts = [p for p in (s_idx, s_act) if p]
             if parts:
                 skills_block = "\n=== SKILLS DE ANTIGRAVITY Y PLUGINS ===\n" + "\n\n".join(parts)
         if tools_enabled and self._last_sent_whatsapp:
             playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP ===\n{self._last_sent_whatsapp}"
 
-        assistant_name = getattr(getattr(self.config, "identity", None), "name", None) or "Jarvis"
         if tools_enabled:
             sys_content = SYSTEM_PROMPT.format(
                 assistant_name=assistant_name,
@@ -177,18 +323,28 @@ class JarvisAgent:
             summ_tag = ", ".join(prepared.summaries)
             history_user_text = f"{prompt_body}\n[Adjuntos: {summ_tag}]"
 
+        fast_chat = _is_pure_greeting_or_chitchat(user_text, has_attachments=bool(att_paths))
+        use_tools = bool(caps.tools and not fast_chat)
+
         self.state.set_state(AgentState.THINKING, f"Procesando: {history_user_text[:60]}")
         _emit("status", {"state": "thinking", "detail": f"Procesando: {history_user_text[:60]}"})
         messages = self._build_messages(
             effective_user_text,
             images_b64=images_b64,
-            tools_enabled=caps.tools,
+            tools_enabled=use_tools,
+            fast_chat=fast_chat,
         )
-        tool_schemas = self.tools.list_schemas() if caps.tools else None
+        tool_schemas = (
+            _select_relevant_tool_schemas(user_text, self.tools.list_schemas(), has_attachments=bool(att_paths))
+            if use_tools
+            else None
+        )
+        if use_tools and tool_schemas is not None:
+            logger.info("Herramientas seleccionadas para esta consulta: %d/%d", len(tool_schemas), len(self.tools.list_schemas()))
 
         final_reply = ""
         executed_actions_log: list[str] = []
-        max_steps = self.config.llm.max_agent_steps if caps.tools else 1
+        max_steps = self.config.llm.max_agent_steps if use_tools else 1
 
         empty_retries = 0
         had_tool_calls = False
