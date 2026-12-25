@@ -1,7 +1,7 @@
 @echo off
 cd /d "%~dp0"
 echo ============================================================================
-echo  JARVIS - Instalador Automatico 100%% Local para Windows 11
+echo  ASISTENTE DE IA LOCAL - Instalador Automatico 100%% Local para Windows 11
 echo ============================================================================
 echo.
 
@@ -44,7 +44,7 @@ if not exist "data\memory\user_profile.md" (
 echo.
 echo ============================================================================
 echo  INSTALACION COMPLETADA
-echo  - Inicia Jarvis en bandeja del sistema con: start_jarvis.vbs
-echo  - O en modo consola con: start_jarvis.bat
+echo  - Inicia Asistente de IA Local en bandeja del sistema con: start_jarvis.vbs
+echo  - O abre Studio + Voz 24/7 con: start_jarvis_chat.vbs
 echo ============================================================================
 pause

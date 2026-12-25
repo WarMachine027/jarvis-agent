@@ -4,17 +4,18 @@ setlocal
 cd /d "%~dp0"
 
 echo ========================================================
-echo   Desinstalador de Jarvis Agent (Windows 11)
+echo   Desinstalador de Asistente de IA Local (Windows 11)
 echo ========================================================
 echo.
 
-echo [1/4] Deteniendo procesos activos de Jarvis...
+echo [1/4] Deteniendo procesos activos de Asistente de IA Local...
 powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 
 echo [2/4] Quitando inicio automatico con Windows...
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "JarvisLocalAssistant" /f >nul 2>&1
 
 echo [3/4] Eliminando accesos directos del Escritorio...
+if exist "%USERPROFILE%\Desktop\Asistente de IA Local.lnk" del /F /Q "%USERPROFILE%\Desktop\Asistente de IA Local.lnk"
 if exist "%USERPROFILE%\Desktop\Jarvis.lnk" del /F /Q "%USERPROFILE%\Desktop\Jarvis.lnk"
 if exist "%USERPROFILE%\Desktop\Jarvis Chat.lnk" del /F /Q "%USERPROFILE%\Desktop\Jarvis Chat.lnk"
 

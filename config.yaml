@@ -16,12 +16,12 @@ theme:
   state_error: '#ef4444'
 llm:
   base_url: http://127.0.0.1:11434
-  model: gemma4:e2b
-  num_ctx: 8192
+  model: qwen3:1.7b
+  num_ctx: 4096
   temperature: 0.15
-  think: true
+  think: false
   num_predict: 384
-  max_agent_steps: 10
+  max_agent_steps: 6
   timeout_seconds: 240
   keep_alive: 25m
   warmup_on_start: true
@@ -65,12 +65,12 @@ voice:
     engine: kokoro
     kokoro_model: models/kokoro/kokoro-v1.0.int8.onnx
     kokoro_voices: models/kokoro/voices-v1.0.bin
-    kokoro_voice: am_michael
+    kokoro_voice: ef_dora
     kokoro_speed: 1.1
     voice_model: models/piper/es_MX-claude-high.onnx
     voice_config: models/piper/es_MX-claude-high.onnx.json
     sapi_voice: Microsoft Sabina Desktop - Spanish (Mexico)
-    edge_voice: es-CO-SalomeNeural
+    edge_voice: es-MX-DaliaNeural
     length_scale: 0.96
     volume: 1.0
 browser:

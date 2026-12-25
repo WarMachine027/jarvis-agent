@@ -1,6 +1,6 @@
-# Jarvis — Asistente Personal 24/7 (100% Local para Windows 11)
+# Asistente de IA Local — Asistente Personal 24/7 (100% Local para Windows 11)
 
-Agente de voz y panel **Jarvis Studio** completamente local para Windows 11 impulsado por **Google Gemma 4** (u otro modelo abierto en Ollama), **openWakeWord**, **faster-whisper**, **Kokoro-82M / Piper / SAPI / Edge TTS**, **OCR nativo de Windows 11**, adjuntos multimodales (pegar fotos/archivos con `Ctrl+V`, *drag-and-drop* nativo Win32, imágenes, videos, PDF, Word, Excel, código) y control autónomo del sistema: apps de escritorio y Microsoft Store, juegos (`.url`/`.lnk`), Spotify local, WhatsApp Desktop, Microsoft Edge con sesiones persistentes, PowerShell, archivos recientes, Skills (`SKILL.md`) y servidores MCP.
+Agente de voz y panel **Asistente de IA Local** completamente local para Windows 11 (preconfigurado por defecto con la identidad y palabra de activación **"Jarvis"**, personalizable al nombre que desees desde la pestaña **Voz**), impulsado por **Google Gemma 4** (u otro modelo abierto en Ollama), **openWakeWord**, **faster-whisper**, **Kokoro-82M / Piper / SAPI / Edge TTS**, **OCR nativo de Windows 11**, adjuntos multimodales (pegar fotos/archivos con `Ctrl+V`, *drag-and-drop* nativo Win32, imágenes, videos, PDF, Word, Excel, código) y control autónomo del sistema: apps de escritorio y Microsoft Store, juegos (`.url`/`.lnk`), Spotify local, WhatsApp Desktop, Microsoft Edge con sesiones persistentes, PowerShell, archivos recientes, Skills (`SKILL.md`) y servidores MCP.
 
 **Sin APIs externas ni suscripciones obligatorias.**
 
@@ -9,9 +9,9 @@ Agente de voz y panel **Jarvis Studio** completamente local para Windows 11 impu
 ## Tabla de contenidos
 
 1. [Requisitos previos](#1-requisitos-previos)
-2. [Cómo instalar Jarvis](#2-cómo-instalar-jarvis)
-3. [Cómo actualizar Jarvis a la última versión](#3-cómo-actualizar-jarvis-a-la-última-versión)
-4. [Cómo desinstalar Jarvis](#4-cómo-desinstalar-jarvis)
+2. [Cómo instalar Asistente de IA Local](#2-cómo-instalar-asistente-de-ia-local)
+3. [Cómo actualizar a la última versión](#3-cómo-actualizar-a-la-última-versión)
+4. [Cómo desinstalar](#4-cómo-desinstalar)
 5. [Modelos recomendados (GPU y Portátiles sin GPU)](#5-modelos-recomendados)
 6. [Arquitectura y consumo](#6-arquitectura-y-consumo)
 7. [Capacidades principales y uso diario](#7-capacidades-principales-y-uso-diario)
@@ -46,7 +46,7 @@ winget install --id Ollama.Ollama -e
 
 ---
 
-## 2. Cómo instalar Jarvis
+## 2. Cómo instalar Asistente de IA Local
 
 Tienes **dos formas** de instalarlo. Ambas dejan listos los modelos locales y crean un único acceso directo limpio **Jarvis** en tu Escritorio (que abre **Jarvis Studio** y activa en paralelo la escucha por voz 24/7 en la bandeja del sistema).
 
@@ -111,7 +111,7 @@ wscript.exe .\start_jarvis_chat.vbs
 
 ---
 
-## 3. Cómo actualizar Jarvis a la última versión
+## 3. Cómo actualizar a la última versión
 
 Al actualizar **NO se borran** tu memoria (`data\memory\`), tus Gems, tus sesiones iniciadas en Edge (`data\browser_profile\`), tus voces descargadas (`models\`) ni tu configuración personal (`config.yaml`).
 
@@ -166,7 +166,7 @@ wscript.exe .\start_jarvis_chat.vbs
 
 ---
 
-## 4. Cómo desinstalar Jarvis
+## 4. Cómo desinstalar
 
 Puedes hacer una **desinstalación parcial** (por ejemplo, para reinstalar limpio sin perder los GB descargados en Ollama) o una **desinstalación total**.
 

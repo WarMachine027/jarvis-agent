@@ -4,11 +4,11 @@ setlocal
 cd /d "%~dp0"
 
 echo ========================================================
-echo   Actualizando Jarvis Agent a la ultima version (GitHub)
+echo   Actualizando Asistente de IA Local a la ultima version (GitHub)
 echo ========================================================
 echo.
 
-echo [1/5] Deteniendo procesos en segundo plano de Jarvis...
+echo [1/5] Deteniendo procesos en segundo plano de Asistente de IA Local...
 powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 timeout /t 1 /nobreak >nul
 
@@ -44,7 +44,7 @@ if exist ".venv\Scripts\python.exe" (
     echo [AVISO] No se encontro .venv. Ejecuta install.bat primero.
 )
 
-echo [5/5] Iniciando Jarvis Studio y servicio de voz 24/7...
+echo [5/5] Iniciando Asistente de IA Local (Studio y Voz 24/7)...
 start "" wscript.exe "%~dp0start_jarvis_chat.vbs"
 
 echo.
