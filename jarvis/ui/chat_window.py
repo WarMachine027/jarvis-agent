@@ -1138,7 +1138,7 @@ class JarvisChatWindow:
         return name.strip() or "Jarvis"
 
     def _apply_window_identity(self) -> None:
-        self.root.title(f"{self.assistant_name} Studio — {self.app.config.llm.model}")
+        self.root.title(f"Asistente de IA Local ({self.assistant_name}) — {self.app.config.llm.model}")
 
     def _load_logo_assets(self) -> None:
         ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
@@ -1147,7 +1147,7 @@ class JarvisChatWindow:
         png_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_logo.png"
         if ico_path.exists():
             try:
-                disp = f"{self.assistant_name} Studio"
+                disp = f"Asistente de IA Local ({self.assistant_name})"
                 self.root.iconbitmap(default=str(ico_path))
                 self.root.bind(
                     "<Map>",
@@ -1455,7 +1455,7 @@ class JarvisChatWindow:
         title_col.pack(side=tk.LEFT, padx=(0, 14))
         self.header_title_lbl = tk.Label(
             title_col,
-            text=f"{self.assistant_name} Studio",
+            text=f"Asistente de IA Local · {self.assistant_name}",
             bg=BG_SURFACE,
             fg="#ffffff",
             font=("Segoe UI", 11, "bold"),
@@ -2227,7 +2227,7 @@ class JarvisChatWindow:
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
         self._make_btn(
             btns,
-            f"Reiniciar {self.assistant_name} Studio",
+            "Reiniciar Asistente de IA Local",
             self._restart_jarvis,
             bg=RED_SOFT,
             fg="#fda4af",
@@ -3777,7 +3777,7 @@ class JarvisChatWindow:
         self.console_text.config(state=tk.DISABLED)
 
     def _append_welcome_card(self, name: str, model: str, skills_count: int, tools_count: int, mcp_count: int) -> None:
-        self._append_raw("welcome_title", f"✦ {name} Studio listo\n")
+        self._append_raw("welcome_title", f"✦ Asistente de IA Local listo (Identidad: {name})\n")
         self._append_raw(
             "welcome_body",
             f"Modelo: {model}  •  {tools_count} herramientas  •  {skills_count} skills  •  {mcp_count} MCP.\n"
@@ -4223,7 +4223,7 @@ class JarvisChatWindow:
         if getattr(self.app, "tray", None) is not None:
             self.app.tray.reload_theme(self.app.config.theme, assistant_name=new_name)
         self._apply_window_identity()
-        self.header_title_lbl.config(text=f"{new_name} Studio")
+        self.header_title_lbl.config(text=f"Asistente de IA Local · {new_name}")
         self.wake_words_var.set(", ".join(kws))
         self._log_console(f"Identidad actualizada: nombre='{new_name}', wake_words={kws}", "ok")
 
@@ -4610,7 +4610,7 @@ class JarvisChatWindow:
             os.startfile(str(log_path.parent))  # type: ignore[attr-defined]
 
     def _restart_jarvis(self) -> None:
-        self._log_console(f"Reiniciando {self.assistant_name} Studio...", "warn")
+        self._log_console(f"Reiniciando Asistente de IA Local ({self.assistant_name})...", "warn")
         try:
             py = sys.executable
             script = str(PROJECT_ROOT / "run_jarvis.py")
