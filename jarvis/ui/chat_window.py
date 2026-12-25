@@ -34,6 +34,13 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 from jarvis.config import PROJECT_ROOT, ThemeConfig, save_config
 from jarvis.core.attachments import IMAGE_EXTS, VIDEO_EXTS
 from jarvis.core.llm import ModelCapabilities
+from jarvis.core.updater import (
+    UpdateInfo,
+    apply_update,
+    check_for_updates,
+    get_local_version_label,
+    restart_updated_application,
+)
 from jarvis.core.model_catalog import (
     ALL_PROVIDERS,
     MODEL_CATALOG,
@@ -1012,7 +1019,7 @@ class _ModernToggle(tk.Frame):
 
 
 class _DarkModal(tk.Toplevel):
-    """Ventana emergente modal oscura con estética uniforme."""
+    """Ventana emergente modal oscura con estética uniforme y ajuste automático a pantallas con escala DPI (portátiles)."""
 
     def __init__(self, parent: tk.Tk, title: str, width: int = 680, height: int = 560) -> None:
         super().__init__(parent)
@@ -1020,12 +1027,17 @@ class _DarkModal(tk.Toplevel):
         self.configure(bg=BG_CANVAS)
         self.transient(parent)
         self.resizable(True, True)
-        self.minsize(500, 380)
 
         parent.update_idletasks()
-        x = max(20, parent.winfo_rootx() + (parent.winfo_width() - width) // 2)
-        y = max(20, parent.winfo_rooty() + (parent.winfo_height() - height) // 2)
-        self.geometry(f"{width}x{height}+{x}+{y}")
+        sw = max(800, parent.winfo_screenwidth())
+        sh = max(600, parent.winfo_screenheight())
+        fit_w = min(width, sw - 40)
+        fit_h = min(height, sh - 76)
+        self.minsize(min(500, fit_w), min(380, fit_h))
+
+        x = max(16, min(sw - fit_w - 16, parent.winfo_rootx() + (parent.winfo_width() - fit_w) // 2))
+        y = max(16, min(sh - fit_h - 52, parent.winfo_rooty() + (parent.winfo_height() - fit_h) // 2))
+        self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
 
         ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
         if not ico_path.exists():
@@ -1066,6 +1078,8 @@ class JarvisChatWindow:
         self._chat_font_size: int = 10
         self._dnd_target: Optional[Win32DropTarget] = None
         self._speak_var_val = bool(app.config.ui.chat_speak_replies)
+        self._latest_update_info: Optional[UpdateInfo] = None
+        self._checking_updates: bool = False
 
         self.app.safety.confirm_callback = self._gui_confirm
 
@@ -1074,8 +1088,12 @@ class JarvisChatWindow:
         _enable_dpi_awareness()
         self.root = tk.Tk()
         self._apply_window_identity()
-        self.root.geometry("1280x810")
-        self.root.minsize(960, 650)
+        sw = max(960, self.root.winfo_screenwidth())
+        sh = max(650, self.root.winfo_screenheight())
+        init_w = min(1280, sw - 28)
+        init_h = min(810, sh - 68)
+        self.root.geometry(f"{init_w}x{init_h}")
+        self.root.minsize(min(920, init_w), min(580, init_h))
         self.root.configure(bg=BG_CANVAS)
 
         # Desplegables de Combobox con tema oscuro uniforme
@@ -1112,6 +1130,7 @@ class JarvisChatWindow:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.after(80, self._drain_queue)
         self.root.after(200, self._refresh_all_async)
+        self.root.after(2200, lambda: self._check_updates_async(silent=True))
 
     @property
     def assistant_name(self) -> str:
@@ -1474,12 +1493,20 @@ class JarvisChatWindow:
         right = tk.Frame(hdr, bg=BG_SURFACE)
         right.pack(side=tk.RIGHT, padx=12, pady=8)
 
-        self._make_soft_btn(right, "⏻ Cerrar VRAM (0 MB)", self._release_vram_async, padx=10, pady=4).pack(
-            side=tk.LEFT, padx=3
+        self.update_btn = self._make_btn(right, "⟳ Actualizar", self._open_updater_dialog, padx=8, pady=4)
+        self.update_btn.pack(side=tk.LEFT, padx=3)
+        _HoverTooltip(
+            self.update_btn,
+            "Busca actualizaciones en GitHub (WarMachine027/jarvis-agent)\ny actualiza e inicia la nueva versión automáticamente en 1 clic.",
         )
-        self._make_btn(right, "↻ Refrescar", self._refresh_all_async, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
-        self._make_btn(right, "＋ Nuevo chat", self._clear_chat, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
-        self._make_btn(right, "▸ Consola", self._toggle_console, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
+
+        vram_btn = self._make_soft_btn(right, "⏻ Cerrar VRAM", self._release_vram_async, padx=8, pady=4)
+        vram_btn.pack(side=tk.LEFT, padx=3)
+        _HoverTooltip(vram_btn, "Libera toda la memoria VRAM (0 MB) al instante para Modo Juego.")
+
+        self._make_btn(right, "↻ Refrescar", self._refresh_all_async, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
+        self._make_btn(right, "＋ Nuevo chat", self._clear_chat, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
+        self._make_btn(right, "▸ Consola", self._toggle_console, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
         self._make_btn(
             right,
             "Reiniciar",
@@ -1488,10 +1515,10 @@ class JarvisChatWindow:
             fg="#fda4af",
             hover_bg=RED_HOVER,
             border_color="#5b1f2d",
-            padx=9,
+            padx=8,
             pady=4,
         ).pack(side=tk.LEFT, padx=3)
-        self._make_btn(right, "◧ Panel", self._toggle_panel, padx=9, pady=4).pack(side=tk.LEFT, padx=3)
+        self._make_btn(right, "◧ Panel", self._toggle_panel, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
 
     # ------------------------------------------------------------------
     # Cuerpo principal: Paned vertical (Chat arriba + Consola abajo) + Sidebar
@@ -2177,6 +2204,9 @@ class JarvisChatWindow:
         ).pack(anchor="w", pady=(8, 0))
 
         c_acts = self._make_card(f, "Acciones rápidas")
+        self._make_soft_btn(
+            c_acts, "⟳ Buscar e instalar actualizaciones (GitHub)", self._open_updater_dialog
+        ).pack(fill=tk.X, pady=2)
         self._make_btn(c_acts, "↻ Refrescar todo (config, modelos, skills)", self._refresh_all_async).pack(
             fill=tk.X, pady=2
         )
@@ -2208,6 +2238,275 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
     # Modales interactivos
     # ------------------------------------------------------------------
+
+    def _check_updates_async(self, silent: bool = True) -> None:
+        if self._checking_updates:
+            return
+        self._checking_updates = True
+
+        def worker() -> None:
+            try:
+                info = check_for_updates()
+            except Exception as exc:
+                info = UpdateInfo(ok=False, error=str(exc))
+            finally:
+                self._checking_updates = False
+            self._enqueue("update_check", (info, silent))
+
+        threading.Thread(target=worker, name="JarvisUpdateCheck", daemon=True).start()
+
+    def _apply_update_badge(self, info: UpdateInfo, silent: bool = True) -> None:
+        self._latest_update_info = info
+        if info.ok and info.has_update:
+            cnt = max(1, info.behind_count)
+            self.update_btn.config(
+                text=f"⬆ Actualizar ({cnt})",
+                bg=GREEN_SOFT,
+                fg=GREEN,
+                hover_bg=_mix_hex(BG_CANVAS, GREEN, 0.28),
+                border_color=GREEN,
+            )
+            self._log_console(
+                f"⬆ Nueva actualización disponible en GitHub ({cnt} cambio(s) nuevo(s) -> {info.remote_sha}). "
+                "Haz clic en '⬆ Actualizar' en la barra superior para instalarla en 1 clic.",
+                "ok",
+            )
+        elif info.ok:
+            self.update_btn.config(
+                text="⟳ Actualizar",
+                bg=BG_ELEVATED,
+                fg=FG_PRIMARY,
+                hover_bg=BG_HOVER,
+                border_color=BORDER,
+            )
+            if not silent:
+                self._log_console(f"✓ {self.assistant_name} está en la última versión ({info.local_sha}).", "info")
+
+    def _open_updater_dialog(self) -> None:
+        win = _DarkModal(self.root, f"Actualizaciones Automáticas — {self.assistant_name}", width=690, height=480)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(
+            hdr,
+            text="Actualizaciones Automáticas desde GitHub",
+            bg=BG_SURFACE,
+            fg="#ffffff",
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w", padx=16, pady=(11, 2))
+        tk.Label(
+            hdr,
+            text="Detecta mejoras nuevas en WarMachine027/jarvis-agent y actualiza conservando tu config.yaml, memoria, sesiones y modelos.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 10))
+
+        # Anclar pie y barra de progreso en la base ANTES del cuerpo expandible (evita recortes en pantallas 150% DPI)
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+
+        prog_card = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        prog_card.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(0, 6))
+        prog_lbl = tk.Label(
+            prog_card,
+            text="Consultando estado del repositorio en GitHub...",
+            bg=BG_SURFACE,
+            fg=ACCENT_TEXT,
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        )
+        prog_lbl.pack(fill=tk.X, padx=12, pady=(6, 3))
+        prog_bar = ttk.Progressbar(prog_card, mode="determinate", maximum=100, style="Studio.Horizontal.TProgressbar")
+        prog_bar.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=16, pady=(10, 6))
+
+        ver_card = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        ver_card.pack(fill=tk.X, pady=(0, 8))
+        state_lbl = tk.Label(
+            ver_card,
+            text="⟳ Buscando actualizaciones...",
+            bg=BG_SURFACE,
+            fg=ACCENT_TEXT,
+            font=("Segoe UI", 10, "bold"),
+            anchor="w",
+        )
+        state_lbl.pack(fill=tk.X, padx=12, pady=(8, 2))
+        ver_detail_lbl = tk.Label(
+            ver_card,
+            text=f"Versión instalada actualmente: {get_local_version_label()}",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Consolas", 8),
+            anchor="w",
+        )
+        ver_detail_lbl.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        tk.Label(
+            body,
+            text="NOVEDADES Y CAMBIOS DETECTADOS EN GITHUB",
+            bg=BG_CANVAS,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+        ).pack(anchor="w", pady=(0, 3))
+        c_wrap, c_txt = self._make_scrollable_text(
+            body, bg=BG_INPUT, fg=FG_PRIMARY, font=("Consolas", 9), padx=12, pady=10
+        )
+        c_wrap.pack(fill=tk.BOTH, expand=True)
+
+        state_box: dict[str, Any] = {"busy": False, "info": None}
+
+        def _set_details(text: str) -> None:
+            c_txt.config(state=tk.NORMAL)
+            c_txt.delete("1.0", tk.END)
+            c_txt.insert("1.0", text)
+            c_txt.config(state=tk.DISABLED)
+
+        def _render_info(info: UpdateInfo) -> None:
+            state_box["info"] = info
+            self._apply_update_badge(info, silent=True)
+            if not info.ok:
+                state_lbl.config(text="⚠ No se pudo verificar GitHub", fg=RED)
+                ver_detail_lbl.config(text=f"Versión local: {get_local_version_label()}")
+                prog_lbl.config(text="Revisa tu conexión a internet e inténtalo de nuevo.", fg="#fda4af")
+                prog_bar.config(value=0)
+                _set_details(f"Detalle del error:\n{info.error}")
+                install_btn.config(state=tk.DISABLED, text="⬇ Actualizar y reiniciar")
+                return
+
+            ver_detail_lbl.config(
+                text=f"Instalada: {info.local_sha or 'local'}   •   Última en GitHub (main): {info.remote_sha or 'N/D'}"
+            )
+            if info.has_update:
+                cnt = max(1, info.behind_count)
+                state_lbl.config(text=f"⬆ ¡Hay {cnt} actualización(es) lista(s) para instalar!", fg=GREEN)
+                prog_lbl.config(
+                    text="Pulsa '⬇ Actualizar y reiniciar ahora' para descargar, actualizar accesos directos y reiniciar.",
+                    fg=GREEN,
+                )
+                prog_bar.config(value=0)
+                lines = [f"Se descargarán e instalarán automáticamente {cnt} cambio(s) nuevo(s):\n"]
+                for c in info.commits:
+                    lines.append(f"  • [{c.get('sha', '')}] ({c.get('date', '')})  {c.get('message', '')}")
+                lines.append(
+                    "\nAl actualizar se conservan intactos:\n"
+                    "  ✓ Tu configuración personal (config.yaml)\n"
+                    "  ✓ Tus modelos de Ollama y voces locales (models/)\n"
+                    "  ✓ Tu memoria, Gems y sesiones del navegador (data/)\n"
+                    "  ✓ Se renueva el acceso directo único 'Jarvis' en tu Escritorio y se reinicia solo."
+                )
+                _set_details("\n".join(lines))
+                install_btn.config(
+                    state=tk.NORMAL,
+                    text=f"⬇ Actualizar y reiniciar ahora ({cnt})",
+                    bg=GREEN,
+                    fg="#04130e",
+                    hover_bg="#34d399",
+                    border_color="#059669",
+                )
+            else:
+                state_lbl.config(text=f"✓ {self.assistant_name} ya está actualizado a la última versión", fg=GREEN)
+                prog_lbl.config(text="No hay cambios pendientes por descargar.", fg=FG_SECONDARY)
+                prog_bar.config(value=100)
+                _set_details(
+                    f"Estás ejecutando la versión más reciente disponible en GitHub:\n\n"
+                    f"  • Commit actual: {info.local_sha} — {info.local_summary}\n"
+                    f"  • Rama remota:   origin/main ({info.remote_sha})\n\n"
+                    "Cuando subas o se publique cualquier cambio nuevo en GitHub, este panel lo detectará automáticamente."
+                )
+                install_btn.config(
+                    state=tk.DISABLED,
+                    text="✓ Ya estás al día",
+                    bg=ACCENT,
+                    fg="#090b10",
+                    hover_bg=ACCENT_BRIGHT,
+                    border_color=ACCENT_HOVER,
+                )
+
+        def _do_check() -> None:
+            if state_box["busy"]:
+                return
+            state_box["busy"] = True
+            recheck_btn.config(state=tk.DISABLED, text="⟳ Comprobando...")
+            install_btn.config(state=tk.DISABLED)
+            state_lbl.config(text="⟳ Consultando GitHub...", fg=ACCENT_TEXT)
+            prog_lbl.config(text="Conectando con github.com/WarMachine027/jarvis-agent...", fg=ACCENT_TEXT)
+            prog_bar.config(value=15)
+            _set_details("Comprobando commits recientes en origin/main...")
+
+            def worker() -> None:
+                info = check_for_updates()
+
+                def done() -> None:
+                    state_box["busy"] = False
+                    if not win.winfo_exists():
+                        self._apply_update_badge(info, silent=True)
+                        return
+                    recheck_btn.config(state=tk.NORMAL, text="⟳ Volver a comprobar")
+                    _render_info(info)
+
+                self.root.after(0, done)
+
+            threading.Thread(target=worker, name="JarvisModalUpdateCheck", daemon=True).start()
+
+        def _do_install() -> None:
+            if state_box["busy"]:
+                return
+            state_box["busy"] = True
+            install_btn.config(state=tk.DISABLED, text="⏳ Actualizando...")
+            recheck_btn.config(state=tk.DISABLED)
+            close_btn.config(state=tk.DISABLED)
+            state_lbl.config(text="⏳ Descargando e instalando actualización...", fg=ACCENT_TEXT)
+
+            def on_prog(msg: str, pct: int) -> None:
+                if win.winfo_exists():
+                    win.after(0, lambda m=msg, p=pct: (prog_lbl.config(text=m, fg=ACCENT_TEXT), prog_bar.config(value=p)))
+
+            def worker() -> None:
+                ok, detail = apply_update(progress_cb=on_prog)
+
+                def done() -> None:
+                    state_box["busy"] = False
+                    if not win.winfo_exists():
+                        return
+                    if ok:
+                        state_lbl.config(text=f"✓ ¡Actualizado a {detail}! Reiniciando...", fg=GREEN)
+                        prog_lbl.config(
+                            text=f"✓ Actualización {detail} instalada. Cerrando y abriendo la nueva versión...",
+                            fg=GREEN,
+                        )
+                        prog_bar.config(value=100)
+                        self._log_console(f"Actualización {detail} aplicada. Reiniciando aplicación...", "ok")
+                        restart_updated_application()
+                        self.root.after(400, self._on_close)
+                    else:
+                        state_lbl.config(text="✗ Error durante la actualización", fg=RED)
+                        prog_lbl.config(text=detail, fg="#fda4af")
+                        _set_details(f"No se pudo completar la actualización automática:\n\n{detail}")
+                        recheck_btn.config(state=tk.NORMAL, text="⟳ Volver a comprobar")
+                        close_btn.config(state=tk.NORMAL)
+                        install_btn.config(state=tk.NORMAL, text="⬇ Reintentar actualización")
+
+                self.root.after(0, done)
+
+            threading.Thread(target=worker, name="JarvisApplyUpdate", daemon=True).start()
+
+        recheck_btn = self._make_btn(foot, "⟳ Volver a comprobar", _do_check)
+        recheck_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(
+            foot,
+            "Abrir repositorio en GitHub",
+            lambda: webbrowser.open("https://github.com/WarMachine027/jarvis-agent"),
+        ).pack(side=tk.LEFT)
+
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        install_btn = self._make_primary_btn(foot, "⬇ Actualizar y reiniciar ahora", _do_install, padx=14, pady=5)
+        install_btn.pack(side=tk.RIGHT)
+        install_btn.config(state=tk.DISABLED)
+
+        _do_check()
 
     def _open_model_manager_dialog(self, prefill_model: str = "") -> None:
         win = _DarkModal(self.root, "Gestor y Catálogo de Modelos de IA Locales (Ollama)", width=900, height=740)
@@ -2351,11 +2650,47 @@ class JarvisChatWindow:
         count_lbl = tk.Label(body, text="", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold"), anchor="w")
         count_lbl.pack(fill=tk.X, pady=(0, 3))
 
-        # ---- 4. Lista scrollable de tarjetas ----
-        cat_outer = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
-        cat_outer.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        # ---- Pie del modal anclado ABAJO primero para que NUNCA quede recortado en pantallas con DPI 125-150% ----
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
+        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._make_btn(
+            foot,
+            "Abrir PowerShell (ollama list)",
+            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
+        ).pack(side=tk.LEFT)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
-        cat_canvas = tk.Canvas(cat_outer, bg=BG_INPUT, highlightthickness=0, bd=0)
+        # ---- 5. Barra de descarga y progreso (anclada ABAJO de body antes del catálogo scrollable) ----
+        guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER_FOCUS)
+        guide.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 2))
+        dl_row = tk.Frame(guide, bg=BG_SURFACE)
+        dl_row.pack(fill=tk.X, padx=12, pady=(7, 3))
+        tk.Label(dl_row, text="Tag a instalar:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8, "bold")).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        pull_var = tk.StringVar(value=prefill_model or "gemma4:e2b")
+        self._make_entry(dl_row, pull_var).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 6))
+
+        prog_lbl = tk.Label(
+            guide,
+            text="Selecciona 'Descargar' en cualquier tarjeta o escribe un tag arriba para ver el progreso en vivo.",
+            bg=BG_SURFACE,
+            fg=ACCENT_TEXT,
+            font=("Consolas", 8, "bold"),
+            anchor="w",
+        )
+        prog_lbl.pack(fill=tk.X, padx=12, pady=(0, 3))
+        prog_bar = ttk.Progressbar(guide, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
+        prog_bar.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        # ---- 4. Lista scrollable de tarjetas (ocupa el espacio flexible restante) ----
+        cat_outer = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
+        cat_outer.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(0, 2))
+
+        cat_canvas = tk.Canvas(cat_outer, bg=BG_INPUT, highlightthickness=0, bd=0, height=160)
         cat_sb = ttk.Scrollbar(cat_outer, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar", command=cat_canvas.yview)
         cat_inner = tk.Frame(cat_canvas, bg=BG_INPUT)
         cat_win_id = cat_canvas.create_window((0, 0), window=cat_inner, anchor="nw")
@@ -2367,69 +2702,135 @@ class JarvisChatWindow:
         cat_canvas.bind("<Configure>", lambda e: cat_canvas.itemconfig(cat_win_id, width=e.width))
         self._bind_touch_pan(cat_canvas)
 
-        # ---- 5. Barra de descarga ----
-        guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        guide.pack(fill=tk.X, pady=(0, 4))
-        dl_row = tk.Frame(guide, bg=BG_SURFACE)
-        dl_row.pack(fill=tk.X, padx=12, pady=(7, 3))
-        tk.Label(dl_row, text="Tag:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT, padx=(0, 6))
-        pull_var = tk.StringVar(value=prefill_model or "gemma4:e2b")
-        self._make_entry(dl_row, pull_var).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 6))
+        pull_state: dict[str, Any] = {"active_tag": "", "pct": None}
+        card_pull_btns: dict[str, Any] = {}
 
-        prog_lbl = tk.Label(
-            guide,
-            text="*Los pesos en Ollama son aproximados y pueden variar según cuantización.",
-            bg=BG_SURFACE,
-            fg=FG_MUTED,
-            font=("Segoe UI", 7),
-            anchor="w",
-        )
-        prog_lbl.pack(fill=tk.X, padx=12, pady=(0, 2))
-        prog_bar = ttk.Progressbar(guide, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
-        prog_bar.pack(fill=tk.X, padx=12, pady=(0, 7))
+        def _sync_installed_now() -> None:
+            """Consulta Ollama en segundo plano y refresca de inmediato la lista de instalados y las tarjetas."""
+            def _fetch() -> None:
+                self.app.llm.ensure_server_running(wait_seconds=4.0)
+                fresh = self.app.llm.list_models()
+                self._enqueue("models", fresh)
+                if win.winfo_exists():
+                    win.after(0, lambda f=fresh: (self._apply_models_list(f), _fill_installed(), _render_catalog()))
+
+            threading.Thread(target=_fetch, daemon=True).start()
+
+        def _set_bar_indeterminate(active: bool) -> None:
+            if active:
+                if str(prog_bar.cget("mode")) != "indeterminate":
+                    prog_bar.config(mode="indeterminate")
+                    prog_bar.start(14)
+            else:
+                try:
+                    prog_bar.stop()
+                except Exception:
+                    pass
+                if str(prog_bar.cget("mode")) != "determinate":
+                    prog_bar.config(mode="determinate")
 
         def _start_pull(target_override: str = "") -> None:
+            if pull_state["active_tag"]:
+                prog_lbl.config(
+                    text=f"⏳ Ya se está descargando '{pull_state['active_tag']}'. Espera a que termine.",
+                    fg=ACCENT_BRIGHT,
+                )
+                return
             target = (target_override or pull_var.get()).strip()
             if not target:
                 return
             pull_var.set(target)
-            pull_btn.config(state=tk.DISABLED)
-            prog_lbl.config(text=f"Descargando '{target}'...")
-            prog_bar["value"] = 0
+            pull_state["active_tag"] = target
+            pull_state["pct"] = 0
+            pull_btn.config(state=tk.DISABLED, text="Descargando...")
+            cbtn = card_pull_btns.get(target)
+            if cbtn is not None and cbtn.winfo_exists():
+                cbtn.config(state=tk.DISABLED, text="⏳ Iniciando...")
+            prog_lbl.config(text=f"⏳ Iniciando descarga de '{target}' en Ollama...", fg=ACCENT_BRIGHT)
+            _set_bar_indeterminate(True)
 
             def _worker() -> None:
                 def _cb(status: str, pct: Optional[int]) -> None:
-                    if win.winfo_exists():
-                        win.after(
-                            0,
-                            lambda: (
-                                prog_lbl.config(text=f"{status} ({pct}%)" if pct is not None else status),
-                                prog_bar.config(value=pct) if pct is not None else None,
-                            ),
-                        )
-
-                ok = self.app.llm.pull_model(target, progress_cb=_cb)
-
-                def _done() -> None:
                     if not win.winfo_exists():
                         return
-                    pull_btn.config(state=tk.NORMAL)
-                    if ok:
-                        prog_lbl.config(text=f"✓ '{target}' instalado. Ya puedes seleccionarlo arriba.")
+
+                    def _ui_step(s: str = status, p: Optional[int] = pct) -> None:
+                        if not win.winfo_exists():
+                            return
+                        pull_state["pct"] = p
+                        cb_ref = card_pull_btns.get(target)
+                        if p is not None:
+                            _set_bar_indeterminate(False)
+                            prog_bar["value"] = p
+                            prog_lbl.config(text=f"⬇ [{target}] {s} ({p}%)", fg=ACCENT_TEXT)
+                            if cb_ref is not None and cb_ref.winfo_exists():
+                                cb_ref.config(state=tk.DISABLED, text=f"⏳ {p}%")
+                        else:
+                            _set_bar_indeterminate(True)
+                            prog_lbl.config(text=f"⏳ [{target}] {s}", fg=ACCENT_TEXT)
+                            if cb_ref is not None and cb_ref.winfo_exists():
+                                cb_ref.config(state=tk.DISABLED, text="⏳ ...")
+
+                    win.after(0, _ui_step)
+
+                self.app.llm.ensure_server_running(wait_seconds=6.0)
+                ok = self.app.llm.pull_model(target, progress_cb=_cb)
+                fresh_models = self.app.llm.list_models()
+                self._enqueue("models", fresh_models)
+
+                def _done() -> None:
+                    pull_state["active_tag"] = ""
+                    pull_state["pct"] = None
+                    if not win.winfo_exists():
+                        return
+                    _set_bar_indeterminate(False)
+                    pull_btn.config(state=tk.NORMAL, text="Descargar (ollama pull)")
+                    self._apply_models_list(fresh_models)
+                    _fill_installed()
+                    _render_catalog()
+                    if ok and _is_tag_installed(target):
                         prog_bar["value"] = 100
-                        self._refresh_models_async()
-                        win.after(700, lambda: (_fill_installed(), _render_catalog()))
-                        self._log_console(f"Modelo Ollama descargado: {target}", "ok")
+                        prog_lbl.config(
+                            text=f"✓ '{target}' instalado correctamente en Ollama. Haz clic en 'Usar ahora' para activarlo.",
+                            fg=GREEN,
+                        )
+                        self._log_console(f"Modelo Ollama instalado: {target}", "ok")
                     else:
-                        prog_lbl.config(text=f"✗ Falló la descarga de '{target}'.")
+                        prog_bar["value"] = 0
+                        prog_lbl.config(
+                            text=f"✗ No se pudo completar la descarga de '{target}'. Verifica tu conexión o el tag.",
+                            fg=RED,
+                        )
                         self._log_console(f"Error descargando modelo: {target}", "err")
 
                 win.after(0, _done)
 
-            threading.Thread(target=_worker, daemon=True).start()
+            threading.Thread(target=_worker, name=f"OllamaPull-{target}", daemon=True).start()
 
         pull_btn = self._make_primary_btn(dl_row, "Descargar (ollama pull)", _start_pull)
         pull_btn.pack(side=tk.RIGHT)
+
+        def _uninstall_model_tag(tag: str) -> None:
+            if tag == self.app.config.llm.model:
+                prog_lbl.config(text=f"⚠ Cambia primero a otro modelo antes de desinstalar '{tag}'.", fg=ACCENT)
+                return
+            if not self._ask_rounded_confirm(
+                "Desinstalar modelo de Ollama",
+                f"¿Eliminar el modelo local '{tag}' de tu disco para liberar espacio?",
+                parent=win,
+                yes_text="Sí, eliminar",
+                no_text="Cancelar",
+            ):
+                return
+            if self.app.llm.delete_model(tag):
+                fresh = self.app.llm.list_models()
+                self._apply_models_list(fresh)
+                _fill_installed()
+                _render_catalog()
+                prog_lbl.config(text=f"✓ Modelo '{tag}' eliminado de Ollama.", fg=GREEN)
+                self._log_console(f"Modelo Ollama desinstalado: {tag}", "warn")
+            else:
+                prog_lbl.config(text=f"✗ No se pudo eliminar '{tag}'.", fg=RED)
 
         def _max_size_from_combo() -> Optional[float]:
             val = size_var.get()
@@ -2450,6 +2851,7 @@ class JarvisChatWindow:
             _render_job["id"] = None
             if not win.winfo_exists():
                 return
+            card_pull_btns.clear()
             for w in cat_inner.winfo_children():
                 w.destroy()
 
@@ -2547,6 +2949,10 @@ class JarvisChatWindow:
                     tk.Label(top, text=" RECOMENDADO ", bg=ACCENT, fg="#090b10", font=("Segoe UI", 6, "bold"), padx=4).pack(
                         side=tk.LEFT, padx=3
                     )
+                if installed:
+                    tk.Label(top, text=" ✓ INSTALADO ", bg=GREEN_SOFT, fg=GREEN, font=("Segoe UI", 6, "bold"), padx=4).pack(
+                        side=tk.LEFT, padx=3
+                    )
 
                 caps = []
                 if it.vision:
@@ -2563,15 +2969,37 @@ class JarvisChatWindow:
                     )
 
                 if installed:
+                    if not is_active:
+                        self._make_btn(
+                            top,
+                            "Desinstalar",
+                            lambda t=it.tag: _uninstall_model_tag(t),
+                            bg=RED_SOFT,
+                            fg="#fda4af",
+                            hover_bg=RED_HOVER,
+                            border_color="#5b1f2d",
+                            padx=7,
+                            pady=2,
+                        ).pack(side=tk.RIGHT, padx=(4, 0))
                     self._make_soft_btn(
                         top,
-                        "Activo" if is_active else "Usar ahora",
+                        "★ Activo" if is_active else "Usar ahora",
                         lambda t=it.tag: self._switch_model_with_prompt(t, close_parent=win),
                         padx=8,
                         pady=2,
                     ).pack(side=tk.RIGHT)
                 else:
-                    self._make_btn(top, "Descargar", lambda t=it.tag: _start_pull(t), padx=8, pady=2).pack(side=tk.RIGHT)
+                    is_downloading = pull_state["active_tag"] == it.tag
+                    dl_txt = (
+                        f"⏳ {pull_state['pct']}%"
+                        if (is_downloading and pull_state["pct"] is not None)
+                        else ("⏳ ..." if is_downloading else "Descargar")
+                    )
+                    cbtn = self._make_primary_btn(top, dl_txt, lambda t=it.tag: _start_pull(t), padx=9, pady=2)
+                    if is_downloading:
+                        cbtn.config(state=tk.DISABLED)
+                    cbtn.pack(side=tk.RIGHT)
+                    card_pull_btns[it.tag] = cbtn
 
                 vram_tag = "Solo CPU (0 GB)" if it.min_vram_gb == 0 else f"≥ {int(it.min_vram_gb)} GB VRAM"
                 meta = tk.Frame(card, bg=BG_SURFACE)
@@ -2600,18 +3028,7 @@ class JarvisChatWindow:
         vram_var.trace_add("write", _schedule_render)
         search_var.trace_add("write", _schedule_render)
         _render_catalog()
-
-        foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(fill=tk.X, padx=16, pady=(0, 8))
-        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
-        self._make_btn(
-            foot,
-            "Abrir PowerShell",
-            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
-        ).pack(side=tk.LEFT)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        _sync_installed_now()
 
     def _open_voice_manager_dialog(self) -> None:
         win = _DarkModal(self.root, "Gestor, Instalador y Desinstalador de Voces (1 Clic)", width=780, height=650)
@@ -3333,6 +3750,9 @@ class JarvisChatWindow:
                         parent=self.root,
                     )
                     event.set()
+                elif kind == "update_check":
+                    info, silent = payload
+                    self._apply_update_badge(info, silent=silent)
         except queue.Empty:
             pass
         if self.root.winfo_exists():
@@ -3990,7 +4410,12 @@ class JarvisChatWindow:
             logger.warning("No se pudieron listar dispositivos de audio: %s", exc)
 
     def _refresh_models_async(self) -> None:
-        threading.Thread(target=lambda: self._enqueue("models", self.app.llm.list_models()), daemon=True).start()
+        def _w() -> None:
+            if not self.app.llm.is_server_running():
+                self.app.llm.ensure_server_running(wait_seconds=6.0)
+            self._enqueue("models", self.app.llm.list_models())
+
+        threading.Thread(target=_w, daemon=True).start()
 
     def _apply_models_list(self, models: list[dict[str, Any]]) -> None:
         self._installed_models = list(models)

@@ -224,7 +224,8 @@ class JarvisTray:
                 enabled=False,
             ),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Abrir chat y panel de control", self._open_chat_window),
+            pystray.MenuItem("Abrir chat y panel de control", self._open_chat_window, default=True),
+            pystray.MenuItem("Buscar actualizaciones (GitHub)", self._open_chat_window),
             pystray.MenuItem("Hablar ahora (activar)", self._talk_now),
             pystray.MenuItem(
                 lambda item: "Reanudar escucha" if self.state.is_paused else "Pausar escucha",
