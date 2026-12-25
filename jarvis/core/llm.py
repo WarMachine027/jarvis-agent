@@ -118,7 +118,7 @@ class LocalLLMClient:
     def list_models(self) -> list[dict[str, Any]]:
         """Devuelve la lista de modelos instalados en el servidor local Ollama."""
         try:
-            r = httpx.get(f"{self.config.base_url}/api/tags", timeout=5.0)
+            r = httpx.get(f"{self.config.base_url}/api/tags", timeout=12.0)
             r.raise_for_status()
             data = r.json()
             result: list[dict[str, Any]] = []
@@ -295,24 +295,60 @@ class LocalLLMClient:
         return unloaded
 
     def pull_model(self, model_name: str, progress_cb=None) -> bool:
-        """Descarga un modelo local en Ollama reportando progreso opcionalmente."""
+        """Descarga un modelo local en Ollama reportando progreso detallado (sin timeout corto)."""
         target = model_name.strip()
         if not target:
             return False
         try:
-            stream = self.client.pull(target, stream=True)
+            pull_client = ollama.Client(host=self.config.base_url, timeout=None)
+            stream = pull_client.pull(target, stream=True)
             for chunk in stream:
                 if progress_cb is not None:
-                    status = getattr(chunk, "status", "") or ""
-                    total = getattr(chunk, "total", None) or 0
-                    completed = getattr(chunk, "completed", None) or 0
-                    pct = int((completed / total) * 100) if total else None
-                    progress_cb(status, pct)
+                    status = (
+                        chunk.get("status", "")
+                        if isinstance(chunk, dict)
+                        else (getattr(chunk, "status", "") or "")
+                    )
+                    total = (
+                        chunk.get("total", 0)
+                        if isinstance(chunk, dict)
+                        else (getattr(chunk, "total", None) or 0)
+                    )
+                    completed = (
+                        chunk.get("completed", 0)
+                        if isinstance(chunk, dict)
+                        else (getattr(chunk, "completed", None) or 0)
+                    )
+                    if total and total > 0:
+                        pct = max(0, min(100, int((completed / total) * 100)))
+                        comp_gb = completed / (1024**3)
+                        tot_gb = total / (1024**3)
+                        if tot_gb >= 0.1:
+                            detail = f"{status} — {comp_gb:.2f} / {tot_gb:.2f} GB"
+                        else:
+                            detail = f"{status} — {completed / (1024**2):.1f} / {total / (1024**2):.1f} MB"
+                        progress_cb(detail, pct)
+                    else:
+                        progress_cb(status or "Conectando con Ollama...", None)
+            self._caps_cache.pop(target, None)
             return True
         except Exception as exc:
             logger.error("Error descargando modelo %s: %s", target, exc)
             if progress_cb is not None:
                 progress_cb(f"Error: {exc}", None)
+            return False
+
+    def delete_model(self, model_name: str) -> bool:
+        """Elimina un modelo descargado localmente en Ollama."""
+        target = model_name.strip()
+        if not target:
+            return False
+        try:
+            self.client.delete(target)
+            self._caps_cache.pop(target, None)
+            return True
+        except Exception as exc:
+            logger.error("Error eliminando modelo %s: %s", target, exc)
             return False
 
     def chat(
