@@ -22,5 +22,7 @@ data/memory/gems/*.md
 logs/
 *.log
 *.lnk
+config.yaml.bak
+data/.installed_commit
 .DS_Store
 Thumbs.db

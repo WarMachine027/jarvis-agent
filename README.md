@@ -1,83 +1,231 @@
 # Jarvis — Asistente Personal 24/7 (100% Local para Windows 11)
 
-Agente de voz y panel **Studio** completamente local para Windows 11 impulsado por **Google Gemma 4** (u otro modelo abierto en Ollama), **openWakeWord**, **faster-whisper**, **Kokoro-82M / Piper / SAPI / Edge TTS**, **OCR nativo de Windows 11**, adjuntos multimodales (imágenes, videos, PDF, Word, Excel, código) y control autónomo del sistema: apps de escritorio y Microsoft Store, juegos (`.url`/`.lnk`), Spotify local, WhatsApp Desktop, Microsoft Edge con sesiones persistentes, PowerShell, archivos recientes, Skills (`SKILL.md`) y servidores MCP.
+Agente de voz y panel **Jarvis Studio** completamente local para Windows 11 impulsado por **Google Gemma 4** (u otro modelo abierto en Ollama), **openWakeWord**, **faster-whisper**, **Kokoro-82M / Piper / SAPI / Edge TTS**, **OCR nativo de Windows 11**, adjuntos multimodales (pegar fotos/archivos con `Ctrl+V`, *drag-and-drop* nativo Win32, imágenes, videos, PDF, Word, Excel, código) y control autónomo del sistema: apps de escritorio y Microsoft Store, juegos (`.url`/`.lnk`), Spotify local, WhatsApp Desktop, Microsoft Edge con sesiones persistentes, PowerShell, archivos recientes, Skills (`SKILL.md`) y servidores MCP.
 
 **Sin APIs externas ni suscripciones obligatorias.**
 
 ---
 
-## Requisitos previos
+## Tabla de contenidos
 
-- **Sistema Operativo:** Windows 11 (64 bits)
-- **Python:** Python 3.11 – 3.13 ([descargar](https://www.python.org/downloads/) marcando *"Add Python to PATH"*)
-- **GPU recomendada:** NVIDIA con ≥ 8 GB VRAM (probado en RTX 5070 12 GB; se descarga automáticamente a **0 MB VRAM** tras 90 s sin uso para no afectar tus juegos)
-- **RAM:** 16 GB mínimo (32 GB recomendado)
-- **Espacio libre en disco:** ~8 GB (6.6 GB para `gemma4:e4b` en Ollama + ~1.3 GB para `.venv` y modelos de voz)
-- **Navegador:** Microsoft Edge instalado (viene incluido en Windows 11)
-- **Motor IA local:** [Ollama](https://ollama.com/) (`winget install Ollama.Ollama`)
-
----
-
-## Instalación rápida (1 clic)
-
-1. Clona este repositorio:
-   ```powershell
-   git clone https://github.com/WarMachine027/jarvis-agent.git
-   cd jarvis-agent
-   ```
-2. Haz doble clic en **`install.bat`** (o ejecútalo desde PowerShell). Esto creará el entorno virtual `.venv`, instalará todas las dependencias, descargará los modelos locales de voz (Kokoro, Piper, openWakeWord, Whisper), descargará `gemma4:e4b` en Ollama y preparará tu plantilla de perfil.
+1. [Requisitos previos](#1-requisitos-previos)
+2. [Cómo instalar Jarvis](#2-cómo-instalar-jarvis)
+3. [Cómo actualizar Jarvis a la última versión](#3-cómo-actualizar-jarvis-a-la-última-versión)
+4. [Cómo desinstalar Jarvis](#4-cómo-desinstalar-jarvis)
+5. [Modelos recomendados (GPU y Portátiles sin GPU)](#5-modelos-recomendados)
+6. [Arquitectura y consumo](#6-arquitectura-y-consumo)
+7. [Capacidades principales y uso diario](#7-capacidades-principales-y-uso-diario)
+8. [Solución rápida de problemas comunes en Windows 11](#8-solución-rápida-de-problemas-comunes-en-windows-11)
 
 ---
 
-## Instalación manual paso a paso
+## 1. Requisitos previos
+
+- **Sistema Operativo:** Windows 11 (64 bits).
+- **RAM:** 16 GB mínimo (32 GB recomendado).
+- **GPU recomendada:** NVIDIA con ≥ 8 GB VRAM (probado en RTX 5070 12 GB; libera a **0 MB VRAM** tras 90 s sin uso). *También funciona en portátiles **solo con CPU** usando modelos ligeros como `gemma4:e2b` o `qwen3:1.7b`.*
+- **Espacio libre en disco:** ~6 a 8 GB (según el modelo de Ollama elegido + ~1.3 GB para `.venv` y voces locales).
+- **Navegador:** Microsoft Edge (incluido en Windows 11).
+
+### Verificación rápida de programas base (abre PowerShell)
+
+Si aún no tienes **Git**, **Python 3.11–3.13** u **Ollama**, puedes instalarlos en un minuto con `winget`:
 
 ```powershell
-# 1. Clonar repositorio
+# Instalar Git (o también puedes usar GitHub Desktop)
+winget install --id Git.Git -e
+
+# Instalar Python 3.13
+winget install --id Python.Python.3.13 -e
+
+# Instalar Ollama (motor de modelos locales)
+winget install --id Ollama.Ollama -e
+```
+
+> **Importante:** Cierra y vuelve a abrir PowerShell después de instalarlos para que Windows recargue el `PATH`. Comprueba con `python --version` que muestre `Python 3.11`, `3.12` o `3.13` (y no el Python interno de otro programa como Inkscape o Blender).
+
+---
+
+## 2. Cómo instalar Jarvis
+
+Tienes **dos formas** de instalarlo. Ambas dejan listos los modelos locales y crean un único acceso directo limpio **Jarvis** en tu Escritorio (que abre **Jarvis Studio** y activa en paralelo la escucha por voz 24/7 en la bandeja del sistema).
+
+### Opción A — Instalación rápida en 1 clic (Recomendada)
+
+1. **Descarga el repositorio:**
+   - **Con Git en PowerShell:**
+     ```powershell
+     git clone https://github.com/WarMachine027/jarvis-agent.git
+     cd jarvis-agent
+     ```
+   - **O con GitHub Desktop (sin comandos):** abre *GitHub Desktop → File → Clone repository → URL*, pega `https://github.com/WarMachine027/jarvis-agent` y elige dónde guardarlo.
+2. Abre la carpeta `jarvis-agent` y haz **doble clic en `install.bat`**.
+   - Creará automáticamente `.venv`, instalará las librerías, descargará las voces locales (Kokoro, Piper, openWakeWord y Whisper), verificará Ollama + `gemma4:e4b` y creará tu perfil base.
+3. Crea los íconos mandala en tu Escritorio ejecutando una vez en PowerShell dentro de la carpeta:
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\setup_shortcuts.py
+   ```
+
+### Opción B — Instalación manual paso a paso (PowerShell, ideal para portátiles)
+
+Usa este método si prefieres controlar cada paso, elegir un modelo más ligero para CPU (ej. `gemma4:e2b`), o si **Smart App Control / Device Guard** de Windows 11 bloquea `pip.exe` en tu portátil:
+
+```powershell
+# 1. Clonar el repositorio y entrar a la carpeta
 git clone https://github.com/WarMachine027/jarvis-agent.git
 cd jarvis-agent
 
-# 2. Instalar Ollama y descargar el modelo local Google Gemma 4 E4B
-winget install --id Ollama.Ollama -e
+# 2. Descargar el modelo local en Ollama
+#    - En PC con GPU NVIDIA >= 8 GB:
 ollama pull gemma4:e4b
+#    - En portátil sin GPU dedicada (más rápido en CPU):
+# ollama pull gemma4:e2b
 
-# (Opcional recomendado para menor consumo de VRAM)
+# (Opcional recomendado en GPU NVIDIA para ahorrar VRAM)
 setx OLLAMA_FLASH_ATTENTION 1
 setx OLLAMA_KV_CACHE_TYPE q8_0
 
-# 3. Crear entorno virtual e instalar dependencias de Python
+# 3. Crear entorno virtual con Python 3.11-3.13
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip wheel setuptools
-.\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\pip.exe install openwakeword --no-deps
 
-# 4. Descargar modelos locales de voz (Kokoro-82M, Piper TTS, openWakeWord, faster-whisper)
+# 4. Instalar dependencias usando 'python.exe -m pip' (evita bloqueos de Device Guard sobre pip.exe)
+.\.venv\Scripts\python.exe -m pip install --upgrade pip wheel setuptools
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install openwakeword --no-deps
+
+# 5. Descargar modelos locales de voz (Kokoro-82M, Piper, openWakeWord, faster-whisper)
+$env:HF_HUB_DISABLE_XET = "1"
 .\.venv\Scripts\python.exe scripts\download_models.py
 
-# 5. Crear tu perfil personal (opcional)
-copy data\memory\user_profile.example.md data\memory\user_profile.md
+# 6. Crear tu perfil personal inicial (si no existe)
+if (-not (Test-Path data\memory\user_profile.md)) {
+    Copy-Item data\memory\user_profile.example.md data\memory\user_profile.md
+}
 
-# 6. Crear accesos directos en el Escritorio con logo mandala y AppUserModelID
+# 7. Borrar cualquier acceso directo viejo y crear el nuevo acceso directo único "Jarvis" en el Escritorio
 .\.venv\Scripts\python.exe scripts\setup_shortcuts.py
+
+# 8. Iniciar Jarvis Studio + Voz 24/7 de inmediato
+wscript.exe .\start_jarvis_chat.vbs
 ```
 
 ---
 
-## Modelos recomendados
+## 3. Cómo actualizar Jarvis a la última versión
 
-Desde **Jarvis Studio → Modelo → ＋ Añadir / Cambiar modelo...** tienes el catálogo interactivo con filtros (*Todos*, *Google*, *Portátil / Sin GPU*, *Visión*, *Potentes*) e instalación en 1 clic.
+Al actualizar **NO se borran** tu memoria (`data\memory\`), tus Gems, tus sesiones iniciadas en Edge (`data\browser_profile\`), tus voces descargadas (`models\`) ni tu configuración personal (`config.yaml`).
+
+### Opción 0 — Desde la propia app como cualquier programa moderno (1 clic, Recomendada)
+
+1. Abre **Jarvis Studio** desde el acceso directo **`Jarvis`** de tu Escritorio.
+2. Al iniciar, Jarvis revisa GitHub en segundo plano: si hay una nueva versión, el botón de la barra superior se ilumina en verde (**`⬆ Actualizar (N)`**).
+3. Haz clic en **`⟳ Actualizar`** en la barra superior → **`⬇ Actualizar y reiniciar ahora`**.
+4. Jarvis descargará los cambios, fusionará tu `config.yaml`, actualizará librerías, renovará el acceso directo único del Escritorio y se reiniciará solo.
+
+### Opción A — Automática por script (`update_jarvis.bat`)
+
+Si tienes `git` en el `PATH` de Windows y no modificaste archivos internos de código:
+- Haz doble clic en **`update_jarvis.bat`**.
+- El script cierra Jarvis temporalmente, respalda `config.yaml` en `config.yaml.bak`, descarga los cambios de GitHub, instala cualquier librería nueva, refresca los accesos directos y vuelve a iniciar Jarvis.
+
+### Opción B — Manual segura por PowerShell (Recomendada si hiciste ajustes locales)
+
+Usa estos comandos dentro de la carpeta `jarvis-agent`. A diferencia de guardar solo `config.yaml`, este flujo guarda **cualquier ajuste local** en `git stash` antes del `git pull` para que nunca falle por archivos modificados:
+
+```powershell
+# 1. Detener Jarvis si está corriendo en segundo plano
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+
+# 2. Crear copia de seguridad de tu config.yaml por precaución
+Copy-Item config.yaml config.yaml.bak -Force
+
+# 3. Guardar temporalmente tus ajustes locales, traer la última versión de GitHub y restaurar tus ajustes
+git stash push -m "mis-ajustes-locales"
+git pull --ff-only origin main
+git stash pop
+
+# 4. Actualizar librerías nuevas, borrar shortcut viejo dejando solo el nuevo e iniciar Jarvis de inmediato
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe scripts\setup_shortcuts.py
+wscript.exe .\start_jarvis_chat.vbs
+```
+
+> **Tip — ¿Usas GitHub Desktop y no tienes `git` en la terminal?**
+> 1. Cierra Jarvis desde el ícono de la bandeja (*Salir de Jarvis*).
+> 2. En **GitHub Desktop**, selecciona `jarvis-agent` y haz clic en **Fetch origin → Pull origin** (si te pregunta por cambios locales, elige *Stash changes and continue*).
+> 3. Abre PowerShell en la carpeta del proyecto y ejecuta solo el **paso 4** de arriba para sincronizar dependencias e íconos.
+
+> **Tip — ¿Hubo un conflicto y quieres dejar el código 100% idéntico a GitHub conservando tu `config.yaml`?**
+> ```powershell
+> Copy-Item config.yaml config.yaml.bak -Force
+> git fetch origin main
+> git reset --hard origin/main
+> Copy-Item config.yaml.bak config.yaml -Force
+> .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+> ```
+
+---
+
+## 4. Cómo desinstalar Jarvis
+
+Puedes hacer una **desinstalación parcial** (por ejemplo, para reinstalar limpio sin perder los GB descargados en Ollama) o una **desinstalación total**.
+
+### Opción A — Desinstalador interactivo en 1 clic (`uninstall_jarvis.bat`)
+
+Haz doble clic en **`uninstall_jarvis.bat`**. Automáticamente detendrá Jarvis, quitará el autoarranque de Windows y borrará los accesos directos del Escritorio. Luego te hará **3 preguntas opcionales `[s/N]`**:
+
+| Pregunta del desinstalador | Qué responde si vas a **reinstalar/actualizar** | Qué responde para **borrar todo y liberar disco** |
+|---|---|---|
+| 1. `¿Eliminar .venv y models\?` | `s` (recrea entorno limpio) | `s` (libera ~1.3 GB) |
+| 2. `¿Eliminar perfil, memoria y sesiones (data\)?` | `N` (conserva tus recuerdos y logins) | `s` (borra historial y sesiones) |
+| 3. `¿Eliminar modelos de Ollama (gemma4)?` | **`N`** *(te ahorra volver a descargar 5–7 GB)* | `s` (libera 5–11 GB de Ollama) |
+
+### Opción B — Desinstalación manual completa por PowerShell
+
+Si prefieres limpiar todo directamente desde PowerShell (funciona incluso si tu Escritorio está sincronizado con OneDrive):
+
+```powershell
+# 1. Detener cualquier proceso activo de Jarvis
+Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+
+# 2. Quitar inicio automático del Registro de Windows
+Remove-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run" -Name "JarvisLocalAssistant" -ErrorAction SilentlyContinue
+
+# 3. Eliminar accesos directos del Escritorio ("Jarvis" y "Jarvis Chat")
+$desktop = [Environment]::GetFolderPath("Desktop")
+Remove-Item "$desktop\Jarvis.lnk", "$desktop\Jarvis Chat.lnk" -Force -ErrorAction SilentlyContinue
+
+# 4. Eliminar caché auxiliar de voz (si tu usuario de Windows tiene tildes)
+Remove-Item "C:\Users\Public\.jarvis_espeak" -Recurse -Force -ErrorAction SilentlyContinue
+
+# 5. (Opcional) Borrar modelos descargados en Ollama SOLO si no piensas volver a usarlos
+# ollama list
+# ollama rm gemma4:e4b
+# ollama rm gemma4:e2b
+
+# 6. Salir de la carpeta y eliminar el proyecto por completo
+Set-Location ..
+Remove-Item -LiteralPath ".\jarvis-agent" -Recurse -Force
+```
+
+---
+
+## 5. Modelos recomendados
+
+Desde **Jarvis Studio → Modelo → ＋ Añadir / Cambiar modelo...** tienes el catálogo interactivo de **58 modelos** con control deslizante de VRAM, ordenamiento (*CPU / A-Z / Recomendados*) e instalación/desinstalación en 1 clic. Si seleccionas un modelo de solo conversación, la interfaz adapta sus menús automáticamente.
 
 | Modelo (Ollama tag) | Proveedor | Peso aprox.* | Hardware recomendado | Para qué sirve / Usuario ideal |
 |---|---|---|---|---|
-| **`gemma4:e2b`** | Google | ~7.2 GB | Portátil / 16 GB RAM o GPU 6–8 GB | Voz rápida, *tool calling* y visión eficiente en equipos compactos. |
-| **`gemma4:e4b`** ★ | Google | ~6.1–9.6 GB | GPU ≥ 8 GB VRAM (ideal RTX 4060/5070) | **Predeterminado**: mejor equilibrio de herramientas, visión y razonamiento. |
-| **`gemma4:12b`** | Google | ~7.6 GB | GPU ≥ 12 GB VRAM o 24–32 GB RAM | Razonamiento profundo, ingeniería/código y contexto 256K. |
+| **`gemma4:e2b`** | Google | ~4.6 GB | Portátil / 16–32 GB RAM o GPU 6–8 GB | Voz rápida, *tool calling* y visión eficiente en portátiles y CPU. |
+| **`gemma4:e4b`** ★ | Google | ~6.6 GB | GPU ≥ 8 GB VRAM (ideal RTX 4060/5070) | **Predeterminado en escritorio**: mejor equilibrio de herramientas, visión y razonamiento. |
+| **`gemma4:12b`** | Google | ~7.6 GB | GPU ≥ 12 GB VRAM o 24–32 GB RAM | Razonamiento profundo, ingeniería/código y contexto amplio. |
 | **`gemma4:26b`** | Google | ~18 GB | GPU ≥ 20–24 GB VRAM o 32–64 GB RAM | MoE A4B: calidad de servidor con velocidad cercana a un 4B. |
 | **`gemma4:31b`** | Google | ~20 GB | GPU ≥ 24 GB VRAM / workstation | Máxima capacidad densa local de Google. |
 | **`gemma3:1b`** | Google | ~0.8 GB | **Solo CPU / portátil 8 GB RAM** | Notas, resúmenes y chat básico con consumo mínimo (sin GPU). |
 | **`gemma3:4b`** | Google | ~3.4 GB | GPU 4–6 GB o portátil 16 GB RAM | Visión multimodal ligera y buen español en menos espacio. |
 | **`gemma3n:e2b`** | Google | ~5.6 GB | Portátil moderno 16 GB RAM | Arquitectura edge eficiente de Google para uso diario. |
 | **`gemma3:12b`** | Google | ~8.2 GB | GPU ≥ 12 GB VRAM o 24–32 GB RAM | Redacción avanzada en español y lectura de documentos/imágenes. |
-| **`qwen3:1.7b`** | Alibaba | ~1.4 GB | **Solo CPU / portátil 8 GB RAM** | Excelente *tool calling* en CPU sin GPU dedicada. |
+| **`qwen3:1.7b`** | Alibaba | ~1.4 GB | **Solo CPU / portátil 8 GB RAM** | Excelente *tool calling* ultrarrápido en CPU sin GPU dedicada. |
 | **`qwen3:4b`** | Alibaba | ~2.6 GB | Portátil 8–16 GB RAM o GPU 4 GB | Buen código, lógica y herramientas en poco espacio. |
 | **`qwen3:8b`** | Alibaba | ~5.2 GB | GPU ≥ 8 GB VRAM o 16–32 GB RAM | Muy fuerte en programación, lógica y herramientas. |
 | **`llama3.2:1b`** | Meta | ~1.3 GB | **Solo CPU / portátil 8 GB RAM** | Respuesta ultrarrápida para pruebas en equipos antiguos. |
@@ -86,120 +234,57 @@ Desde **Jarvis Studio → Modelo → ＋ Añadir / Cambiar modelo...** tienes el
 
 *\*Los tamaños pueden variar según la cuantización publicada por Ollama.*
 
-### Consejos para portátiles o PCs con menos recursos
-- Usa **`qwen3:1.7b`**, **`gemma3:1b`** o **`llama3.2:3b`** si no tienes GPU dedicada; usa **`gemma4:e2b`** si tienes 16 GB RAM o GPU de 6–8 GB.
-- En la pestaña **Modelo**: reduce `num_ctx` a `4096` o `8192` y mantén `think: false` y `warmup_on_start: false`.
-- En la pestaña **Voz**: elige **Piper TTS** (muy ligero en CPU) o **Windows SAPI5**.
-- En `config.yaml`: cambia `stt.model_size` de `small` a `base` o `tiny` para ahorrar RAM y CPU.
+### Consejos rápidos para portátiles (sin GPU dedicada)
+- Usa **`gemma4:e2b`** (si necesitas visión + herramientas con modelo Google) o **`qwen3:1.7b`** / **`qwen3:4b`** (máxima velocidad en CPU).
+- En `config.yaml`: usa `num_ctx: 8192`, `timeout_seconds: 240`, `keep_alive: 25m` (aprovecha tu RAM para no recargar el modelo desde disco en cada pregunta) y `stt.beam_size: 1`.
+- Si activas `think: true` en CPU, mantén `num_predict: 384` para que razone de forma breve sin demorar la respuesta.
 
 ---
 
-## Arquitectura y consumo
+## 6. Arquitectura y consumo
 
 | Componente | Tecnología | Ejecución | Consumo aprox. |
 |---|---|---|---|
-| **Cerebro LLM + Visión** | `gemma4:e4b` en **Ollama** (`num_ctx: 12288`, `think: true`) | GPU (auto-descarga a 0 MB tras 90 s) | ~6.6 GB disco · ~7.7 GB VRAM activo / **0 MB en reposo** |
-| **Wake Word 24/7** | **openWakeWord ONNX** (`hey_jarvis_v0.1`) + modo híbrido VAD para *"Jarvis"* | CPU | ~4 MB disco · < 1% CPU total |
+| **Cerebro LLM + Visión** | `gemma4:e4b` / `gemma4:e2b` en **Ollama** | GPU (0 MB VRAM tras 90 s) o CPU | ~4.6–6.6 GB disco · **0 MB VRAM en reposo** |
+| **Wake Word 24/7** | **openWakeWord ONNX** (`hey_jarvis_v0.1`) + modo híbrido VAD para *"Jarvis"* | CPU | ~4 MB disco · < 1% CPU en silencio |
 | **STT (Voz a Texto)** | **faster-whisper** (`small`, `int8`, CPU) | CPU (0 MB VRAM) | ~480 MB disco · ~600 MB RAM |
-| **TTS (Voz humana)** | **Kokoro-82M v1.0 ONNX** (`em_alex` / `ef_dora`, 24 kHz) + respaldo **Piper TTS** | CPU (0 MB VRAM) | ~120 MB disco · ~250 MB RAM |
+| **TTS (Catálogo de voces)** | **Kokoro-82M** (24 kHz) / **Piper** (38 voces offline) / **SAPI5** / **Edge TTS** (43 voces) | CPU (0 MB VRAM) | ~120 MB disco base · ~250 MB RAM |
 | **Navegador** | **Microsoft Edge** habitual (`open_in_my_edge`) + **Playwright / CDP** (puerto 9222) | Local Windows 11 | 0 MB navegador extra |
-| **Control Total PC** | `pywinauto`, `win32gui`, `pyautogui`, `mss`, **Windows 11 OCR nativo** (`es-MX`), PowerShell | Local Windows 11 | Mínimo |
+| **Control Total PC** | `pywinauto`, `win32gui`, `pyautogui`, `mss`, **Windows 11 OCR nativo**, PowerShell | Local Windows 11 | Mínimo |
 | **Audio de espera** | Pulso sci-fi algorítmico (100% NumPy procedural, velocidad `1.25×`) durante *pensando/ejecutando* | Local (0% GPU) | **0 KB disco** · ~130 KB RAM |
-| **Bandeja 24/7 + Studio** | `pystray` (ícono mandala con aro de estado) + ventana **Jarvis Studio** (chat, consola inferior, tema, adjuntos, Skills & MCP) | Segundo plano | ~25 MB RAM |
+| **Bandeja 24/7 + Studio** | `pystray` + **Jarvis Studio** (bordes redondeados, pegar con `Ctrl+V`, *drag & drop* Win32, táctil, Skills & MCP) | Segundo plano | ~25 MB RAM |
 
 ---
 
-## Capacidades principales
+## 7. Capacidades principales y uso diario
 
-- **Escucha 24/7 por voz:** Di **"Jarvis"** (o **"Hey Jarvis"**). Suena un tono ascendente cuando empieza a escucharte (ícono azul) y un tono descendente cuando termina de escucharte.
-- **Acceso total al sistema:** Ejecutar comandos PowerShell, crear/editar/mover archivos, leer/escribir el portapapeles, controlar ventanas y usar ratón/teclado con visión multimodal (cuadrícula de coordenadas reales).
-- **Apps, juegos y archivos recientes:** Abre programas de escritorio, apps de Microsoft Store (`shell:AppsFolder`), accesos directos de juegos `.url`/`.lnk` (Steam/Epic), y archivos recientes de SolidWorks, Word, Excel, PowerPoint, VS Code y Windows Recent.
-- **WhatsApp Desktop y Spotify:** Lee chats con visión, responde o reenvía mensajes adaptados en WhatsApp, y reproduce tus playlists propias de *"Tu biblioteca"* o canciones en Spotify.
-- **Navegador rápido y persistente:** Abre pestañas al instante en tu Edge habitual (`open_in_my_edge`) o automatiza búsquedas, carritos de compra y webmail vía Playwright/CDP.
-- **Sistema de Gems locales y aprendizaje continuo:** Crea/activa perfiles especializados (`.md` en `data/memory/gems/`) y guarda procedimientos aprendidos (`save_app_playbook`).
-- **Modo Juego (0 MB VRAM):** Di *"Jarvis, modo juego"* o haz clic derecho en el ícono **J** → *Liberar VRAM ahora*.
-- **Seguridad:** Confirmación verbal obligatoria antes de pagar una compra o borrar archivos permanentemente (`delete_file`).
+### Capacidades principales
+- **Escucha 24/7 por voz:** Di **"Jarvis"** (o **"Hey Jarvis"**). Suena un tono ascendente al empezar a escucharte (ícono azul) y descendente al terminar.
+- **Jarvis Studio multimodal:** Arrastra y suelta archivos/imágenes directo a la ventana (*Win32 Drag & Drop*), pega capturas o fotos con **`Ctrl+V`**, usa controles táctiles y gestiona modelos, voces, temas, Gems, Skills y servidores MCP.
+- **Acceso total al sistema y OCR nativo:** Ejecuta PowerShell, lee cualquier texto en pantalla con el OCR nativo de Windows 11, crea/edita archivos, usa el portapapeles y controla ventanas/ratón/teclado con visión multimodal.
+- **Apps, juegos, WhatsApp y Spotify:** Abre programas de escritorio, apps de Microsoft Store, juegos `.url`/`.lnk`, archivos recientes (SolidWorks, Office, VS Code), lee/responde chats en WhatsApp Desktop y reproduce tu biblioteca en Spotify.
+- **Modo Juego (0 MB VRAM) y Seguridad:** Di *"Jarvis, modo juego"* para liberar toda la VRAM al instante. Confirmación verbal obligatoria antes de pagar compras o borrar archivos permanentemente (`delete_file`).
 
----
-
-## Uso diario
-
-1. **Iniciar Jarvis 24/7 en bandeja del sistema:**
-   - Doble clic en **`start_jarvis.vbs`** (o **`start_jarvis.bat`** si quieres ver la consola).
-   - Colores del ícono **J**: **Verde** (escuchando) · **Azul** (grabando) · **Púrpura** (pensando) · **Naranja** (ejecutando) · **Turquesa** (hablando) · **Amarillo** (esperando confirmación) · **Gris** (pausado).
-2. **Modo texto en terminal:**
-   ```powershell
-   .\.venv\Scripts\python.exe run_jarvis.py --cli
-   ```
-3. **Configurar sesiones de Edge (webmail/tiendas):**
-   - Ejecuta **`setup_browser_session.bat`** o **`start_edge_jarvis.bat`** (conecta por CDP en 30 ms).
-4. **Ajustar micrófono o voz:**
-   - Lista tus micrófonos: `.\.venv\Scripts\python.exe run_jarvis.py --list-mics`
-   - Edita `config.yaml` (`input_device`, `silence_duration_sec`, `kokoro_voice: "em_alex"` o `"ef_dora"`).
+### Uso diario
+1. **Desde el Escritorio:**
+   - Doble clic en **Jarvis** (inicia el asistente de voz 24/7 en la bandeja del sistema, junto al reloj).
+   - Doble clic en **Jarvis Chat** (abre el panel **Jarvis Studio** y también asegura que el servicio de voz 24/7 esté activo).
+2. **Colores del ícono en la bandeja:** **Verde** (escuchando) · **Azul** (grabando) · **Púrpura** (pensando) · **Naranja** (ejecutando) · **Turquesa** (hablando) · **Amarillo** (esperando confirmación) · **Gris** (pausado).
+3. **Modo texto en terminal:** `.\.venv\Scripts\python.exe run_jarvis.py --cli`
+4. **Sesiones web (Gmail / tiendas):** ejecuta **`setup_browser_session.bat`** o **`start_edge_jarvis.bat`**.
+5. **Probar todo el sistema:** `.\.venv\Scripts\python.exe tests\run_all_tests.py`
 
 ---
 
-## Cómo actualizar a nuevas versiones
+## 8. Solución rápida de problemas comunes en Windows 11
 
-Ideal si usas un PC principal como banco de pruebas y otro (ej. portátil) para probar nuevas versiones sin perder tu configuración ni memoria:
-
-### Opción 1: Automática (1 clic)
-Haz doble clic en **`update_jarvis.bat`**. El script:
-1. Detiene los procesos activos en segundo plano.
-2. Respalda tu `config.yaml` en `config.yaml.bak` (conserva tus ajustes personales).
-3. Ejecuta `git pull --ff-only origin main`.
-4. Actualiza dependencias en `.venv` y refresca los accesos directos con el ícono mandala.
-5. Reinicia el servicio de voz 24/7.
-
-### Opción 2: Manual (PowerShell)
-```powershell
-# 1. Respaldar configuración personal
-copy config.yaml config.yaml.bak
-
-# 2. Actualizar código desde GitHub (tus datos en data\memory\ y modelos no se borran)
-git stash push -- config.yaml
-git pull origin main
-git stash pop
-
-# 3. Sincronizar dependencias y accesos directos
-.\.venv\Scripts\pip.exe install -r requirements.txt
-.\.venv\Scripts\python.exe scripts\setup_shortcuts.py
-```
-
----
-
-## Cómo desinstalar completamente
-
-### Opción 1: Desinstalador interactivo (1 clic)
-Haz doble clic en **`uninstall_jarvis.bat`**. Detiene el servicio, quita el inicio automático de Windows, elimina los accesos directos del Escritorio y te pregunta si deseas borrar también:
-- `.venv\` y `models\` (entorno Python y voces descargadas)
-- `data\memory\`, `data\browser_profile\` y `logs\`
-- Modelos pesados de Ollama (`gemma4:e4b`, `gemma4:e2b`)
-
-### Opción 2: Manual (PowerShell)
-```powershell
-# 1. Detener Jarvis si está corriendo
-Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
-
-# 2. Quitar inicio automático del Registro de Windows
-reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "JarvisLocalAssistant" /f
-
-# 3. Eliminar accesos directos del Escritorio
-Remove-Item "$env:USERPROFILE\Desktop\Jarvis.lnk","$env:USERPROFILE\Desktop\Jarvis Chat.lnk" -ErrorAction SilentlyContinue
-
-# 4. (Opcional) Borrar modelos descargados en Ollama para liberar espacio
-ollama list
-ollama rm gemma4:e4b
-
-# 5. Borrar la carpeta del proyecto (sal primero de ella)
-cd ..
-Remove-Item -Recurse -Force jarvis-agent
-```
-
----
-
-## Pruebas de verificación
-
-```powershell
-.\.venv\Scripts\python.exe tests\run_all_tests.py
-```
+- **`pip.exe ha sido bloqueado por Device Guard / Smart App Control`:**
+  Sustituye `.\.venv\Scripts\pip.exe install ...` por `.\.venv\Scripts\python.exe -m pip install ...`.
+- **`python` abre la tienda o el Python interno de otro programa (ej. Inkscape):**
+  Comprueba con `where.exe python`. Crea el entorno indicando tu Python 3.13 real (por ejemplo `py -3.13 -m venv .venv`).
+- **`git no se reconoce` pero tienes GitHub Desktop instalado:**
+  Puedes actualizar haciendo *Pull* desde la ventana de **GitHub Desktop**, o usar el `git.exe` incluido en `%LOCALAPPDATA%\GitHubDesktop\app-*\resources\app\git\cmd\git.exe`.
+- **Error `phontab: No such file or directory` en voces Kokoro/Piper:**
+  Ocurre en `espeak-ng` cuando tu carpeta de usuario en Windows tiene tildes (ej. `C:\Users\Tomás`). Asegúrate de mantener la función `_ensure_ascii_espeak_dir` en `jarvis/voice/tts.py`, que espeja `espeak-ng-data` en `C:\Users\Public\.jarvis_espeak`.
+- **Error de red `xethub` al descargar modelos de HuggingFace:**
+  Ejecuta `$env:HF_HUB_DISABLE_XET = "1"` en PowerShell antes de correr `.\.venv\Scripts\python.exe scripts\download_models.py`.

@@ -16,14 +16,14 @@ theme:
   state_error: '#ef4444'
 llm:
   base_url: http://127.0.0.1:11434
-  model: gemma4:e4b
-  num_ctx: 12288
+  model: gemma4:e2b
+  num_ctx: 8192
   temperature: 0.15
-  think: false
-  num_predict: 1024
+  think: true
+  num_predict: 384
   max_agent_steps: 10
-  timeout_seconds: 90
-  keep_alive: 90s
+  timeout_seconds: 240
+  keep_alive: 25m
   warmup_on_start: true
 voice:
   language: es
@@ -50,7 +50,7 @@ voice:
     oww_threshold: 0.45
     energy_multiplier: 2.2
     min_rms_threshold: 280
-    silence_duration_sec: 2.2
+    silence_duration_sec: 1.6
     max_command_sec: 30.0
     play_chimes: true
     chime_volume: 0.55
@@ -60,7 +60,7 @@ voice:
     model_size: small
     device: cpu
     compute_type: int8
-    beam_size: 3
+    beam_size: 1
   tts:
     engine: kokoro
     kokoro_model: models/kokoro/kokoro-v1.0.int8.onnx

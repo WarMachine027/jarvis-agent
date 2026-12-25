@@ -17,13 +17,19 @@ if exist "config.yaml" (
     copy /Y "config.yaml" "config.yaml.bak" >nul
 )
 
-echo [3/5] Descargando cambios desde GitHub (git pull)...
-if exist "config.yaml" (
-    git stash push -m "jarvis-auto-backup" -- config.yaml >nul 2>&1
+where git >nul 2>nul
+if errorlevel 1 (
+    for /d %%D in ("%LOCALAPPDATA%\GitHubDesktop\app-*") do (
+        if exist "%%D\resources\app\git\cmd\git.exe" set "PATH=%%D\resources\app\git\cmd;%PATH%"
+    )
 )
+
+echo [3/5] Descargando cambios desde GitHub (git pull)...
+git stash push -m "jarvis-auto-backup" >nul 2>&1
 git pull --ff-only origin main
 if errorlevel 1 (
     echo [ERROR] Fallo git pull. Revisa tu conexion o conflictos locales.
+    git stash pop >nul 2>&1
     if exist "config.yaml.bak" copy /Y "config.yaml.bak" "config.yaml" >nul
     pause
     exit /b 1
@@ -38,8 +44,8 @@ if exist ".venv\Scripts\python.exe" (
     echo [AVISO] No se encontro .venv. Ejecuta install.bat primero.
 )
 
-echo [5/5] Reiniciando servicio de voz 24/7 en segundo plano...
-start "" wscript.exe "%~dp0start_jarvis.vbs"
+echo [5/5] Iniciando Jarvis Studio y servicio de voz 24/7...
+start "" wscript.exe "%~dp0start_jarvis_chat.vbs"
 
 echo.
 echo Actualizacion completada. Tu respaldo quedo en config.yaml.bak.

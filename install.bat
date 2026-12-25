@@ -22,8 +22,8 @@ if not exist ".venv\Scripts\python.exe" (
 
 echo [2/5] Actualizando pip e instalando dependencias de Python...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip wheel setuptools
-".venv\Scripts\pip.exe" install -r requirements.txt
-".venv\Scripts\pip.exe" install openwakeword --no-deps
+".venv\Scripts\python.exe" -m pip install -r requirements.txt
+".venv\Scripts\python.exe" -m pip install openwakeword --no-deps
 
 echo [3/5] Descargando modelos locales de voz (Kokoro, Piper, openWakeWord, Whisper)...
 ".venv\Scripts\python.exe" scripts\download_models.py
