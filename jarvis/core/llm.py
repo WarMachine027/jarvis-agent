@@ -19,8 +19,28 @@ import httpx
 import ollama
 
 from jarvis.config import LLMConfig
+from jarvis.core.model_catalog import MODEL_CATALOG
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ModelCapabilities:
+    tools: bool = True
+    vision: bool = False
+    thinking: bool = False
+    audio: bool = False
+    raw: list[str] = field(default_factory=list)
+    source: str = "ollama"  # "ollama" | "catalog" | "default"
+
+    def badge_summary(self) -> str:
+        parts = []
+        parts.append("🛠 Tools" if self.tools else "💬 Solo Chat")
+        if self.vision:
+            parts.append("👁 Visión")
+        if self.thinking:
+            parts.append("🧠 Think")
+        return " · ".join(parts)
 
 
 @dataclass
@@ -44,6 +64,7 @@ class LocalLLMClient:
     def __init__(self, config: LLMConfig) -> None:
         self.config = config
         self.client = ollama.Client(host=config.base_url, timeout=config.timeout_seconds)
+        self._caps_cache: dict[str, ModelCapabilities] = {}
 
     def is_server_running(self) -> bool:
         try:
@@ -142,26 +163,104 @@ class LocalLLMClient:
     def set_model(self, model_name: str) -> None:
         self.config.model = model_name.strip()
 
-    def warmup(self) -> bool:
-        """Precalienta el modelo en VRAM al iniciar para eliminar esperas en el primer comando."""
-        t0 = time.monotonic()
+    def get_capabilities(self, model_name: Optional[str] = None, refresh: bool = False) -> ModelCapabilities:
+        """Detecta las capacidades reales del modelo vía Ollama (/api/show) con respaldo en MODEL_CATALOG."""
+        target = (model_name or self.config.model).strip()
+        if not target:
+            return ModelCapabilities()
+        if not refresh and target in self._caps_cache:
+            return self._caps_cache[target]
+
+        # 1. Consultar /api/show en el servidor Ollama local
         try:
-            self.client.chat(
-                model=self.config.model,
-                messages=[{"role": "user", "content": "ok"}],
-                options={"num_ctx": self.config.num_ctx, "num_predict": 1},
-                keep_alive=self.config.keep_alive,
-                think=self.config.think,
-                stream=False,
+            r = httpx.post(
+                f"{self.config.base_url}/api/show",
+                json={"model": target},
+                timeout=3.5,
             )
+            if r.status_code == 200:
+                data = r.json()
+                raw_caps = data.get("capabilities")
+                if isinstance(raw_caps, list) and raw_caps:
+                    caps_set = {str(c).lower() for c in raw_caps}
+                    caps = ModelCapabilities(
+                        tools="tools" in caps_set,
+                        vision="vision" in caps_set,
+                        thinking="thinking" in caps_set,
+                        audio="audio" in caps_set,
+                        raw=list(raw_caps),
+                        source="ollama",
+                    )
+                    self._caps_cache[target] = caps
+                    return caps
+        except Exception as exc:
+            logger.debug("No se pudo consultar /api/show para %s: %s", target, exc)
+
+        # 2. Respaldo con MODEL_CATALOG
+        base = target.split(":", 1)[0]
+        match = next((m for m in MODEL_CATALOG if m.tag == target), None) or next(
+            (m for m in MODEL_CATALOG if m.tag.split(":", 1)[0] == base), None
+        )
+        if match is not None:
+            caps = ModelCapabilities(
+                tools=bool(match.tools),
+                vision=bool(match.vision),
+                thinking=bool(match.reasoning),
+                audio=False,
+                raw=[
+                    c
+                    for c, ok in (
+                        ("completion", True),
+                        ("tools", match.tools),
+                        ("vision", match.vision),
+                        ("thinking", match.reasoning),
+                    )
+                    if ok
+                ],
+                source="catalog",
+            )
+            self._caps_cache[target] = caps
+            return caps
+
+        # 3. Valor conservador por defecto (no forzar 'think' para evitar 400 en modelos simples)
+        caps = ModelCapabilities(tools=True, vision=False, thinking=False, source="default")
+        self._caps_cache[target] = caps
+        return caps
+
+    def warmup(self) -> bool:
+        """Precalienta el modelo en VRAM/RAM respetando sus capacidades reales."""
+        t0 = time.monotonic()
+        caps = self.get_capabilities(self.config.model)
+        kwargs: dict[str, Any] = {
+            "model": self.config.model,
+            "messages": [{"role": "user", "content": "ok"}],
+            "options": {"num_ctx": self.config.num_ctx, "num_predict": 1},
+            "keep_alive": self.config.keep_alive,
+            "stream": False,
+        }
+        if caps.thinking:
+            kwargs["think"] = bool(self.config.think)
+        try:
+            self.client.chat(**kwargs)
             logger.info(
-                "Modelo %s precalentado en VRAM (num_ctx=%d) en %.2fs",
+                "Modelo %s precalentado (num_ctx=%d, caps=%s) en %.2fs",
                 self.config.model,
                 self.config.num_ctx,
+                caps.raw or caps.source,
                 time.monotonic() - t0,
             )
             return True
         except Exception as exc:
+            err_txt = str(exc).lower()
+            if "does not support thinking" in err_txt and "think" in kwargs:
+                caps.thinking = False
+                kwargs.pop("think", None)
+                try:
+                    self.client.chat(**kwargs)
+                    return True
+                except Exception as exc2:
+                    logger.warning("No se pudo precalentar %s tras reintento: %s", self.config.model, exc2)
+                    return False
             logger.warning("No se pudo precalentar %s: %s", self.config.model, exc)
             return False
 
@@ -223,32 +322,65 @@ class LocalLLMClient:
         temperature: Optional[float] = None,
         num_ctx: Optional[int] = None,
     ) -> LLMResponse:
-        """Envía una conversación al modelo local con soporte de tool calling y visión."""
+        """Envía una conversación al modelo local adaptándose automáticamente a sus capacidades."""
+        caps = self.get_capabilities(self.config.model)
         options = {
             "num_ctx": num_ctx or self.config.num_ctx,
             "temperature": self.config.temperature if temperature is None else temperature,
             "num_predict": self.config.num_predict,
         }
 
+        if caps.vision:
+            safe_messages = messages
+        else:
+            safe_messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]
+
         kwargs: dict[str, Any] = {
             "model": self.config.model,
-            "messages": messages,
+            "messages": safe_messages,
             "options": options,
             "keep_alive": self.config.keep_alive,
-            "think": self.config.think,
             "stream": False,
         }
-        if tools:
+        if caps.thinking:
+            kwargs["think"] = bool(self.config.think)
+        if tools and caps.tools:
             kwargs["tools"] = tools
 
         logger.debug(
-            "Llamando a Ollama (%s, num_ctx=%d, msgs=%d, tools=%d)",
+            "Llamando a Ollama (%s, num_ctx=%d, msgs=%d, tools=%d, caps=%s)",
             self.config.model,
             options["num_ctx"],
-            len(messages),
-            len(tools or []),
+            len(safe_messages),
+            len(kwargs.get("tools") or []),
+            caps.badge_summary(),
         )
-        response = self.client.chat(**kwargs)
+
+        response = None
+        for _attempt in range(3):
+            try:
+                response = self.client.chat(**kwargs)
+                break
+            except Exception as exc:
+                err_l = str(exc).lower()
+                if "does not support thinking" in err_l and "think" in kwargs:
+                    logger.warning("Modelo %s no soporta 'thinking'; desactivando parámetro y reintentando.", self.config.model)
+                    caps.thinking = False
+                    kwargs.pop("think", None)
+                    continue
+                if "does not support tools" in err_l and "tools" in kwargs:
+                    logger.warning("Modelo %s no soporta 'tools'; cambiando a modo solo chat y reintentando.", self.config.model)
+                    caps.tools = False
+                    kwargs.pop("tools", None)
+                    continue
+                if ("image" in err_l or "vision" in err_l) and "does not support" in err_l:
+                    logger.warning("Modelo %s no soporta visión; omitiendo imágenes y reintentando.", self.config.model)
+                    caps.vision = False
+                    kwargs["messages"] = [{k: v for k, v in m.items() if k != "images"} for m in kwargs["messages"]]
+                    continue
+                raise
+
+        assert response is not None
         msg = response.message
 
         parsed_calls: list[ToolCallRequest] = []

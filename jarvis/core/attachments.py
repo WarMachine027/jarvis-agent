@@ -57,10 +57,24 @@ def _encode_pil_jpeg_b64(img: Image.Image, max_side: int) -> tuple[str, int, int
     return base64.b64encode(buf.getvalue()).decode("ascii"), w, h
 
 
-def _process_image(path: Path) -> tuple[str, list[str], str]:
+def _process_image(path: Path, allow_vision: bool = True) -> tuple[str, list[str], str]:
     with Image.open(path) as img:
         b64, w, h = _encode_pil_jpeg_b64(img, MAX_IMAGE_SIDE)
     size_str = _human_size(path.stat().st_size)
+    if not allow_vision:
+        ocr_txt = ""
+        try:
+            from jarvis.tools.desktop import _run_windows_ocr
+
+            ocr_txt = _run_windows_ocr(path)
+        except Exception:
+            pass
+        body = ocr_txt if ocr_txt else "(No se detectó texto legible con OCR local en la imagen.)"
+        ctx = (
+            f"[IMAGEN ADJUNTA (Modo OCR — el modelo actual no tiene visión nativa): {path.name} | {w}x{h}px | {size_str} | Ruta: {path}]\n"
+            f"Texto extraído por OCR local de Windows 11:\n{body}"
+        )
+        return ctx, [], f"🖼 {path.name} (OCR)"
     ctx = (
         f"[IMAGEN ADJUNTA: {path.name} | {w}x{h}px | {size_str} | Ruta: {path}]\n"
         "La imagen ya está adjunta visualmente en este mensaje. Analízala directamente."
@@ -68,7 +82,7 @@ def _process_image(path: Path) -> tuple[str, list[str], str]:
     return ctx, [b64], f"🖼 {path.name} ({w}x{h})"
 
 
-def _process_video(path: Path) -> tuple[str, list[str], str]:
+def _process_video(path: Path, allow_vision: bool = True) -> tuple[str, list[str], str]:
     size_str = _human_size(path.stat().st_size)
     frames_b64: list[str] = []
     meta_parts: list[str] = []
@@ -90,8 +104,8 @@ def _process_video(path: Path) -> tuple[str, list[str], str]:
             if duration_sec > 0:
                 meta_parts.append(f"{duration_sec:.1f}s")
 
-            # Extraer fotogramas espaciados uniformemente
-            if vstream is not None:
+            # Extraer fotogramas espaciados uniformemente (solo si el modelo soporta visión)
+            if vstream is not None and allow_vision:
                 if duration_sec > 1.0:
                     timestamps = [
                         duration_sec * (i + 0.5) / MAX_VIDEO_FRAMES
@@ -118,6 +132,12 @@ def _process_video(path: Path) -> tuple[str, list[str], str]:
         logger.warning("No se pudieron extraer fotogramas de %s: %s", path, exc)
 
     meta_str = " | ".join(meta_parts) if meta_parts else "video"
+    if not allow_vision:
+        ctx = (
+            f"[VIDEO ADJUNTO (Modelo actual sin visión nativa): {path.name} | {meta_str} | {size_str} | Ruta: {path}]\n"
+            "El modelo actual es de solo texto, por lo que solo se incluyen los metadatos del video."
+        )
+        return ctx, [], f"🎬 {path.name} (meta)"
     ctx = (
         f"[VIDEO ADJUNTO: {path.name} | {meta_str} | {size_str} | Ruta: {path}]\n"
         f"Se extrajeron {len(frames_b64)} fotogramas representativos del video y se adjuntaron visualmente. "
@@ -236,8 +256,8 @@ def _process_text(path: Path) -> tuple[str, list[str], str]:
     return ctx, [], f"📃 {path.name}"
 
 
-def prepare_attachments(paths: Iterable[str | Path]) -> PreparedAttachments:
-    """Procesa una lista de archivos locales para inyectarlos al agente (texto + imágenes base64)."""
+def prepare_attachments(paths: Iterable[str | Path], allow_vision: bool = True) -> PreparedAttachments:
+    """Procesa una lista de archivos locales para inyectarlos al agente (texto + imágenes base64 si allow_vision)."""
     result = PreparedAttachments()
     blocks: list[str] = []
 
@@ -250,9 +270,9 @@ def prepare_attachments(paths: Iterable[str | Path]) -> PreparedAttachments:
         ext = p.suffix.lower()
         try:
             if ext in IMAGE_EXTS:
-                ctx, imgs, summ = _process_image(p)
+                ctx, imgs, summ = _process_image(p, allow_vision=allow_vision)
             elif ext in VIDEO_EXTS:
-                ctx, imgs, summ = _process_video(p)
+                ctx, imgs, summ = _process_video(p, allow_vision=allow_vision)
             elif ext == ".pdf":
                 ctx, imgs, summ = _process_pdf(p)
             elif ext == ".docx":

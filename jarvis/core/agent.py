@@ -51,6 +51,15 @@ Reglas obligatorias:
 7. SEGURIDAD ESENCIAL Y VRAM: pide confirmación verbal SOLO antes de pagar/confirmar una compra con dinero real o borrar archivos permanentemente (`delete_file`). Si preguntan cuánta VRAM usas, llama a `get_vram_status`; si piden modo juego o liberar VRAM, llama a `release_vram`.
 """
 
+CHAT_ONLY_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal local en Windows 11. Fecha y hora: {now}.
+
+{user_profile_block}
+{active_gem_block}
+
+Nota importante: actualmente estás ejecutándote con un modelo ligero de solo conversación (sin herramientas de control de PC ni visión directa).
+Responde siempre en español claro, útil y conciso. Si el usuario te pide ejecutar acciones en su PC (abrir programas, controlar WhatsApp o leer la pantalla), indícale brevemente que cambie en la pestaña Modelo a un modelo compatible con 🛠 Tools (por ejemplo `qwen3:1.7b` en CPU o `gemma4:e2b` / `gemma4:e4b`).
+"""
+
 
 class JarvisAgent:
     """Orquesta el razonamiento de Gemma 4 con memoria persistente, Gems y herramientas locales."""
@@ -82,6 +91,7 @@ class JarvisAgent:
         self,
         user_text: str,
         images_b64: Optional[list[str]] = None,
+        tools_enabled: bool = True,
     ) -> list[dict[str, Any]]:
         now = datetime.now().strftime("%Y-%m-%d %H:%M (%A)")
         user_profile_block = ""
@@ -96,30 +106,37 @@ class JarvisAgent:
             gem_txt = self.memory.get_active_gem_instructions(max_chars=1200)
             if gem_txt:
                 active_gem_block = f"\n=== GEM ACTIVO ({self.memory.active_gem_name}) ===\n{gem_txt}"
-            pbs = self.memory.get_playbooks_index(max_items=8)
-            if pbs:
-                playbooks_block = f"\n=== PROCEDIMIENTOS APRENDIDOS DE APPS ===\n{pbs}"
-        if self.skills is not None:
+            if tools_enabled:
+                pbs = self.memory.get_playbooks_index(max_items=8)
+                if pbs:
+                    playbooks_block = f"\n=== PROCEDIMIENTOS APRENDIDOS DE APPS ===\n{pbs}"
+        if tools_enabled and self.skills is not None:
             s_idx = self.skills.get_skills_summary_index(max_items=30)
             s_act = self.skills.get_active_skills_prompt(max_chars=2400)
             parts = [p for p in (s_idx, s_act) if p]
             if parts:
                 skills_block = "\n=== SKILLS DE ANTIGRAVITY Y PLUGINS ===\n" + "\n\n".join(parts)
-        if self._last_sent_whatsapp:
+        if tools_enabled and self._last_sent_whatsapp:
             playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP ===\n{self._last_sent_whatsapp}"
 
         assistant_name = getattr(getattr(self.config, "identity", None), "name", None) or "Jarvis"
-        system_msg = {
-            "role": "system",
-            "content": SYSTEM_PROMPT.format(
+        if tools_enabled:
+            sys_content = SYSTEM_PROMPT.format(
                 assistant_name=assistant_name,
                 now=now,
                 user_profile_block=user_profile_block,
                 active_gem_block=active_gem_block,
                 skills_block=skills_block,
                 playbooks_block=playbooks_block,
-            ),
-        }
+            )
+        else:
+            sys_content = CHAT_ONLY_SYSTEM_PROMPT.format(
+                assistant_name=assistant_name,
+                now=now,
+                user_profile_block=user_profile_block,
+                active_gem_block=active_gem_block,
+            )
+        system_msg = {"role": "system", "content": sys_content}
         trimmed = self.history[-(self._max_history_turns * 2) :]
         user_msg: dict[str, Any] = {"role": "user", "content": user_text}
         if images_b64:
@@ -145,14 +162,15 @@ class JarvisAgent:
                 except Exception:
                     pass
 
+        caps = self.llm.get_capabilities()
         images_b64: list[str] = []
         history_user_text = user_text
         effective_user_text = user_text
 
         if att_paths:
             _emit("status", {"state": "thinking", "detail": f"Procesando {len(att_paths)} archivo(s) adjunto(s)..."})
-            prepared = prepare_attachments(att_paths)
-            images_b64 = prepared.images_b64
+            prepared = prepare_attachments(att_paths, allow_vision=caps.vision)
+            images_b64 = prepared.images_b64 if caps.vision else []
             prompt_body = user_text or "Analiza los archivos adjuntos y dime qué contienen o en qué puedo trabajar con ellos."
             effective_user_text = f"{prepared.context_text}\n\n=== INSTRUCCIÓN DEL USUARIO ===\n{prompt_body}"
             summ_tag = ", ".join(prepared.summaries)
@@ -160,12 +178,16 @@ class JarvisAgent:
 
         self.state.set_state(AgentState.THINKING, f"Procesando: {history_user_text[:60]}")
         _emit("status", {"state": "thinking", "detail": f"Procesando: {history_user_text[:60]}"})
-        messages = self._build_messages(effective_user_text, images_b64=images_b64)
-        tool_schemas = self.tools.list_schemas()
+        messages = self._build_messages(
+            effective_user_text,
+            images_b64=images_b64,
+            tools_enabled=caps.tools,
+        )
+        tool_schemas = self.tools.list_schemas() if caps.tools else None
 
         final_reply = ""
         executed_actions_log: list[str] = []
-        max_steps = self.config.llm.max_agent_steps
+        max_steps = self.config.llm.max_agent_steps if caps.tools else 1
 
         empty_retries = 0
         had_tool_calls = False

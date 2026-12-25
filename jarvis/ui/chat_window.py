@@ -21,6 +21,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
@@ -31,6 +32,8 @@ from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from jarvis.config import PROJECT_ROOT, ThemeConfig, save_config
+from jarvis.core.attachments import IMAGE_EXTS, VIDEO_EXTS
+from jarvis.core.llm import ModelCapabilities
 from jarvis.core.model_catalog import (
     ALL_PROVIDERS,
     MODEL_CATALOG,
@@ -39,6 +42,7 @@ from jarvis.core.model_catalog import (
     recommend_for_vram,
 )
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
+from jarvis.ui.win_dnd import Win32DropTarget
 from jarvis.voice.audio import list_audio_devices, record_command
 from jarvis.voice.tts_installer import (
     EDGE_SPANISH_VOICES,
@@ -482,31 +486,350 @@ def _enable_dpi_awareness() -> None:
         pass
 
 
+def _draw_rounded_rect(
+    canvas: tk.Canvas,
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    radius: int = 9,
+    fill: str = "",
+    outline: str = "",
+    width: int = 1,
+) -> None:
+    """Dibuja un rectángulo redondeado nítido usando arcos circulares reales de 90°."""
+    w = max(2.0, x2 - x1)
+    h = max(2.0, y2 - y1)
+    r = int(max(2, min(radius, w / 2.0 - 1, h / 2.0 - 1)))
+    d = 2 * r
+
+    if fill:
+        canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline="")
+        canvas.create_rectangle(x1, y1 + r, x2, y2 - r, fill=fill, outline="")
+        canvas.create_arc(x1, y1, x1 + d, y1 + d, start=90, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
+        canvas.create_arc(x2 - d, y1, x2, y1 + d, start=0, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
+        canvas.create_arc(x1, y2 - d, x1 + d, y2, start=180, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
+        canvas.create_arc(x2 - d, y2 - d, x2, y2, start=270, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
+
+    if outline and width > 0:
+        canvas.create_arc(x1, y1, x1 + d, y1 + d, start=90, extent=90, outline=outline, width=width, style=tk.ARC)
+        canvas.create_arc(x2 - d, y1, x2, y1 + d, start=0, extent=90, outline=outline, width=width, style=tk.ARC)
+        canvas.create_arc(x1, y2 - d, x1 + d, y2, start=180, extent=90, outline=outline, width=width, style=tk.ARC)
+        canvas.create_arc(x2 - d, y2 - d, x2, y2, start=270, extent=90, outline=outline, width=width, style=tk.ARC)
+        canvas.create_line(x1 + r, y1, x2 - r, y1, fill=outline, width=width)
+        canvas.create_line(x1 + r, y2, x2 - r, y2, fill=outline, width=width)
+        canvas.create_line(x1, y1 + r, x1, y2 - r, fill=outline, width=width)
+        canvas.create_line(x2, y1 + r, x2, y2 - r, fill=outline, width=width)
+
+
+class _RoundedButton(tk.Canvas):
+    """Botón redondeado moderno compatible con .config/.cget, estados DISABLED y controles táctiles."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        text: str,
+        command: Optional[Callable[[], Any]] = None,
+        bg: Optional[str] = None,
+        fg: Optional[str] = None,
+        hover_bg: Optional[str] = None,
+        border_color: Optional[str] = None,
+        parent_bg: Optional[str] = None,
+        font: tuple[Any, ...] = ("Segoe UI", 8, "bold"),
+        padx: int = 11,
+        pady: int = 6,
+        radius: int = 8,
+    ) -> None:
+        import tkinter.font as tkfont
+
+        p_bg = parent_bg
+        if p_bg is None:
+            try:
+                p_bg = str(parent.cget("bg"))
+            except Exception:
+                p_bg = BG_SURFACE
+        self._btn_bg = BG_ELEVATED if bg is None else bg
+        self._btn_fg = FG_PRIMARY if fg is None else fg
+        self._hover_bg = BG_HOVER if hover_bg is None else hover_bg
+        self._border_col = BORDER if border_color is None else border_color
+        self._text = text
+        self._command = command
+        self._font = font
+        self._padx = padx
+        self._pady = pady
+        self._radius = radius
+        self._state = tk.NORMAL
+        self._hovered = False
+        self._pressed = False
+
+        f_obj = tkfont.Font(font=font)
+        req_w = max(30, f_obj.measure(text) + padx * 2 + 4)
+        req_h = max(24, f_obj.metrics("linespace") + pady * 2 + 2)
+
+        super().__init__(
+            parent,
+            width=req_w,
+            height=req_h,
+            bg=p_bg,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.bind("<Configure>", lambda _e: self._redraw())
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    def _update_req_size(self) -> None:
+        import tkinter.font as tkfont
+
+        f_obj = tkfont.Font(font=self._font)
+        req_w = max(30, f_obj.measure(self._text) + self._padx * 2 + 4)
+        req_h = max(24, f_obj.metrics("linespace") + self._pady * 2 + 2)
+        super().configure(width=req_w, height=req_h)
+
+    def _on_enter(self, _e: Any = None) -> None:
+        if self._state != tk.DISABLED:
+            self._hovered = True
+            self._redraw()
+
+    def _on_leave(self, _e: Any = None) -> None:
+        self._hovered = False
+        self._pressed = False
+        self._redraw()
+
+    def _on_press(self, _e: Any = None) -> None:
+        if self._state != tk.DISABLED:
+            self._pressed = True
+            self._redraw()
+
+    def _on_release(self, e: tk.Event) -> None:
+        was_pressed = self._pressed
+        self._pressed = False
+        self._redraw()
+        if self._state == tk.DISABLED or not was_pressed:
+            return
+        if 0 <= e.x <= self.winfo_width() and 0 <= e.y <= self.winfo_height():
+            if self._command is not None:
+                self._command()
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        w = max(12, self.winfo_width())
+        h = max(12, self.winfo_height())
+        if self._state == tk.DISABLED:
+            fill = _mix_hex(BG_CANVAS, BG_SURFACE, 0.5)
+            border = _mix_hex(BG_CANVAS, BORDER, 0.55)
+            fg = FG_MUTED
+        else:
+            fill = _mix_hex(self._hover_bg, "#ffffff", 0.08) if self._pressed else (self._hover_bg if self._hovered else self._btn_bg)
+            border = BORDER_FOCUS if self._hovered else self._border_col
+            fg = self._btn_fg
+        _draw_rounded_rect(self, 1, 1, w - 2, h - 2, radius=self._radius, fill=fill, outline=border, width=1)
+        self.create_text(w / 2.0, h / 2.0, text=self._text, fill=fg, font=self._font)
+
+    def configure(self, cnf: Any = None, **kw: Any) -> Any:  # type: ignore[override]
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+        need_resize = False
+        if "text" in kw:
+            self._text = str(kw.pop("text"))
+            need_resize = True
+        if "state" in kw:
+            self._state = str(kw.pop("state"))
+            super().configure(cursor="arrow" if self._state == tk.DISABLED else "hand2")
+            if self._state == tk.DISABLED:
+                self._hovered = False
+                self._pressed = False
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "bg" in kw:
+            self._btn_bg = str(kw.pop("bg"))
+        if "fg" in kw:
+            self._btn_fg = str(kw.pop("fg"))
+        if "hover_bg" in kw:
+            self._hover_bg = str(kw.pop("hover_bg"))
+        if "border_color" in kw:
+            self._border_col = str(kw.pop("border_color"))
+        if "highlightbackground" in kw:
+            self._border_col = str(kw.pop("highlightbackground"))
+        if kw:
+            res = super().configure(**kw)
+        else:
+            res = None
+        if need_resize:
+            self._update_req_size()
+        self._redraw()
+        return res
+
+    config = configure
+
+    def cget(self, key: str) -> Any:  # type: ignore[override]
+        if key == "state":
+            return self._state
+        if key == "text":
+            return self._text
+        if key == "bg":
+            return self._btn_bg
+        if key == "fg":
+            return self._btn_fg
+        return super().cget(key)
+
+
+class _RoundedPill(tk.Canvas):
+    """Píldora/badge con bordes circulares completos."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        text: str,
+        bg: Optional[str] = None,
+        fg: Optional[str] = None,
+        parent_bg: Optional[str] = None,
+        font: tuple[Any, ...] = ("Segoe UI", 8, "bold"),
+        padx: int = 10,
+        pady: int = 4,
+    ) -> None:
+        import tkinter.font as tkfont
+
+        p_bg = parent_bg
+        if p_bg is None:
+            try:
+                p_bg = str(parent.cget("bg"))
+            except Exception:
+                p_bg = BG_SURFACE
+        self._pill_bg = BG_ELEVATED if bg is None else bg
+        self._pill_fg = FG_SECONDARY if fg is None else fg
+        self._border_col = BORDER
+        self._text = text
+        self._font = font
+        self._padx = padx
+        self._pady = pady
+
+        f_obj = tkfont.Font(font=font)
+        w = max(24, f_obj.measure(text) + padx * 2 + 4)
+        h = max(22, f_obj.metrics("linespace") + pady * 2)
+        super().__init__(parent, width=w, height=h, bg=p_bg, highlightthickness=0, bd=0)
+        self.bind("<Configure>", lambda _e: self._redraw())
+
+    def _redraw(self) -> None:
+        self.delete("all")
+        w = max(12, self.winfo_width())
+        h = max(12, self.winfo_height())
+        _draw_rounded_rect(self, 1, 1, w - 2, h - 2, radius=max(8, h // 2), fill=self._pill_bg, outline=self._border_col, width=1)
+        self.create_text(w / 2.0, h / 2.0, text=self._text, fill=self._pill_fg, font=self._font)
+
+    def configure(self, cnf: Any = None, **kw: Any) -> Any:  # type: ignore[override]
+        import tkinter.font as tkfont
+
+        if isinstance(cnf, dict):
+            kw = {**cnf, **kw}
+        resized = False
+        if "text" in kw:
+            self._text = str(kw.pop("text"))
+            resized = True
+        if "bg" in kw:
+            self._pill_bg = str(kw.pop("bg"))
+        if "fg" in kw:
+            self._pill_fg = str(kw.pop("fg"))
+        if "border_color" in kw:
+            self._border_col = str(kw.pop("border_color"))
+        res = super().configure(**kw) if kw else None
+        if resized:
+            f_obj = tkfont.Font(font=self._font)
+            w = max(24, f_obj.measure(self._text) + self._padx * 2 + 4)
+            h = max(22, f_obj.metrics("linespace") + self._pady * 2)
+            super().configure(width=w, height=h)
+        self._redraw()
+        return res
+
+    config = configure
+
+
+class _RoundedCard(tk.Canvas):
+    """Contenedor redondeado autoajustable en altura para tarjetas y bloques."""
+
+    def __init__(
+        self,
+        parent: tk.Misc,
+        bg: Optional[str] = None,
+        parent_bg: Optional[str] = None,
+        border_color: Optional[str] = None,
+        radius: int = 11,
+        pad: int = 2,
+    ) -> None:
+        p_bg = parent_bg
+        if p_bg is None:
+            try:
+                p_bg = str(parent.cget("bg"))
+            except Exception:
+                p_bg = BG_SIDEBAR
+        self._card_bg = BG_SURFACE if bg is None else bg
+        self._border_col = BORDER if border_color is None else border_color
+        self._radius = radius
+        self._pad = pad
+        super().__init__(parent, bg=p_bg, highlightthickness=0, bd=0, height=36)
+        self.body = tk.Frame(self, bg=self._card_bg)
+        self._win_id = self.create_window((pad + 2, pad + 2), window=self.body, anchor="nw")
+        self.bind("<Configure>", self._on_canvas_cfg)
+        self.body.bind("<Configure>", self._on_body_cfg)
+
+    def set_border_color(self, col: str) -> None:
+        self._border_col = col
+        self._redraw()
+
+    def _on_body_cfg(self, _e: Any = None) -> None:
+        target_h = max(24, self.body.winfo_reqheight() + (self._pad + 2) * 2)
+        if abs(self.winfo_reqheight() - target_h) > 1:
+            super().configure(height=target_h)
+        self._redraw()
+
+    def _on_canvas_cfg(self, e: tk.Event) -> None:
+        inner_w = max(10, e.width - (self._pad + 2) * 2)
+        self.itemconfigure(self._win_id, width=inner_w)
+        self._redraw()
+
+    def _redraw(self) -> None:
+        self.delete("bg_shape")
+        w = max(16, self.winfo_width())
+        h = max(16, self.winfo_height())
+        # Crear capa temporal y bajarla detrás del frame embebido
+        before_items = set(self.find_all())
+        _draw_rounded_rect(self, 1, 1, w - 2, h - 2, radius=self._radius, fill=self._card_bg, outline=self._border_col, width=1)
+        for item in set(self.find_all()) - before_items:
+            self.addtag_withtag("bg_shape", item)
+            self.tag_lower(item)
+
+
 def _apply_dark_titlebar(window: tk.Misc, round_small: bool = False) -> None:
     """Activa barra de título oscura, esquinas redondeadas nativas y borde oscuro en Windows 11."""
-    try:
-        import ctypes
+    def _apply() -> None:
+        try:
+            import ctypes
 
-        hwnd = _get_root_hwnd(window)
-        dwmapi = ctypes.windll.dwmapi
-        # DWMWA_USE_IMMERSIVE_DARK_MODE (20) = 1
-        dark = ctypes.c_int(1)
-        dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
-        # DWMWA_WINDOW_CORNER_PREFERENCE (33): 2 = DWMWCP_ROUND, 3 = DWMWCP_ROUNDSMALL
-        corner = ctypes.c_int(3 if round_small else 2)
-        dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
-        # DWMWA_BORDER_COLOR (34): borde oscuro del tema (elimina bordes claros de Windows)
-        border_col = ctypes.c_int(_hex_to_colorref(BORDER))
-        dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
-        # DWMWA_CAPTION_COLOR (35): barra de título a juego con el tema elegido
-        caption_col = ctypes.c_int(_hex_to_colorref(BG_SURFACE))
-        dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_col), ctypes.sizeof(caption_col))
+            hwnd = _get_root_hwnd(window)
+            dwmapi = ctypes.windll.dwmapi
+            dark = ctypes.c_int(1)
+            dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
+            corner = ctypes.c_int(3 if round_small else 2)
+            dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(corner), ctypes.sizeof(corner))
+            border_col = ctypes.c_int(_hex_to_colorref(BORDER))
+            dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(border_col), ctypes.sizeof(border_col))
+            caption_col = ctypes.c_int(_hex_to_colorref(BG_SURFACE))
+            dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(caption_col), ctypes.sizeof(caption_col))
+        except Exception:
+            pass
+
+    _apply()
+    try:
+        window.after(60, _apply)
     except Exception:
         pass
 
 
 class _ModernSlider(tk.Frame):
-    """Slider plano y uniforme con barra fina, acento del tema, thumb circular y valor numérico visible."""
+    """Slider redondeado apto para mouse y pantalla táctil con badge numérico."""
 
     def __init__(
         self,
@@ -517,7 +840,7 @@ class _ModernSlider(tk.Frame):
         resolution: float = 0.05,
         fmt: str = "{:.2f}",
         bg: Optional[str] = None,
-        height: int = 24,
+        height: int = 28,
     ) -> None:
         resolved_bg = BG_SURFACE if bg is None else bg
         super().__init__(parent, bg=resolved_bg)
@@ -527,22 +850,19 @@ class _ModernSlider(tk.Frame):
         self.resolution = float(resolution)
         self.fmt = fmt
         self._bg = resolved_bg
-        self._pad_x = 8
+        self._pad_x = 10
         self._height = height
+        self._enabled = True
 
-        # Empaquetar PRIMERO el badge numérico a la derecha para que el canvas nunca lo oculte
-        self.val_lbl = tk.Label(
+        self.val_lbl = _RoundedPill(
             self,
             text=fmt.format(self._clamp(float(variable.get()))),
             bg=BG_INPUT,
             fg=ACCENT_TEXT,
+            parent_bg=resolved_bg,
             font=("Consolas", 8, "bold"),
-            width=6,
-            anchor="center",
-            highlightthickness=1,
-            highlightbackground=BORDER,
-            padx=4,
-            pady=1,
+            padx=8,
+            pady=3,
         )
         self.val_lbl.pack(side=tk.RIGHT, padx=(8, 0))
 
@@ -562,18 +882,25 @@ class _ModernSlider(tk.Frame):
         self.canvas.bind("<B1-Motion>", self._on_pointer)
         self.var.trace_add("write", lambda *_: self._sync_value())
 
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+        self.canvas.config(cursor="hand2" if self._enabled else "arrow")
+        self._draw()
+
     def _sync_value(self) -> None:
         try:
             val = self._clamp(float(self.var.get()))
         except Exception:
             val = self.from_
-        self.val_lbl.config(text=self.fmt.format(val))
+        self.val_lbl.config(text=self.fmt.format(val), fg=ACCENT_TEXT if self._enabled else FG_MUTED)
         self._draw()
 
     def _clamp(self, v: float) -> float:
         return max(self.from_, min(self.to, v))
 
     def _on_pointer(self, event: tk.Event) -> None:
+        if not self._enabled:
+            return
         w = max(1, self.canvas.winfo_width() - 2 * self._pad_x)
         ratio = max(0.0, min(1.0, (event.x - self._pad_x) / float(w)))
         raw = self.from_ + ratio * (self.to - self.from_)
@@ -598,19 +925,24 @@ class _ModernSlider(tk.Frame):
         ratio = (val - self.from_) / max(1e-6, (self.to - self.from_))
         tx = x0 + ratio * (x1 - x0)
 
-        # Pista inactiva
-        c.create_line(x0, cy, x1, cy, fill=BORDER, width=4, capstyle=tk.ROUND)
-        # Pista activa
+        c.create_line(x0, cy, x1, cy, fill=BORDER, width=5, capstyle=tk.ROUND)
         if tx > x0:
-            c.create_line(x0, cy, tx, cy, fill=ACCENT, width=4, capstyle=tk.ROUND)
-        # Thumb circular
-        r = 6
-        c.create_oval(tx - r, cy - r, tx + r, cy + r, fill=ACCENT_BRIGHT, outline=BG_CANVAS, width=2)
-        self.val_lbl.config(text=self.fmt.format(val))
+            c.create_line(x0, cy, tx, cy, fill=ACCENT if self._enabled else FG_MUTED, width=5, capstyle=tk.ROUND)
+        r = 7
+        c.create_oval(
+            tx - r,
+            cy - r,
+            tx + r,
+            cy + r,
+            fill=ACCENT_BRIGHT if self._enabled else FG_MUTED,
+            outline=BG_CANVAS,
+            width=2,
+        )
+        self.val_lbl.config(text=self.fmt.format(val), fg=ACCENT_TEXT if self._enabled else FG_MUTED)
 
 
 class _ModernToggle(tk.Frame):
-    """Interruptor pill plano ON/OFF para reemplazar checkboxes clásicos."""
+    """Interruptor pill redondeado ON/OFF apto para pantalla táctil y con soporte de estado desactivado."""
 
     def __init__(
         self,
@@ -628,8 +960,11 @@ class _ModernToggle(tk.Frame):
         self.var = variable
         self.command = command
         self._bg = resolved_bg
+        self._base_fg = resolved_fg
+        self._base_text = text
+        self._enabled = True
 
-        self.canvas = tk.Canvas(self, width=32, height=18, bg=resolved_bg, highlightthickness=0, bd=0, cursor="hand2")
+        self.canvas = tk.Canvas(self, width=36, height=20, bg=resolved_bg, highlightthickness=0, bd=0, cursor="hand2")
         self.canvas.pack(side=tk.LEFT, padx=(0, 7))
         self.label = tk.Label(self, text=text, bg=resolved_bg, fg=resolved_fg, font=font, cursor="hand2")
         self.label.pack(side=tk.LEFT)
@@ -639,7 +974,22 @@ class _ModernToggle(tk.Frame):
         self.var.trace_add("write", lambda *_: self._draw())
         self._draw()
 
+    def set_enabled(self, enabled: bool, disabled_note: str = " (No compatible)") -> None:
+        self._enabled = bool(enabled)
+        cur = "hand2" if self._enabled else "arrow"
+        for w in (self, self.canvas, self.label):
+            w.config(cursor=cur)
+        if self._enabled:
+            self.label.config(text=self._base_text, fg=self._base_fg)
+        else:
+            if bool(self.var.get()):
+                self.var.set(False)
+            self.label.config(text=f"{self._base_text}{disabled_note}", fg=FG_MUTED)
+        self._draw()
+
     def _toggle(self, _event: tk.Event) -> None:
+        if not self._enabled:
+            return
         self.var.set(not bool(self.var.get()))
         if self.command is not None:
             self.command()
@@ -647,18 +997,18 @@ class _ModernToggle(tk.Frame):
     def _draw(self) -> None:
         c = self.canvas
         c.delete("all")
-        on = bool(self.var.get())
-        track_col = ACCENT if on else BG_ELEVATED
-        outline_col = ACCENT_HOVER if on else BORDER
-        # Cápsula redondeada
-        c.create_oval(1, 2, 16, 16, fill=track_col, outline=outline_col)
-        c.create_oval(15, 2, 30, 16, fill=track_col, outline=outline_col)
-        c.create_rectangle(8, 2, 23, 16, fill=track_col, outline=track_col)
-        c.create_line(8, 2, 23, 2, fill=outline_col)
-        c.create_line(8, 16, 23, 16, fill=outline_col)
-        # Perilla
-        kx = 17 if on else 4
-        c.create_oval(kx, 4, kx + 10, 14, fill="#ffffff" if on else FG_MUTED, outline="")
+        on = bool(self.var.get()) and self._enabled
+        if not self._enabled:
+            track_col = _mix_hex(BG_CANVAS, BG_SURFACE, 0.5)
+            outline_col = _mix_hex(BG_CANVAS, BORDER, 0.5)
+            knob_col = _mix_hex(BG_CANVAS, FG_MUTED, 0.55)
+        else:
+            track_col = ACCENT if on else BG_ELEVATED
+            outline_col = ACCENT_HOVER if on else BORDER
+            knob_col = "#ffffff" if on else FG_MUTED
+        _draw_rounded_rect(c, 1, 2, 34, 18, radius=8, fill=track_col, outline=outline_col, width=1)
+        kx = 19 if on else 4
+        c.create_oval(kx, 4, kx + 12, 16, fill=knob_col, outline="")
 
 
 class _DarkModal(tk.Toplevel):
@@ -712,6 +1062,9 @@ class JarvisChatWindow:
         self._logo_photo = None
         self._taskbar_photo = None
         self._pending_attachments: list[str] = []
+        self._current_caps: ModelCapabilities = ModelCapabilities()
+        self._chat_font_size: int = 10
+        self._dnd_target: Optional[Win32DropTarget] = None
         self._speak_var_val = bool(app.config.ui.chat_speak_replies)
 
         self.app.safety.confirm_callback = self._gui_confirm
@@ -740,6 +1093,7 @@ class JarvisChatWindow:
         self._build_body()
         self._build_statusbar()
         self._populate_controls_from_config()
+        self._setup_touch_and_dnd()
 
         mcp_count = len(self.app.mcp.get_status()) if hasattr(self.app, "mcp") and self.app.mcp else 0
         self._append_welcome_card(
@@ -876,7 +1230,7 @@ class JarvisChatWindow:
             troughcolor=BG_INPUT,
             bordercolor=BG_INPUT,
             arrowcolor=FG_MUTED,
-            width=9,
+            width=12,
         )
         style.map(
             "Dark.Vertical.TScrollbar",
@@ -901,34 +1255,22 @@ class JarvisChatWindow:
         hover_bg: Optional[str] = None,
         border_color: Optional[str] = None,
         font: tuple[Any, ...] = ("Segoe UI", 8, "bold"),
-        padx: int = 10,
+        padx: int = 11,
         pady: int = 5,
-    ) -> tk.Button:
-        r_bg = BG_ELEVATED if bg is None else bg
-        r_fg = FG_PRIMARY if fg is None else fg
-        r_hover = BG_HOVER if hover_bg is None else hover_bg
-        r_border = BORDER if border_color is None else border_color
-        btn = tk.Button(
+    ) -> _RoundedButton:
+        return _RoundedButton(
             parent,
             text=text,
             command=command,
-            bg=r_bg,
-            fg=r_fg,
-            activebackground=r_hover,
-            activeforeground=r_fg,
-            disabledforeground=FG_MUTED,
-            relief=tk.FLAT,
-            bd=0,
-            cursor="hand2",
+            bg=bg,
+            fg=fg,
+            hover_bg=hover_bg,
+            border_color=border_color,
             font=font,
             padx=padx,
             pady=pady,
-            highlightthickness=1,
-            highlightbackground=r_border,
+            radius=8,
         )
-        btn.bind("<Enter>", lambda _e: btn.cget("state") != tk.DISABLED and btn.config(bg=r_hover))
-        btn.bind("<Leave>", lambda _e: btn.config(bg=r_bg))
-        return btn
 
     def _make_primary_btn(self, parent: tk.Misc, text: str, command: Any, padx: int = 12, pady: int = 5) -> tk.Button:
         return self._make_btn(
@@ -964,6 +1306,8 @@ class JarvisChatWindow:
             textvariable=variable,
             bg=BG_INPUT,
             fg=FG_PRIMARY,
+            disabledbackground=_mix_hex(BG_CANVAS, BG_INPUT, 0.5),
+            disabledforeground=FG_MUTED,
             insertbackground=ACCENT,
             relief=tk.FLAT,
             font=font,
@@ -975,11 +1319,12 @@ class JarvisChatWindow:
         return ent
 
     def _make_card(self, parent: tk.Misc, title: str = "", info: str = "", padx: int = 10, pady: int = 8) -> tk.Frame:
-        outer = tk.Frame(parent, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        outer.pack(fill=tk.X, padx=10, pady=(0, 8))
+        rcard = _RoundedCard(parent, bg=BG_SURFACE, border_color=BORDER, radius=11, pad=2)
+        rcard.pack(fill=tk.X, padx=10, pady=(0, 8))
+        outer = rcard.body
         if title:
             hdr_row = tk.Frame(outer, bg=BG_SURFACE)
-            hdr_row.pack(fill=tk.X, padx=padx, pady=(7, 3))
+            hdr_row.pack(fill=tk.X, padx=padx, pady=(6, 3))
             tk.Label(
                 hdr_row,
                 text=title.upper(),
@@ -1014,25 +1359,15 @@ class JarvisChatWindow:
     ) -> tk.Frame:
         r_bg = BG_SURFACE if bg is None else bg
         row = tk.Frame(parent, bg=r_bg)
-        _ModernToggle(row, text, variable, command=command, bg=r_bg).pack(side=tk.LEFT)
+        tog = _ModernToggle(row, text, variable, command=command, bg=r_bg)
+        tog.pack(side=tk.LEFT)
+        row.toggle = tog  # type: ignore[attr-defined]
         if info:
             _make_info_badge(row, info, bg=r_bg).pack(side=tk.LEFT, padx=(4, 0))
         return row
 
-    def _make_pill(self, parent: tk.Misc, text: str, bg: Optional[str] = None, fg: Optional[str] = None) -> tk.Label:
-        r_bg = BG_ELEVATED if bg is None else bg
-        r_fg = FG_SECONDARY if fg is None else fg
-        return tk.Label(
-            parent,
-            text=text,
-            bg=r_bg,
-            fg=r_fg,
-            font=("Segoe UI", 8, "bold"),
-            padx=9,
-            pady=3,
-            highlightthickness=1,
-            highlightbackground=BORDER,
-        )
+    def _make_pill(self, parent: tk.Misc, text: str, bg: Optional[str] = None, fg: Optional[str] = None) -> _RoundedPill:
+        return _RoundedPill(parent, text=text, bg=bg, fg=fg, padx=10, pady=3)
 
     def _make_scrollable_text(
         self,
@@ -1118,6 +1453,15 @@ class JarvisChatWindow:
         self.model_pill.pack(side=tk.LEFT, padx=3)
         self.model_pill.configure(cursor="hand2")
         self.model_pill.bind("<Button-1>", lambda _e: self._open_model_manager_dialog())
+
+        self.caps_pill = self._make_pill(left, "🛠 Tools · 👁 Visión", bg=BG_ELEVATED, fg=BLUE_INFO)
+        self.caps_pill.pack(side=tk.LEFT, padx=3)
+        self.caps_pill.configure(cursor="hand2")
+        self.caps_pill.bind("<Button-1>", lambda _e: self._open_model_manager_dialog())
+        _HoverTooltip(
+            self.caps_pill,
+            "Capacidades detectadas del modelo actual.\nLas funciones no soportadas se desactivan automáticamente para evitar errores.",
+        )
 
         self.vram_pill = self._make_pill(left, "VRAM: ...", bg=BG_ELEVATED, fg=FG_SECONDARY)
         self.vram_pill.pack(side=tk.LEFT, padx=3)
@@ -1243,14 +1587,16 @@ class JarvisChatWindow:
         ).pack(side=tk.LEFT, padx=(2, 12))
 
         self.show_think_var = tk.BooleanVar(value=False)
-        self._make_toggle_with_info(
+        show_think_row = self._make_toggle_with_info(
             chat_tools,
             "Mostrar pensamiento en consola",
             self.show_think_var,
-            "Muestra en la consola inferior el razonamiento interno (chain-of-thought) de Gemma 4.",
+            "Muestra en la consola inferior el razonamiento interno (se desactiva si el modelo no soporta thinking).",
             command=lambda: setattr(self, "_show_thinking", bool(self.show_think_var.get())),
             bg=BG_CANVAS,
-        ).pack(side=tk.LEFT)
+        )
+        show_think_row.pack(side=tk.LEFT)
+        self.show_think_toggle: _ModernToggle = show_think_row.toggle  # type: ignore[attr-defined]
 
         self._make_btn(chat_tools, "Guardar chat", self._export_chat, bg=BG_SURFACE, padx=8, pady=2).pack(
             side=tk.RIGHT, padx=2
@@ -1261,12 +1607,23 @@ class JarvisChatWindow:
         self._make_btn(chat_tools, "Detener voz", self._stop_tts, bg=BG_SURFACE, padx=8, pady=2).pack(
             side=tk.RIGHT, padx=2
         )
+        # Controles táctiles rápidos (zoom de texto + ir abajo)
+        self._make_btn(chat_tools, "▼", lambda: self.transcript.see(tk.END), bg=BG_SURFACE, padx=7, pady=2).pack(
+            side=tk.RIGHT, padx=2
+        )
+        self._make_btn(chat_tools, "A+", lambda: self._adjust_chat_zoom(1), bg=BG_SURFACE, padx=6, pady=2).pack(
+            side=tk.RIGHT, padx=1
+        )
+        self._make_btn(chat_tools, "A-", lambda: self._adjust_chat_zoom(-1), bg=BG_SURFACE, padx=6, pady=2).pack(
+            side=tk.RIGHT, padx=1
+        )
 
-        # Barra de archivos adjuntos (oculta hasta que el usuario adjunta imágenes/videos/documentos)
+        # Barra de archivos adjuntos (oculta hasta que el usuario adjunta/pega/arrastra archivos)
         self.attachments_bar = tk.Frame(chat_top, bg=BG_CANVAS)
 
-        composer = tk.Frame(chat_top, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        composer.pack(fill=tk.X, pady=(0, 4))
+        self.composer_card = _RoundedCard(chat_top, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=3)
+        self.composer_card.pack(fill=tk.X, pady=(0, 4))
+        composer = self.composer_card.body
 
         self.input_box = tk.Text(
             composer,
@@ -1284,8 +1641,10 @@ class JarvisChatWindow:
         self.input_box.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6, pady=6)
         self.input_box.bind("<Return>", self._on_enter_key)
         self.input_box.bind("<Shift-Return>", self._on_shift_enter_key)
-        self.input_box.bind("<FocusIn>", lambda _e: composer.config(highlightbackground=BORDER_FOCUS))
-        self.input_box.bind("<FocusOut>", lambda _e: composer.config(highlightbackground=BORDER))
+        self.input_box.bind("<Control-v>", self._on_paste_clipboard)
+        self.input_box.bind("<Control-V>", self._on_paste_clipboard)
+        self.input_box.bind("<FocusIn>", lambda _e: self.composer_card.set_border_color(BORDER_FOCUS))
+        self.input_box.bind("<FocusOut>", lambda _e: self.composer_card.set_border_color(BORDER))
         self.input_box.focus_set()
 
         btn_col = tk.Frame(composer, bg=BG_SURFACE)
@@ -1296,15 +1655,21 @@ class JarvisChatWindow:
 
         sub_row = tk.Frame(btn_col, bg=BG_SURFACE)
         sub_row.pack(fill=tk.X)
-        self.attach_btn = self._make_btn(sub_row, "📎 Adjuntar", self._pick_attachments, padx=8, pady=3)
-        self.attach_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        self.photo_btn = self._make_btn(sub_row, "🖼 Foto", self._pick_visual_media, padx=7, pady=3)
+        self.photo_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
+        _HoverTooltip(
+            self.photo_btn,
+            "Adjunta fotos/imágenes o videos para análisis visual (también puedes pegar con Ctrl+V o arrastrar y soltar).\n"
+            "Se desactiva automáticamente si el modelo elegido no tiene visión.",
+        )
+        self.attach_btn = self._make_btn(sub_row, "📎 Archivo", self._pick_attachments, padx=7, pady=3)
+        self.attach_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=2)
         _HoverTooltip(
             self.attach_btn,
-            "Adjunta imágenes (PNG/JPG/WebP), videos (MP4/MKV/MOV — extrae fotogramas para visión), "
-            "documentos (PDF/Word/Excel), código, ZIP o cualquier archivo local.",
+            "Adjunta documentos (PDF/Word/Excel), código, ZIP o archivos locales (o arrástralos directamente a la ventana).",
         )
-        self.mic_btn = self._make_btn(sub_row, "🎤 Dictar", self._dictate_once_async, padx=8, pady=3)
-        self.mic_btn.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0))
+        self.mic_btn = self._make_btn(sub_row, "🎤 Dictar", self._dictate_once_async, padx=7, pady=3)
+        self.mic_btn.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0))
         _HoverTooltip(self.mic_btn, "Graba un comando por micrófono y lo transcribe localmente con faster-whisper.")
 
         self.v_pane.add(chat_top, stretch="always", minsize=260)
@@ -1344,7 +1709,7 @@ class JarvisChatWindow:
         sb.pack_propagate(False)
         tk.Label(
             sb,
-            text="100% Local • Sin APIs externas • Enter envía  |  Shift+Enter nueva línea",
+            text="100% Local • Ctrl+V pega fotos/archivos • Arrastrar y soltar activo • Táctil activo • Enter envía",
             bg=BG_SURFACE,
             fg=FG_MUTED,
             font=("Segoe UI", 7),
@@ -1380,7 +1745,17 @@ class JarvisChatWindow:
         self._make_btn(mrow, "↻", self._refresh_models_async, padx=8, pady=3).pack(side=tk.RIGHT, padx=(4, 0))
 
         self.model_info_lbl = tk.Label(c_model, text="", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8), anchor="w")
-        self.model_info_lbl.pack(fill=tk.X, pady=(0, 6))
+        self.model_info_lbl.pack(fill=tk.X, pady=(0, 2))
+
+        self.model_caps_lbl = tk.Label(
+            c_model,
+            text="Capacidades: detectando...",
+            bg=BG_SURFACE,
+            fg=BLUE_INFO,
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        )
+        self.model_caps_lbl.pack(fill=tk.X, pady=(0, 6))
 
         m_actions = tk.Frame(c_model, bg=BG_SURFACE)
         m_actions.pack(fill=tk.X)
@@ -1414,6 +1789,7 @@ class JarvisChatWindow:
         self.keep_alive_var = tk.StringVar()
         self.base_url_var = tk.StringVar()
 
+        self.steps_entry: Optional[tk.Entry] = None
         for row, (label, var, tip) in enumerate([
             (
                 "Contexto (num_ctx)",
@@ -1428,7 +1804,7 @@ class JarvisChatWindow:
             (
                 "Máx. pasos agente",
                 self.steps_var,
-                "Máximo de llamadas consecutivas a herramientas por instrucción antes de pedirte confirmación para seguir.",
+                "Máximo de llamadas consecutivas a herramientas (se desactiva en modelos que no soportan Tools).",
             ),
             (
                 "Keep alive (ej. 90s)",
@@ -1442,16 +1818,21 @@ class JarvisChatWindow:
             ),
         ]):
             self._make_label_with_info(grid, label, tip).grid(row=row, column=0, sticky="w", pady=3, padx=(0, 8))
-            self._make_entry(grid, var).grid(row=row, column=1, sticky="ew", pady=3, ipady=3)
+            ent = self._make_entry(grid, var)
+            ent.grid(row=row, column=1, sticky="ew", pady=3, ipady=3)
+            if var is self.steps_var:
+                self.steps_entry = ent
 
         self.think_var = tk.BooleanVar()
         self.warmup_var = tk.BooleanVar()
-        self._make_toggle_with_info(
+        think_row = self._make_toggle_with_info(
             c_params,
             "Razonamiento breve (think)",
             self.think_var,
-            "Activa el razonamiento interno de Gemma 4 antes de responder o elegir herramientas. Mejora la precisión.",
-        ).pack(anchor="w", pady=(8, 4))
+            "Activa el razonamiento interno del modelo. Se desactiva automáticamente si el modelo no soporta 'thinking'.",
+        )
+        think_row.pack(anchor="w", pady=(8, 4))
+        self.think_toggle: _ModernToggle = think_row.toggle  # type: ignore[attr-defined]
         self._make_toggle_with_info(
             c_params,
             "Precalentar al iniciar Windows",
@@ -1618,6 +1999,17 @@ class JarvisChatWindow:
             anchor="w",
         )
         self.mcp_summary_lbl.pack(fill=tk.X, pady=(0, 5))
+        self.skills_compat_lbl = tk.Label(
+            c_ext,
+            text="",
+            bg=BG_SURFACE,
+            fg=ACCENT_TEXT,
+            font=("Segoe UI", 7, "bold"),
+            justify=tk.LEFT,
+            wraplength=310,
+            anchor="w",
+        )
+        self.skills_compat_lbl.pack(fill=tk.X, pady=(0, 4))
         self._make_soft_btn(c_ext, "? Cómo añadir Skills y MCP...", self._open_skills_mcp_guide_dialog).pack(fill=tk.X)
 
         self.skills_count_lbl = ttk.Label(f, text=f"Skills ({self.app.skills.count()}):", style="Section.TLabel")
@@ -1649,7 +2041,8 @@ class JarvisChatWindow:
 
         sbtns = tk.Frame(f, bg=BG_SIDEBAR)
         sbtns.pack(fill=tk.X, padx=10, pady=(2, 8))
-        self._make_primary_btn(sbtns, "Activar / Desactivar skill", self._toggle_selected_skill).pack(fill=tk.X, pady=2)
+        self.skill_toggle_btn = self._make_primary_btn(sbtns, "Activar / Desactivar skill", self._toggle_selected_skill)
+        self.skill_toggle_btn.pack(fill=tk.X, pady=2)
         row2 = tk.Frame(sbtns, bg=BG_SIDEBAR)
         row2.pack(fill=tk.X)
         self._make_btn(row2, "Ver SKILL.md", self._view_selected_skill).pack(
@@ -1972,13 +2365,7 @@ class JarvisChatWindow:
 
         cat_inner.bind("<Configure>", lambda _e: cat_canvas.configure(scrollregion=cat_canvas.bbox("all")))
         cat_canvas.bind("<Configure>", lambda e: cat_canvas.itemconfig(cat_win_id, width=e.width))
-
-        def _on_mousewheel(ev: tk.Event) -> None:
-            if cat_canvas.winfo_exists():
-                cat_canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
-
-        cat_canvas.bind("<Enter>", lambda _e: cat_canvas.bind_all("<MouseWheel>", _on_mousewheel))
-        cat_canvas.bind("<Leave>", lambda _e: cat_canvas.unbind_all("<MouseWheel>"))
+        self._bind_touch_pan(cat_canvas)
 
         # ---- 5. Barra de descarga ----
         guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
@@ -2281,13 +2668,7 @@ class JarvisChatWindow:
         v_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         v_inner.bind("<Configure>", lambda _e: v_canvas.configure(scrollregion=v_canvas.bbox("all")))
         v_canvas.bind("<Configure>", lambda e: v_canvas.itemconfig(v_win_id, width=e.width))
-
-        def _on_vwheel(ev: tk.Event) -> None:
-            if v_canvas.winfo_exists():
-                v_canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
-
-        v_canvas.bind("<Enter>", lambda _e: v_canvas.bind_all("<MouseWheel>", _on_vwheel))
-        v_canvas.bind("<Leave>", lambda _e: v_canvas.unbind_all("<MouseWheel>"))
+        self._bind_touch_pan(v_canvas)
 
         def _render_voices() -> None:
             for w in v_inner.winfo_children():
@@ -2330,10 +2711,12 @@ class JarvisChatWindow:
 
                 if installed:
                     def _uninstall_it(it: VoiceCatalogItem) -> None:
-                        if not messagebox.askyesno(
+                        if not self._ask_rounded_confirm(
                             "Desinstalar voz",
                             f"¿Eliminar los archivos locales de:\n{it.label}\n({it.size_mb})?",
                             parent=win,
+                            yes_text="Sí, desinstalar",
+                            no_text="Cancelar",
                         ):
                             return
                         ok, freed_mb = uninstall_voice_item(it)
@@ -2626,16 +3009,19 @@ class JarvisChatWindow:
                 else:
                     lines.append("  (Ninguno cargado — 0 MB usados por el asistente)")
                 content = "\n".join(lines)
-                if win.winfo_exists():
-                    win.after(
-                        0,
-                        lambda: (
-                            txt.config(state=tk.NORMAL),
-                            txt.delete("1.0", tk.END),
-                            txt.insert("1.0", content),
-                            txt.config(state=tk.DISABLED),
-                        ),
-                    )
+                try:
+                    if win.winfo_exists():
+                        win.after(
+                            0,
+                            lambda: (
+                                txt.config(state=tk.NORMAL),
+                                txt.delete("1.0", tk.END),
+                                txt.insert("1.0", content),
+                                txt.config(state=tk.DISABLED),
+                            ),
+                        )
+                except Exception:
+                    pass
 
             threading.Thread(target=_worker, daemon=True).start()
 
@@ -2662,6 +3048,195 @@ class JarvisChatWindow:
         self._make_btn(row, "↻ Actualizar", _refresh_view).pack(side=tk.LEFT)
         self._make_btn(row, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
+    def _ask_rounded_confirm(
+        self,
+        title: str,
+        message: str,
+        parent: Optional[tk.Misc] = None,
+        yes_text: str = "Sí, confirmar",
+        no_text: str = "Cancelar",
+    ) -> bool:
+        """Diálogo modal oscuro y redondeado de confirmación (reemplaza el messagebox blanco clásico)."""
+        host = parent if isinstance(parent, (tk.Tk, tk.Toplevel)) and parent.winfo_exists() else self.root
+        dlg = _DarkModal(self.root, title, width=500, height=235)
+        dlg.minsize(420, 200)
+        dlg.transient(host)
+
+        ans = {"ok": False}
+        card = _RoundedCard(dlg, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER_FOCUS, radius=12, pad=4)
+        card.pack(fill=tk.BOTH, expand=True, padx=14, pady=14)
+        tk.Label(
+            card.body,
+            text=title,
+            bg=BG_SURFACE,
+            fg="#ffffff",
+            font=("Segoe UI", 11, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X, padx=14, pady=(10, 4))
+        tk.Label(
+            card.body,
+            text=message,
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 9),
+            justify=tk.LEFT,
+            wraplength=430,
+            anchor="w",
+        ).pack(fill=tk.X, padx=14, pady=(0, 14))
+
+        btns = tk.Frame(card.body, bg=BG_SURFACE)
+        btns.pack(fill=tk.X, padx=14, pady=(0, 10))
+
+        def _choose(v: bool) -> None:
+            ans["ok"] = v
+            if dlg.winfo_exists():
+                dlg.destroy()
+
+        self._make_btn(btns, no_text, lambda: _choose(False), padx=14, pady=5).pack(side=tk.RIGHT, padx=(6, 0))
+        self._make_primary_btn(btns, yes_text, lambda: _choose(True), padx=14, pady=5).pack(side=tk.RIGHT)
+        dlg.bind("<Return>", lambda _e: _choose(True))
+        dlg.bind("<Escape>", lambda _e: _choose(False))
+        dlg.wait_window()
+        return ans["ok"]
+
+    def _setup_touch_and_dnd(self) -> None:
+        """Activa controles táctiles (arrastre vertical / rueda táctil / zoom) y Drag & Drop nativo Win32."""
+        # 1. Enrutamiento inteligente de rueda / gesto táctil de 1-2 dedos en Windows 11
+        def _global_wheel(ev: tk.Event) -> None:
+            if ev.state & 0x0004:  # Ctrl + rueda / pellizco táctil = zoom del chat
+                self._adjust_chat_zoom(1 if ev.delta > 0 else -1)
+                return
+            w = self.root.winfo_containing(ev.x_root, ev.y_root)
+            cur = w
+            while cur is not None:
+                if isinstance(cur, (tk.Text, tk.Listbox)):
+                    cur.yview_scroll(int(-1 * (ev.delta / 120)), "units")
+                    return
+                if isinstance(cur, tk.Canvas) and cur.cget("yscrollcommand"):
+                    cur.yview_scroll(int(-1 * (ev.delta / 120)), "units")
+                    return
+                cur = getattr(cur, "master", None)
+
+        self.root.bind_all("<MouseWheel>", _global_wheel, add="+")
+
+        # 2. Arrastre táctil (kinetic drag-scroll con dedo) en paneles de lectura y listas
+        for widget in (self.transcript, self.console_text, self.skills_listbox, self.sys_status_box):
+            self._bind_touch_pan(widget)
+
+        # 3. Atajo global Ctrl+V cuando el foco no está en otro Entry (pegar captura en cualquier momento)
+        def _root_paste(ev: tk.Event) -> Optional[str]:
+            focused = self.root.focus_get()
+            if focused is self.input_box:
+                return None
+            if isinstance(focused, tk.Entry):
+                return None
+            return self._on_paste_clipboard(ev)
+
+        self.root.bind("<Control-v>", _root_paste, add="+")
+        self.root.bind("<Control-V>", _root_paste, add="+")
+
+        # 4. Drag & Drop nativo desde el Explorador de Windows (WM_DROPFILES)
+        self._dnd_target = Win32DropTarget(self.root, self._on_files_dropped)
+        self.root.after(180, self._dnd_target.install)
+
+    def _bind_touch_pan(self, widget: tk.Misc) -> None:
+        """Permite desplazar suavemente arrastrando en vertical en pantallas táctiles."""
+        state = {"y": 0, "moved": False}
+
+        def _start(ev: tk.Event) -> None:
+            state["y"] = ev.y_root
+            state["moved"] = False
+
+        def _drag(ev: tk.Event) -> Optional[str]:
+            dy = state["y"] - ev.y_root
+            if abs(dy) >= 14:
+                steps = int(dy / 14)
+                if steps != 0 and hasattr(widget, "yview_scroll"):
+                    widget.yview_scroll(steps, "units")  # type: ignore[attr-defined]
+                    state["y"] = ev.y_root
+                    state["moved"] = True
+                    return "break"
+            return None
+
+        widget.bind("<ButtonPress-2>", _start, add="+")
+        widget.bind("<B2-Motion>", _drag, add="+")
+        if isinstance(widget, (tk.Listbox, tk.Canvas)):
+            widget.bind("<ButtonPress-1>", _start, add="+")
+            widget.bind("<B1-Motion>", _drag, add="+")
+
+    def _adjust_chat_zoom(self, delta: int) -> None:
+        self._chat_font_size = max(8, min(16, self._chat_font_size + delta))
+        sz = self._chat_font_size
+        self.transcript.config(font=("Segoe UI", sz))
+        self.transcript.tag_configure("welcome_title", font=("Segoe UI", sz + 1, "bold"))
+        self.transcript.tag_configure("welcome_body", font=("Segoe UI", max(8, sz - 1)))
+        self.transcript.tag_configure("user_msg", font=("Segoe UI", sz))
+        self.transcript.tag_configure("bot_msg", font=("Segoe UI", sz))
+        self.input_box.config(font=("Segoe UI", sz))
+
+    def _refresh_capabilities_async(self, model_name: Optional[str] = None) -> None:
+        target = (model_name or self.app.config.llm.model).strip()
+
+        def _worker() -> None:
+            caps = self.app.llm.get_capabilities(target, refresh=True)
+            self._enqueue("model_caps", (target, caps))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _apply_capabilities_to_ui(self, model_name: str, caps: ModelCapabilities) -> None:
+        """Activa o desactiva menús y controles automáticamente según lo que soporte el modelo elegido."""
+        self._current_caps = caps
+        summary = caps.badge_summary()
+        self.caps_pill.config(
+            text=summary,
+            fg=BLUE_INFO if caps.tools else ACCENT_TEXT,
+            bg=BG_ELEVATED if caps.tools else ACCENT_SOFT,
+        )
+        self.model_caps_lbl.config(
+            text=f"Capacidades ({model_name}): {summary}",
+            fg=GREEN if (caps.tools and caps.vision) else (BLUE_INFO if caps.tools else ACCENT_TEXT),
+        )
+
+        # 1. Thinking (razonamiento interno)
+        self.think_toggle.set_enabled(caps.thinking, disabled_note=" (No compatible)")
+        self.show_think_toggle.set_enabled(caps.thinking, disabled_note=" (No compatible)")
+        if not caps.thinking:
+            self._show_thinking = False
+
+        # 2. Tools & Skills / MCP
+        if self.steps_entry is not None:
+            self.steps_entry.config(state=tk.NORMAL if caps.tools else tk.DISABLED)
+        if caps.tools:
+            self.skill_toggle_btn.config(state=tk.NORMAL, text="Activar / Desactivar skill")
+            self.skills_listbox.config(fg=FG_PRIMARY)
+            self.skills_compat_lbl.config(
+                text="✓ Modelo compatible con Tools, Skills y control autónomo de PC.",
+                fg=GREEN,
+            )
+        else:
+            self.skill_toggle_btn.config(state=tk.DISABLED, text="No compatible (modelo sin Tools)")
+            self.skills_listbox.config(fg=FG_MUTED)
+            self.skills_compat_lbl.config(
+                text="⚠ Modelo solo conversacional: Tools, Skills y control de PC se desactivaron para evitar errores.",
+                fg=ACCENT_TEXT,
+            )
+
+        # 3. Visión (fotos / imágenes / videos)
+        if caps.vision:
+            self.photo_btn.config(state=tk.NORMAL if not self._is_busy else tk.DISABLED, text="🖼 Foto")
+        else:
+            self.photo_btn.config(state=tk.DISABLED, text="🖼 Sin visión")
+            # Si había imágenes/videos pendientes de un modelo anterior, limpiarlos para evitar errores
+            incompatible = [p for p in self._pending_attachments if Path(p).suffix.lower() in (IMAGE_EXTS | VIDEO_EXTS)]
+            if incompatible:
+                for p in incompatible:
+                    self._pending_attachments.remove(p)
+                self._render_attachments_bar()
+                self._log_console(
+                    f"Se quitaron {len(incompatible)} imagen(es)/video(s) adjuntos porque '{model_name}' no soporta visión.",
+                    "warn",
+                )
+
     def _switch_model_with_prompt(self, new_model: str, close_parent: Optional[tk.Toplevel] = None) -> None:
         old_model = self.app.config.llm.model
         new_model = new_model.strip()
@@ -2673,11 +3248,13 @@ class JarvisChatWindow:
             return
         unload_old = False
         if new_model != old_model and self._running_models:
-            unload_old = messagebox.askyesno(
+            unload_old = self._ask_rounded_confirm(
                 "Cambiar modelo local",
                 f"Vas a cambiar de '{old_model}' a '{new_model}'.\n\n"
                 "¿Deseas descargar el modelo anterior de la VRAM ahora mismo?",
                 parent=close_parent or self.root,
+                yes_text="Sí, liberar VRAM",
+                no_text="No por ahora",
             )
         self.model_var.set(new_model)
         self.app.config.llm.model = new_model
@@ -2685,6 +3262,7 @@ class JarvisChatWindow:
         self._apply_window_identity()
         self.model_pill.config(text=f"⬡ {new_model}")
         self._log_console(f"Modelo activo cambiado a: {new_model}", "ok")
+        self._refresh_capabilities_async(new_model)
         if unload_old:
             threading.Thread(
                 target=lambda: (self.app.llm.unload_vram(old_model), self._refresh_status_async()), daemon=True
@@ -2724,8 +3302,15 @@ class JarvisChatWindow:
                     self._is_busy = bool(payload)
                     self.send_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
                     self.mic_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
+                    self.attach_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
+                    self.photo_btn.config(
+                        state=tk.DISABLED if (self._is_busy or not self._current_caps.vision) else tk.NORMAL
+                    )
                 elif kind == "models":
                     self._apply_models_list(payload)
+                elif kind == "model_caps":
+                    m_name, caps = payload
+                    self._apply_capabilities_to_ui(m_name, caps)
                 elif kind == "status_pills":
                     ollama_ok, vram_text, sys_dump, running = payload
                     self._running_models = running
@@ -2742,7 +3327,7 @@ class JarvisChatWindow:
                     self._send_text_message()
                 elif kind == "confirm_req":
                     summary, event, box = payload
-                    box["ans"] = messagebox.askyesno(
+                    box["ans"] = self._ask_rounded_confirm(
                         f"{self.assistant_name} — Confirmación de seguridad",
                         f"{summary}\n\n¿Autorizas ejecutar esta acción?",
                         parent=self.root,
@@ -2813,32 +3398,127 @@ class JarvisChatWindow:
     def _on_shift_enter_key(self, _event: tk.Event) -> str:
         return ""
 
-    def _pick_attachments(self) -> None:
+    def _add_attachment_paths(self, paths: list[str], source: str = "selector") -> int:
+        added = 0
+        blocked_visual: list[str] = []
+        for raw_p in paths:
+            p = Path(raw_p)
+            if not p.exists() or not p.is_file():
+                continue
+            ext = p.suffix.lower()
+            if ext in (IMAGE_EXTS | VIDEO_EXTS) and not self._current_caps.vision:
+                blocked_visual.append(p.name)
+                continue
+            sp = str(p)
+            if sp not in self._pending_attachments:
+                self._pending_attachments.append(sp)
+                added += 1
+        if blocked_visual:
+            msg = (
+                f"Imagen/video no compatible con '{self.app.config.llm.model}' (sin 👁 Visión): "
+                f"{', '.join(blocked_visual[:3])}."
+            )
+            self._log_console(msg, "warn")
+            self.status_dot.config(fg=ACCENT)
+            self.status_label.config(text="Modelo actual sin visión")
+        if added:
+            self._render_attachments_bar()
+            self._log_console(f"{added} archivo(s) añadido(s) desde {source}.", "ok")
+        return added
+
+    def _on_paste_clipboard(self, _event: Optional[tk.Event] = None) -> Optional[str]:
+        """Soporte de Ctrl+V para pegar capturas/fotos del portapapeles o archivos copiados en el Explorador."""
+        try:
+            from PIL import Image, ImageGrab
+
+            clip = ImageGrab.grabclipboard()
+        except Exception:
+            return None
+
+        if clip is None:
+            return None
+
+        # Caso 1: Imagen en el portapapeles (Win+Shift+S, navegador, WhatsApp, Paint)
+        if hasattr(clip, "save"):
+            if not self._current_caps.vision:
+                self._log_console(
+                    f"No se puede pegar la foto: el modelo '{self.app.config.llm.model}' no soporta 👁 Visión.",
+                    "warn",
+                )
+                self.status_dot.config(fg=ACCENT)
+                self.status_label.config(text="Sin visión en este modelo")
+                return "break"
+            try:
+                clip_dir = Path(tempfile.gettempdir()) / "jarvis_clipboard"
+                clip_dir.mkdir(parents=True, exist_ok=True)
+                out_path = clip_dir / f"captura_{datetime.now().strftime('%H%M%S_%f')[:9]}.png"
+                clip.save(out_path, format="PNG")
+                self._add_attachment_paths([str(out_path)], source="portapapeles (Ctrl+V)")
+                return "break"
+            except Exception as exc:
+                self._log_console(f"Error al pegar imagen del portapapeles: {exc}", "err")
+                return "break"
+
+        # Caso 2: Lista de archivos copiados con Ctrl+C en el Explorador de Windows
+        if isinstance(clip, list) and clip:
+            self._add_attachment_paths([str(p) for p in clip], source="portapapeles (Ctrl+V)")
+            return "break"
+
+        return None
+
+    def _on_files_dropped(self, paths: list[str]) -> None:
+        """Recibe archivos arrastrados y soltados directamente sobre la ventana."""
+        if not paths:
+            return
+        self._add_attachment_paths(paths, source="arrastrar y soltar")
+        self.input_box.focus_set()
+
+    def _pick_visual_media(self) -> None:
+        if not self._current_caps.vision:
+            self._log_console(
+                f"El modelo '{self.app.config.llm.model}' no soporta visión. Elige uno con 👁 Visión (ej. gemma4:e4b).",
+                "warn",
+            )
+            return
         paths = filedialog.askopenfilenames(
-            title="Adjuntar imágenes, videos, documentos o archivos",
+            title="Adjuntar fotos, imágenes o videos para visión",
             filetypes=[
+                ("Fotos y videos", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff *.mp4 *.mkv *.avi *.mov *.webm"),
+                ("Imágenes", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff"),
+                ("Videos", "*.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v"),
+            ],
+            parent=self.root,
+        )
+        if paths:
+            self._add_attachment_paths(list(paths), source="selector visual")
+
+    def _pick_attachments(self) -> None:
+        if self._current_caps.vision:
+            ftypes = [
                 (
                     "Todos los soportados",
                     "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.mkv *.avi *.mov *.webm "
                     "*.pdf *.docx *.xlsx *.xlsm *.txt *.md *.csv *.json *.yaml *.yml *.py *.js *.ts *.zip *.mp3 *.wav *.ogg",
                 ),
-                ("Imágenes", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff"),
-                ("Videos", "*.mp4 *.mkv *.avi *.mov *.webm *.wmv *.m4v"),
-                ("Documentos (PDF/Word/Excel/Texto)", "*.pdf *.docx *.xlsx *.xlsm *.txt *.md *.csv *.json *.py"),
+                ("Documentos y código", "*.pdf *.docx *.xlsx *.xlsm *.txt *.md *.csv *.json *.yaml *.yml *.py *.js *.ts *.zip"),
+                ("Imágenes y videos", "*.png *.jpg *.jpeg *.webp *.bmp *.gif *.mp4 *.mkv *.avi *.mov *.webm"),
                 ("Todos los archivos", "*.*"),
-            ],
+            ]
+        else:
+            ftypes = [
+                (
+                    "Documentos, código y archivos (modelo sin visión)",
+                    "*.pdf *.docx *.xlsx *.xlsm *.txt *.md *.csv *.json *.yaml *.yml *.py *.js *.ts *.zip *.mp3 *.wav *.ogg",
+                ),
+                ("Todos los archivos", "*.*"),
+            ]
+        paths = filedialog.askopenfilenames(
+            title="Adjuntar documentos o archivos locales",
+            filetypes=ftypes,
             parent=self.root,
         )
-        if not paths:
-            return
-        added = 0
-        for p in paths:
-            if p not in self._pending_attachments:
-                self._pending_attachments.append(p)
-                added += 1
-        if added:
-            self._render_attachments_bar()
-            self._log_console(f"{added} archivo(s) adjuntado(s) al próximo mensaje.", "info")
+        if paths:
+            self._add_attachment_paths(list(paths), source="selector de archivos")
 
     def _remove_attachment(self, path: str) -> None:
         if path in self._pending_attachments:
@@ -2851,42 +3531,27 @@ class JarvisChatWindow:
         if not self._pending_attachments:
             self.attachments_bar.pack_forget()
             return
-        # Empaquetar justo encima del compositor (usando before si existe o al final del chat_top)
         if not self.attachments_bar.winfo_ismapped():
-            self.attachments_bar.pack(fill=tk.X, pady=(0, 4), before=self.input_box.master)
+            self.attachments_bar.pack(fill=tk.X, pady=(0, 4), before=self.composer_card)
         for p in self._pending_attachments:
             name = Path(p).name
             ext = Path(p).suffix.lower()
             icon = (
-                "🖼" if ext in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
-                else "🎬" if ext in {".mp4", ".mkv", ".avi", ".mov", ".webm"}
+                "🖼" if ext in IMAGE_EXTS
+                else "🎬" if ext in VIDEO_EXTS
                 else "📄" if ext in {".pdf", ".docx", ".xlsx", ".xlsm"}
                 else "🎵" if ext in {".mp3", ".wav", ".ogg", ".m4a"}
                 else "📎"
             )
-            chip = tk.Frame(self.attachments_bar, bg=ACCENT_SOFT, highlightthickness=1, highlightbackground=BORDER_FOCUS)
-            chip.pack(side=tk.LEFT, padx=(0, 5), pady=2)
-            tk.Label(
-                chip,
-                text=f"{icon} {name[:26]}",
-                bg=ACCENT_SOFT,
-                fg=ACCENT_TEXT,
-                font=("Segoe UI", 8, "bold"),
-                padx=6,
-                pady=2,
-            ).pack(side=tk.LEFT)
-            rm = tk.Label(
-                chip,
-                text="×",
-                bg=ACCENT_SOFT,
-                fg=FG_SECONDARY,
-                font=("Segoe UI", 9, "bold"),
-                cursor="hand2",
-                padx=4,
+            chip_btn = self._make_soft_btn(
+                self.attachments_bar,
+                f"{icon} {name[:24]}   ×",
+                lambda target=p: self._remove_attachment(target),
+                padx=9,
+                pady=3,
             )
-            rm.pack(side=tk.RIGHT)
-            rm.bind("<Button-1>", lambda _e, target=p: self._remove_attachment(target))
-            _HoverTooltip(chip, f"Archivo adjunto:\n{p}\nClic en × para quitar.")
+            chip_btn.pack(side=tk.LEFT, padx=(0, 5), pady=2)
+            _HoverTooltip(chip_btn, f"Archivo adjunto:\n{p}\nToca o haz clic para quitar.")
 
     def _send_text_message(self) -> None:
         if self._is_busy:
@@ -3189,10 +3854,12 @@ class JarvisChatWindow:
         if getattr(self.app, "tray", None) is not None:
             self.app.tray.reload_theme(t, assistant_name=self.assistant_name)
         self._log_console(f"Tema '{t.preset}' guardado en config.yaml (acento={t.accent}).", "ok")
-        if messagebox.askyesno(
+        if self._ask_rounded_confirm(
             "Aplicar nuevo tema",
             f"Paleta '{t.preset}' guardada.\n¿Deseas reiniciar la ventana ahora para ver los nuevos colores aplicados en toda la interfaz?",
             parent=self.root,
+            yes_text="Reiniciar ahora",
+            no_text="Más tarde",
         ):
             self._restart_jarvis()
 
@@ -3232,11 +3899,14 @@ class JarvisChatWindow:
                 f"Configuración de modelo guardada: {cfg.model} (temp={cfg.temperature:.2f}, ctx={cfg.num_ctx}, think={cfg.think})",
                 "ok",
             )
+            self._refresh_capabilities_async(cfg.model)
             if new_model != old_model and self._running_models:
-                if messagebox.askyesno(
+                if self._ask_rounded_confirm(
                     "Liberar modelo anterior",
                     f"Cambiaste de '{old_model}' a '{new_model}'.\n¿Descargar '{old_model}' de la VRAM ahora?",
                     parent=self.root,
+                    yes_text="Sí, liberar VRAM",
+                    no_text="No",
                 ):
                     threading.Thread(
                         target=lambda: (self.app.llm.unload_vram(old_model), self._refresh_status_async()), daemon=True
@@ -3402,6 +4072,7 @@ class JarvisChatWindow:
 
     def _refresh_all_async(self) -> None:
         self._refresh_models_async()
+        self._refresh_capabilities_async()
         self._refresh_status_async()
         self._refresh_audio_devices()
         self._refresh_gems()
@@ -3455,6 +4126,9 @@ class JarvisChatWindow:
         return self._skill_items[idx] if 0 <= idx < len(self._skill_items) else None
 
     def _toggle_selected_skill(self) -> None:
+        if not self._current_caps.tools:
+            self._log_console("Skills no disponibles: el modelo actual no soporta 🛠 Tools.", "warn")
+            return
         item = self._get_selected_skill()
         if not item:
             return
@@ -3525,6 +4199,8 @@ class JarvisChatWindow:
         self._on_close()
 
     def _on_close(self) -> None:
+        if self._dnd_target is not None:
+            self._dnd_target.uninstall()
         try:
             self.app.shutdown()
         except Exception:
