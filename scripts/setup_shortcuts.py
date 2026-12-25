@@ -31,8 +31,14 @@ def _get_real_desktop() -> Path:
 
 
 def _remove_old_shortcuts(desktop: Path) -> None:
-    """Elimina cualquier acceso directo viejo de Jarvis antes de crear el nuevo para evitar duplicados o íconos en caché."""
-    old_names = ("Jarvis.lnk", "Jarvis Chat.lnk", "Jarvis Studio.lnk", "Jarvis Local Agent.lnk")
+    """Elimina cualquier acceso directo viejo antes de crear el nuevo para evitar duplicados o íconos en caché."""
+    old_names = (
+        "Jarvis.lnk",
+        "Jarvis Chat.lnk",
+        "Jarvis Studio.lnk",
+        "Jarvis Local Agent.lnk",
+        "Asistente de IA Local.lnk",
+    )
     for name in old_names:
         target = desktop / name
         if target.exists():
@@ -93,11 +99,11 @@ def main() -> int:
     # 1. Borrar todos los shortcuts viejos primero
     _remove_old_shortcuts(desktop)
 
-    # 2. Crear ÚNICAMENTE el nuevo acceso directo unificado "Jarvis.lnk" (abre Jarvis Studio + activa voz 24/7 en bandeja)
+    # 2. Crear ÚNICAMENTE el nuevo acceso directo unificado "Asistente de IA Local.lnk" (abre Studio + activa voz 24/7)
     _create_shortcut(
-        desktop / "Jarvis.lnk",
+        desktop / "Asistente de IA Local.lnk",
         PROJECT_ROOT / "start_jarvis_chat.vbs",
-        "Jarvis Studio + Asistente de Voz 24/7 (100% Local)",
+        "Asistente de IA Local — Studio + Voz 24/7 (100% Local)",
         APP_ID_STUDIO,
     )
 
