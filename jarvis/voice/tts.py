@@ -26,6 +26,23 @@ from jarvis.config import PROJECT_ROOT, TTSConfig
 logger = logging.getLogger(__name__)
 
 
+def _ensure_ascii_espeak_dir(src_dir: str | Path, tag: str = "espeak-ng-data") -> str:
+    """Garantiza una ruta 100% ASCII para espeak-ng C++ cuando el usuario de Windows contiene tildes (ej. 'C:\\Users\\Tomás')."""
+    src = Path(src_dir)
+    s = str(src)
+    if all(ord(c) < 128 for c in s):
+        return s
+    import os
+    import shutil
+
+    public_base = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / ".jarvis_espeak"
+    dst = public_base / tag
+    if not (dst / "phontab").exists() and src.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+    return str(dst)
+
+
 def clean_text_for_speech(text: str) -> str:
     """Limpia formato markdown y símbolos para que suene natural al hablar."""
     if not text:
@@ -105,9 +122,14 @@ class LocalTTS:
                     f"No se encontró la voz Piper en {p_path}. Instálala desde el Gestor de Voces (1 clic)."
                 )
             from piper_tts import PiperVoice
+            from piper_tts.voice import ESPEAK_DATA_DIR
 
             logger.info("Cargando voz Piper TTS local: %s", p_path.name)
-            self._piper_voice = PiperVoice.load(str(p_path), config_path=str(c_path if c_path.exists() else self.config_path))
+            self._piper_voice = PiperVoice.load(
+                str(p_path),
+                config_path=str(c_path if c_path.exists() else self.config_path),
+                espeak_data_dir=_ensure_ascii_espeak_dir(ESPEAK_DATA_DIR, "piper-espeak-ng-data"),
+            )
             self._loaded_piper_path = str(p_path)
             self._active_engine = "piper"
             return
@@ -117,14 +139,23 @@ class LocalTTS:
 
         if desired == "kokoro" and self.kokoro_model_path.exists() and self.kokoro_voices_path.exists():
             try:
-                from kokoro_onnx import Kokoro
+                import espeakng_loader
+                from kokoro_onnx import EspeakConfig, Kokoro
 
                 logger.info(
                     "Cargando voz humana Kokoro ONNX (CPU): %s (voz=%s)",
                     self.kokoro_model_path.name,
                     self.config.kokoro_voice,
                 )
-                self._kokoro = Kokoro(str(self.kokoro_model_path), str(self.kokoro_voices_path))
+                espeak_cfg = EspeakConfig(
+                    lib_path=str(espeakng_loader.get_library_path()),
+                    data_path=_ensure_ascii_espeak_dir(espeakng_loader.get_data_path(), "kokoro-espeak-ng-data"),
+                )
+                self._kokoro = Kokoro(
+                    str(self.kokoro_model_path),
+                    str(self.kokoro_voices_path),
+                    espeak_config=espeak_cfg,
+                )
                 self._active_engine = "kokoro"
                 return
             except Exception as exc:
@@ -132,9 +163,14 @@ class LocalTTS:
 
         if self.model_path.exists():
             from piper_tts import PiperVoice
+            from piper_tts.voice import ESPEAK_DATA_DIR
 
             logger.info("Cargando voz Piper TTS de respaldo: %s", self.model_path.name)
-            self._piper_voice = PiperVoice.load(str(self.model_path), config_path=str(self.config_path))
+            self._piper_voice = PiperVoice.load(
+                str(self.model_path),
+                config_path=str(self.config_path),
+                espeak_data_dir=_ensure_ascii_espeak_dir(ESPEAK_DATA_DIR, "piper-espeak-ng-data"),
+            )
             self._loaded_piper_path = str(self.model_path)
             self._active_engine = "piper"
             return

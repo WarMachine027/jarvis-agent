@@ -109,7 +109,22 @@ class WakeWordDetector:
             if self.oww_model_dir and (self.oww_model_dir / "embedding_model.onnx").exists():
                 kwargs["embedding_model_path"] = str(self.oww_model_dir / "embedding_model.onnx")
 
-            self._oww_model = Model(**kwargs)
+            import onnxruntime as ort
+
+            _orig_sess_init = ort.InferenceSession.__init__
+
+            def _single_thread_sess_init(sess_self, path_or_bytes, sess_options=None, providers=None, **kw):
+                if sess_options is None:
+                    sess_options = ort.SessionOptions()
+                sess_options.intra_op_num_threads = 1
+                sess_options.inter_op_num_threads = 1
+                return _orig_sess_init(sess_self, path_or_bytes, sess_options=sess_options, providers=providers, **kw)
+
+            ort.InferenceSession.__init__ = _single_thread_sess_init  # type: ignore[method-assign]
+            try:
+                self._oww_model = Model(**kwargs)
+            finally:
+                ort.InferenceSession.__init__ = _orig_sess_init  # type: ignore[method-assign]
             keys = list(self._oww_model.models.keys())
             if keys:
                 self._oww_key = keys[0]
@@ -161,11 +176,13 @@ class WakeWordDetector:
             except queue.Full:
                 pass
 
-        # Buffers para detección híbrida de "Jarvis" en español
+        # Buffers para detección híbrida de "Jarvis" en español y ahorro de batería en silencio
         in_speech = False
         speech_frames: list[np.ndarray] = []
         pre_roll: list[np.ndarray] = []
         silence_frames = 0
+        oww_idle_frames = 0
+        oww_sleeping = False
         # 0.7s de silencio tras una frase corta para verificar si dijo "Jarvis..."
         hybrid_silence_needed = 9  # 9 * 80 ms = 720 ms
         max_hybrid_frames = 75     # 6.0 s máximo para frase one-shot ("Jarvis, abre Spotify")
@@ -197,23 +214,37 @@ class WakeWordDetector:
                 except queue.Empty:
                     continue
 
-                # 1. Evaluación continua ultraligera con openWakeWord ONNX (~0.5ms)
-                if self._oww_model is not None:
-                    preds = self._oww_model.predict(frame)
-                    score = float(preds.get(self._oww_key, 0.0))
-                    if score >= self.cfg.oww_threshold:
-                        logger.info("Wake word detectada por openWakeWord (score=%.3f)", score)
-                        self.reset_buffer()
-                        return WakeEvent(
-                            triggered=True,
-                            inline_command="",
-                            source="openwakeword",
-                            confidence=score,
-                        )
-
-                # 2. Seguimiento adaptativo de ruido ambiente + detección híbrida de "Jarvis"
                 rms = compute_rms(frame)
                 thresh = self.current_rms_threshold
+
+                # 1. Evaluación ultraligera con openWakeWord ONNX (con suspensión en silencio prolongado para cuidar batería)
+                if self._oww_model is not None:
+                    oww_gate = thresh * 0.50
+                    if rms < oww_gate and not in_speech:
+                        oww_idle_frames += 1
+                        if oww_idle_frames > 12:
+                            oww_sleeping = True
+                    else:
+                        if oww_sleeping:
+                            for pf in pre_roll:
+                                self._oww_model.predict(pf)
+                            oww_sleeping = False
+                        oww_idle_frames = 0
+
+                    if not oww_sleeping:
+                        preds = self._oww_model.predict(frame)
+                        score = float(preds.get(self._oww_key, 0.0))
+                        if score >= self.cfg.oww_threshold:
+                            logger.info("Wake word detectada por openWakeWord (score=%.3f)", score)
+                            self.reset_buffer()
+                            return WakeEvent(
+                                triggered=True,
+                                inline_command="",
+                                source="openwakeword",
+                                confidence=score,
+                            )
+
+                # 2. Seguimiento adaptativo de ruido ambiente + detección híbrida de "Jarvis"
 
                 if not in_speech:
                     # Actualizar piso de ruido suavemente durante silencio
