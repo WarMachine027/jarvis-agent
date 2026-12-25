@@ -112,8 +112,8 @@ class JarvisAgent:
                 if pbs:
                     playbooks_block = f"\n=== PROCEDIMIENTOS APRENDIDOS DE APPS ===\n{pbs}"
         if tools_enabled and self.skills is not None:
-            s_idx = self.skills.get_skills_summary_index(max_items=30)
-            s_act = self.skills.get_active_skills_prompt(max_chars=2400)
+            s_idx = self.skills.get_skills_summary_index(max_items=10)
+            s_act = self.skills.get_active_skills_prompt(max_chars=1800)
             parts = [p for p in (s_idx, s_act) if p]
             if parts:
                 skills_block = "\n=== SKILLS DE ANTIGRAVITY Y PLUGINS ===\n" + "\n\n".join(parts)
@@ -193,114 +193,120 @@ class JarvisAgent:
         empty_retries = 0
         had_tool_calls = False
 
-        for step in range(1, max_steps + 1):
-            logger.info("Paso agéntico %d/%d", step, max_steps)
-            self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
-            _emit("status", {"state": "thinking", "detail": f"Razonando (paso {step}/{max_steps})..."})
+        try:
+            for step in range(1, max_steps + 1):
+                logger.info("Paso agéntico %d/%d", step, max_steps)
+                self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
+                _emit("status", {"state": "thinking", "detail": f"Razonando (paso {step}/{max_steps})..."})
 
-            try:
-                resp = self.llm.chat(messages=messages, tools=tool_schemas)
-            except Exception as exc:
-                logger.exception("Fallo al consultar el modelo local Ollama")
-                return f"Tuve un problema al comunicarme con el modelo local: {exc}"
+                try:
+                    resp = self.llm.chat(messages=messages, tools=tool_schemas)
+                except Exception as exc:
+                    logger.exception("Fallo al consultar el modelo local Ollama")
+                    return f"Tuve un problema al comunicarme con el modelo local: {exc}"
 
-            if resp.thinking:
-                _emit("thinking", {"step": step, "text": resp.thinking})
+                if resp.thinking:
+                    _emit("thinking", {"step": step, "text": resp.thinking})
 
-            if not resp.tool_calls:
-                content = (resp.content or "").strip()
-                if not content and step < max_steps and empty_retries < 2:
-                    # Evitar detenerse con un falso "Listo, tarea completada" si el modelo devolvió vacío
-                    empty_retries += 1
-                    logger.warning(
-                        "El modelo devolvió respuesta vacía sin herramientas (intento %d); pidiendo continuar.",
-                        empty_retries,
+                if not resp.tool_calls:
+                    content = (resp.content or "").strip()
+                    if not content and step < max_steps and empty_retries < 2:
+                        # Evitar detenerse con un falso "Listo, tarea completada" si el modelo devolvió vacío
+                        empty_retries += 1
+                        logger.warning(
+                            "El modelo devolvió respuesta vacía sin herramientas (intento %d); pidiendo continuar.",
+                            empty_retries,
+                        )
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"No devolviste ninguna acción ni respuesta final. La instrucción original del usuario es: "
+                                    f"«{user_text or 'analizar los archivos adjuntos'}». "
+                                    "Continúa ejecutando las herramientas necesarias hasta completarla y responde con el resultado real."
+                                ),
+                            }
+                        )
+                        continue
+                    if content:
+                        final_reply = content
+                        break
+                    final_reply = (
+                        "No obtuve una respuesta clara tras varios intentos. "
+                        "¿Puedes repetirme brevemente qué paso deseas que haga?"
                     )
-                    messages.append(
-                        {
-                            "role": "user",
-                            "content": (
-                                f"No devolviste ninguna acción ni respuesta final. La instrucción original del usuario es: "
-                                f"«{user_text or 'analizar los archivos adjuntos'}». "
-                                "Continúa ejecutando las herramientas necesarias hasta completarla y responde con el resultado real."
-                            ),
-                        }
-                    )
-                    continue
-                if content:
-                    final_reply = content
                     break
-                final_reply = (
-                    "No obtuve una respuesta clara tras varios intentos. "
-                    "¿Puedes repetirme brevemente qué paso deseas que haga?"
-                )
-                break
 
-            had_tool_calls = True
-            empty_retries = 0
+                had_tool_calls = True
+                empty_retries = 0
 
-            # Registrar mensaje del asistente con las llamadas solicitadas
-            assistant_msg: dict[str, Any] = {
-                "role": "assistant",
-                "content": resp.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {"name": tc.name, "arguments": tc.arguments},
-                    }
-                    for tc in resp.tool_calls
-                ],
-            }
-            messages.append(assistant_msg)
+                # Registrar mensaje del asistente con las llamadas solicitadas
+                assistant_msg: dict[str, Any] = {
+                    "role": "assistant",
+                    "content": resp.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {"name": tc.name, "arguments": tc.arguments},
+                        }
+                        for tc in resp.tool_calls
+                    ],
+                }
+                messages.append(assistant_msg)
 
-            pending_images: list[str] = []
+                pending_images: list[str] = []
 
-            for tc in resp.tool_calls:
-                self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
-                _emit("tool_call", {"name": tc.name, "arguments": tc.arguments})
-                result = self.tools.execute(tc.name, tc.arguments)
-                _emit("tool_result", {"name": tc.name, "ok": result.ok, "preview": str(result.output)[:240]})
-                # Guardar el último mensaje de WhatsApp enviado en memoria interna limpia (sin contaminar el historial con sintaxis de herramientas)
-                if tc.name == "whatsapp_write_message" and result.ok and tc.arguments.get("message"):
-                    dest = tc.arguments.get("contact_name") or "chat abierto"
-                    self._last_sent_whatsapp = f"Destinatario: {dest} | Texto: {tc.arguments['message']}"
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_name": tc.name,
-                        "content": result.to_message_text(),
-                    }
-                )
-                if result.image_path and Path(result.image_path).exists():
-                    pending_images.append(result.image_path)
-
-            # Si alguna herramienta produjo una captura de pantalla, adjuntarla al modelo multimodal (Gemma 4)
-            if pending_images:
-                b64_images: list[str] = []
-                for p in pending_images[-2:]:
-                    try:
-                        b64_images.append(base64.b64encode(Path(p).read_bytes()).decode("ascii"))
-                    except Exception:
-                        logger.warning("No se pudo leer captura %s", p)
-                if b64_images:
+                for tc in resp.tool_calls:
+                    self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
+                    _emit("tool_call", {"name": tc.name, "arguments": tc.arguments})
+                    result = self.tools.execute(tc.name, tc.arguments)
+                    _emit("tool_result", {"name": tc.name, "ok": result.ok, "preview": str(result.output)[:240]})
+                    # Guardar el último mensaje de WhatsApp enviado en memoria interna limpia (sin contaminar el historial con sintaxis de herramientas)
+                    if tc.name == "whatsapp_write_message" and result.ok and tc.arguments.get("message"):
+                        dest = tc.arguments.get("contact_name") or "chat abierto"
+                        self._last_sent_whatsapp = f"Destinatario: {dest} | Texto: {tc.arguments['message']}"
                     messages.append(
                         {
-                            "role": "user",
-                            "content": (
-                                f"Aquí tienes la captura de pantalla solicitada por la herramienta. "
-                                f"Objetivo original del usuario: «{user_text or 'analizar pantalla'}». "
-                                "Analízala con cuidado, ejecuta el siguiente paso si la tarea aún no está terminada "
-                                "y no te detengas hasta completarla por completo."
-                            ),
-                            "images": b64_images,
+                            "role": "tool",
+                            "tool_name": tc.name,
+                            "content": result.to_message_text(),
                         }
                     )
-        else:
-            final_reply = (
-                "Alcancé el límite de pasos para esta tarea. "
-                "Puedes decirme si deseas que continúe desde donde quedé."
-            )
+                    if result.image_path and Path(result.image_path).exists():
+                        pending_images.append(result.image_path)
+
+                # Si alguna herramienta produjo una captura de pantalla, adjuntarla al modelo multimodal (Gemma 4)
+                if pending_images:
+                    b64_images: list[str] = []
+                    for p in pending_images[-2:]:
+                        try:
+                            b64_images.append(base64.b64encode(Path(p).read_bytes()).decode("ascii"))
+                        except Exception:
+                            logger.warning("No se pudo leer captura %s", p)
+                    if b64_images:
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    f"Aquí tienes la captura de pantalla solicitada por la herramienta. "
+                                    f"Objetivo original del usuario: «{user_text or 'analizar pantalla'}». "
+                                    "Analízala con cuidado, ejecuta el siguiente paso si la tarea aún no está terminada "
+                                    "y no te detengas hasta completarla por completo."
+                                ),
+                                "images": b64_images,
+                            }
+                        )
+            else:
+                final_reply = (
+                    "Alcancé el límite de pasos para esta tarea. "
+                    "Puedes decirme si deseas que continúe desde donde quedé."
+                )
+        finally:
+            # Garantizar que el estado (y el audio ThinkingHeartbeat) siempre se detengan al terminar o fallar
+            if not self.state.should_stop and self.state.state in (AgentState.THINKING, AgentState.EXECUTING):
+                next_state = AgentState.PAUSED if self.state.is_paused else AgentState.LISTENING
+                self.state.set_state(next_state, "Listo")
 
         # Guardar turno limpio en memoria conversacional (sin texto falso de logs de herramientas)
         self.history.append({"role": "user", "content": history_user_text})
