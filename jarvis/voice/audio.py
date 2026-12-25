@@ -188,8 +188,8 @@ class ThinkingHeartbeat:
             self._stop_evt.set()
             t = self._thread
             self._thread = None
-        if t is not None and t.is_alive():
-            t.join(timeout=0.35)
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=0.8)
 
     def _loop(self) -> None:
         sr = self._sr
