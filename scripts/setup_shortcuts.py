@@ -1,4 +1,4 @@
-"""Crea o actualiza los accesos directos de escritorio con el ícono mandala y AppUserModelID en Windows 11."""
+"""Limpia accesos directos anteriores de Jarvis y crea el nuevo acceso directo único en el Escritorio (ícono mandala + AppUserModelID)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,36 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ICO_PATH = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
 APP_ID_STUDIO = "Jarvis.Agent.Studio.1"
-APP_ID_VOICE = "Jarvis.Agent.Voice.1"
+
+
+def _get_real_desktop() -> Path:
+    """Obtiene la carpeta real del Escritorio en Windows (incluso si está redirigida por OneDrive)."""
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", '[Environment]::GetFolderPath("Desktop")'],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        p = Path(res.stdout.strip())
+        if res.returncode == 0 and p.exists():
+            return p
+    except Exception:
+        pass
+    return Path.home() / "Desktop"
+
+
+def _remove_old_shortcuts(desktop: Path) -> None:
+    """Elimina cualquier acceso directo viejo de Jarvis antes de crear el nuevo para evitar duplicados o íconos en caché."""
+    old_names = ("Jarvis.lnk", "Jarvis Chat.lnk", "Jarvis Studio.lnk", "Jarvis Local Agent.lnk")
+    for name in old_names:
+        target = desktop / name
+        if target.exists():
+            try:
+                target.unlink()
+                print(f"Eliminado acceso directo anterior: {target}")
+            except Exception as exc:
+                print(f"[WARN] No se pudo borrar {target}: {exc}")
 
 
 def _stamp_shortcut_aumid(lnk_path: Path, app_id: str) -> bool:
@@ -56,25 +85,23 @@ def _create_shortcut(lnk_path: Path, vbs_path: Path, description: str, app_id: s
 
 
 def main() -> int:
-    desktop = Path.home() / "Desktop"
+    desktop = _get_real_desktop()
     if not desktop.exists():
         print(f"[ERROR] No existe carpeta Escritorio: {desktop}")
         return 1
 
+    # 1. Borrar todos los shortcuts viejos primero
+    _remove_old_shortcuts(desktop)
+
+    # 2. Crear ÚNICAMENTE el nuevo acceso directo unificado "Jarvis.lnk" (abre Jarvis Studio + activa voz 24/7 en bandeja)
     _create_shortcut(
         desktop / "Jarvis.lnk",
-        PROJECT_ROOT / "start_jarvis.vbs",
-        "Jarvis - Asistente personal 24/7 por voz (bandeja del sistema)",
-        APP_ID_VOICE,
-    )
-    _create_shortcut(
-        desktop / "Jarvis Chat.lnk",
         PROJECT_ROOT / "start_jarvis_chat.vbs",
-        "Jarvis Studio - Chat, consola y panel de control local",
+        "Jarvis Studio + Asistente de Voz 24/7 (100% Local)",
         APP_ID_STUDIO,
     )
 
-    # Notificar al Shell de Windows para refrescar caché de íconos
+    # 3. Notificar al Shell de Windows para refrescar caché de íconos
     try:
         subprocess.run(["ie4uinit.exe", "-show"], check=False)
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, wintypes.LPCVOID(0), wintypes.LPCVOID(0))
