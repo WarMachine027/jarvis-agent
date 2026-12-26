@@ -24,5 +24,7 @@ logs/
 *.lnk
 config.yaml.bak
 data/.installed_commit
+jarvis/ui/jarvis_mandala_themed.ico
+jarvis/ui/jarvis_mandala_themed.accent
 .DS_Store
 Thumbs.db
