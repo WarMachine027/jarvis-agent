@@ -72,7 +72,9 @@ _GREETING_RE = re.compile(
     r"^(hola+|buenas|buenos\s+d[ií]as|buenas\s+tardes|buenas\s+noches|hey|oye|saludos|"
     r"qu[eé]\s+tal|c[oó]mo\s+est[aá]s|todo\s+bien|gracias|muchas\s+gracias|mil\s+gracias|"
     r"ok+|vale|listo|perfecto|genial|excelente|entendido|chao|adi[oó]s|hasta\s+luego|"
-    r"nos\s+vemos|me\s+escuchas|est[aá]s\s+ah[ií]|qui[eé]n\s+eres|c[oó]mo\s+te\s+llamas)"
+    r"nos\s+vemos|me\s+escuchas|est[aá]s\s+ah[ií]|qui[eé]n\s+eres|c[oó]mo\s+te\s+llamas|"
+    r"pres[eé]ntate|hola[,\s]+pres[eé]ntate|dime\s+tus\s+capacidades|cu[aá]les\s+son\s+tus\s+capacidades|"
+    r"qu[eé]\s+puedes\s+hacer|para\s+qu[eé]\s+sirves|en\s+qu[eé]\s+me\s+puedes\s+ayudar)"
     r"[\s,!?.¡¿a-záéíóúñ]*$",
     re.IGNORECASE,
 )
