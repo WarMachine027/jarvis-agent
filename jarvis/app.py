@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from jarvis.config import JarvisConfig, load_config
+from jarvis.config import PROJECT_ROOT, JarvisConfig, load_config
 from jarvis.core.agent import JarvisAgent
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.memory import MemoryManager, register_memory_tools
@@ -25,6 +25,7 @@ from jarvis.tools.spotify import register_spotify_tools
 from jarvis.tools.system_power import register_system_power_tools
 from jarvis.tools.web_access import register_web_and_search_tools
 from jarvis.tools.windows_apps import register_windows_tools
+from jarvis.ui.hotkeys import GlobalHotkeyManager
 from jarvis.ui.tray import JarvisTray
 from jarvis.voice.audio import ThinkingHeartbeat, play_chime, record_command
 from jarvis.voice.stt import LocalSTT
@@ -64,10 +65,13 @@ def setup_logging(config: JarvisConfig, verbose_console: bool = False) -> Path:
 class JarvisApplication:
     """Ensambla y ejecuta todos los subsistemas locales de Jarvis."""
 
-    def __init__(self, config: JarvisConfig, cli_mode: bool = False) -> None:
+    def __init__(self, config: JarvisConfig, cli_mode: bool = False, config_path: str | Path | None = None) -> None:
         self.config = config
+        self.config_path = Path(config_path) if config_path else (PROJECT_ROOT / "config.yaml")
+        self._config_mtime: float = self.config_path.stat().st_mtime if self.config_path.exists() else 0.0
         self.cli_mode = cli_mode
         self.state = StateManager()
+        self.hotkeys: Optional[GlobalHotkeyManager] = None
 
         # 1. Cliente LLM local (Ollama + Gemma 4)
         self.llm = LocalLLMClient(config.llm)
@@ -141,6 +145,48 @@ class JarvisApplication:
             volume=config.voice.wake_word.heartbeat_volume,
         )
         self.state.subscribe(self._on_state_for_heartbeat)
+
+    def _maybe_reload_live_config(self) -> None:
+        """Sincroniza en vivo config.yaml (voz, nombre, wake words, modelo, tema y atajos) entre Studio y el servicio 24/7."""
+        try:
+            if not self.config_path.exists():
+                return
+            mtime = self.config_path.stat().st_mtime
+            if mtime <= self._config_mtime:
+                return
+            self._config_mtime = mtime
+            fresh = load_config(self.config_path)
+            self.config = fresh
+            self.agent.config = fresh
+            self.llm.config = fresh.llm
+            if self.tts is not None:
+                self.tts.config = fresh.voice.tts
+                self.tts.output_device = fresh.voice.output_device
+                self.tts.reset_engine()
+            if self.wake is not None:
+                self.wake.voice_config = fresh.voice
+                self.wake.cfg = fresh.voice.wake_word
+            if self.tray is not None:
+                self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name)
+            if self.hotkeys is not None:
+                self.hotkeys.reload(fresh.ui.hotkey_invoke, fresh.ui.hotkey_cancel)
+            logger.info(
+                "Configuración recargada en vivo: nombre=%s, motor_tts=%s, modelo=%s",
+                fresh.identity.name,
+                fresh.voice.tts.engine,
+                fresh.llm.model,
+            )
+        except Exception as exc:
+            logger.debug("No se pudo recargar config.yaml en vivo: %s", exc)
+
+    def cancel_current_operation(self) -> None:
+        """Cancela la operación activa (LLM, herramientas, TTS y sonido de pensamiento)."""
+        self.agent.cancel()
+        if self.tts is not None:
+            self.tts.stop()
+        self._heartbeat.stop()
+        if not self.state.should_stop and not self.state.is_paused:
+            self.state.set_state(AgentState.LISTENING, "Cancelado")
 
     def _on_state_for_heartbeat(self, new_state: AgentState, _detail: str) -> None:
         if not self.config.voice.wake_word.thinking_heartbeat:
@@ -294,11 +340,14 @@ class JarvisApplication:
             self.tts.speak(f"{assistant_name} listo. Di mi nombre cuando me necesites.")
 
             while not self.state.should_stop:
+                self._maybe_reload_live_config()
                 assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
                 if not self.state.is_paused:
                     self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
 
                 event = self.wake.wait_for_wake()
+                self._maybe_reload_live_config()
+                assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
                 if self.state.should_stop or not event.triggered:
                     break
 
@@ -344,6 +393,7 @@ class JarvisApplication:
                 logger.info("%s responde: %s", assistant_name, reply)
 
                 if reply:
+                    self._maybe_reload_live_config()
                     self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
                     self.tts.speak(reply)
 
@@ -364,6 +414,8 @@ class JarvisApplication:
 
     def shutdown(self) -> None:
         self.state.request_stop()
+        if self.hotkeys is not None:
+            self.hotkeys.stop()
         self._heartbeat.stop()
         if self.tts:
             self.tts.stop()
@@ -377,6 +429,15 @@ class JarvisApplication:
         log_path = setup_logging(self.config, verbose_console=not use_tray)
         self._voice_thread = threading.Thread(target=self._voice_loop, name="JarvisVoiceLoop", daemon=True)
         self._voice_thread.start()
+
+        # Atajos globales de Windows (por defecto Ctrl+Space invoca, Ctrl+Shift+X cancela)
+        self.hotkeys = GlobalHotkeyManager(
+            invoke_combo=self.config.ui.hotkey_invoke,
+            cancel_combo=self.config.ui.hotkey_cancel,
+            on_invoke=lambda: (self.state.resume() if self.state.is_paused else None, self.state.trigger_manual_listen()),
+            on_cancel=self.cancel_current_operation,
+        )
+        self.hotkeys.start()
 
         if use_tray and self.config.ui.tray_enabled:
             self.tray = JarvisTray(
