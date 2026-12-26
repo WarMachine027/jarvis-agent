@@ -270,17 +270,20 @@ class WakeWordDetector:
                         # Verificar solo si el segmento tiene al menos 0.4s de audio
                         if len(speech_frames) >= 5:
                             clip = np.concatenate(speech_frames)
+                            kws = [k.strip() for k in (self.cfg.keywords or []) if k.strip()]
+                            prompt_kws = ", ".join(k.title() for k in kws[:4]) + "." if kws else "Jarvis, Hey Jarvis."
                             transcript = self.stt.transcribe_pcm(
                                 clip,
                                 sample_rate=self.voice_config.sample_rate,
                                 fast=True,
-                                initial_prompt="Jarvis, Hey Jarvis, Oye Jarvis.",
+                                initial_prompt=prompt_kws,
                             )
                             logger.debug("Verificación híbrida escuchó: '%s'", transcript)
                             cmd = extract_wake_command(transcript, self.cfg.keywords)
                             if cmd is not None:
                                 logger.info(
-                                    "Wake word 'Jarvis' detectada en modo híbrido (comando directo: '%s')",
+                                    "Wake word detectada en modo híbrido (prompt=%s, comando directo: '%s')",
+                                    prompt_kws,
                                     cmd,
                                 )
                                 self.reset_buffer()
