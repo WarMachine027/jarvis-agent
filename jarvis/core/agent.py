@@ -195,6 +195,129 @@ def _select_relevant_tool_schemas(
     return filtered or all_schemas[:10]
 
 
+_FAST_SPOTIFY_URL_RE = re.compile(
+    r"(https?://open\.spotify\.com/(playlist|track|album|artist|episode|show)/[A-Za-z0-9]+(?:\?\S*)?)",
+    re.IGNORECASE,
+)
+_FAST_PLAIN_URL_RE = re.compile(r"^\s*(https?://\S+)\s*$", re.IGNORECASE)
+_FAST_OPEN_APP_RE = re.compile(
+    r"^(?:por\s+favor\s+)?(?:abre|abrir|inicia|iniciar|lanza|lanzar|ejecuta|ejecutar)\s+"
+    r"(?:la\s+app\s+(?:de\s+)?|el\s+programa\s+(?:de\s+)?|la\s+aplicaci[oó]n\s+(?:de\s+)?)?"
+    r"([a-záéíóúñ0-9][a-záéíóúñ0-9 .+\-]{1,35}?)"
+    r"(?:\s+(?:en\s+mi\s+pc|de\s+mi\s+pc|por\s+favor|ahora|ya))?[\s.!]*$",
+    re.IGNORECASE,
+)
+_FAST_MEDIA_CTRL = {
+    "pausa": "pause",
+    "pausa spotify": "pause",
+    "pausa la musica": "pause",
+    "pausa la música": "pause",
+    "pon pausa": "pause",
+    "continua": "play_pause",
+    "continúa": "play_pause",
+    "reanuda": "play_pause",
+    "siguiente": "next",
+    "siguiente cancion": "next",
+    "siguiente canción": "next",
+    "pasa la cancion": "next",
+    "pasa la canción": "next",
+    "anterior": "previous",
+    "cancion anterior": "previous",
+    "canción anterior": "previous",
+}
+
+
+def _try_fast_direct_action(
+    user_text: str,
+    tools: ToolRegistry,
+    state: StateManager,
+    emit: Callable[[str, dict[str, Any]], None],
+) -> Optional[str]:
+    """Ejecuta en <0.5s tareas inequívocas de 1 paso (abrir Edge, SolidWorks, WhatsApp, playlists/URLs de Spotify) sin esperar al LLM."""
+    raw = (user_text or "").strip()
+    if not raw:
+        return None
+    low = raw.lower().strip(" .,!?¡¿")
+
+    # 1. Control rápido de música Spotify
+    if low in _FAST_MEDIA_CTRL:
+        action = _FAST_MEDIA_CTRL[low]
+        state.set_state(AgentState.EXECUTING, f"Ejecutando: spotify_control ({action})")
+        emit("tool_call", {"name": "spotify_control", "arguments": {"action": action}})
+        res = tools.execute("spotify_control", {"action": action})
+        emit("tool_result", {"name": "spotify_control", "ok": res.ok, "preview": str(res.output)[:200]})
+        if res.ok:
+            return f"Listo ({action})."
+        return None
+
+    # 2. Enlace directo de Spotify (playlist/track/album) -> abrir en la app de escritorio o navegador
+    m_sp = _FAST_SPOTIFY_URL_RE.search(raw)
+    if m_sp and len(raw.split()) <= 6:
+        url = m_sp.group(1)
+        kind = m_sp.group(2).lower()
+        sp_id = url.split(f"/{kind}/", 1)[1].split("?", 1)[0]
+        sp_uri = f"spotify:{kind}:{sp_id}"
+        state.set_state(AgentState.EXECUTING, f"Abriendo {kind} en Spotify")
+        emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
+        res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
+        if not res.ok:
+            res = tools.execute("open_in_my_edge", {"url": url})
+        emit("tool_result", {"name": "spotify_url", "ok": res.ok, "preview": url})
+        if res.ok:
+            return f"Abriendo {kind} en Spotify."
+        return None
+
+    # 3. URL sola -> abrir al instante en Edge habitual
+    m_url = _FAST_PLAIN_URL_RE.match(raw)
+    if m_url:
+        url = m_url.group(1)
+        state.set_state(AgentState.EXECUTING, "Abriendo enlace en Edge")
+        emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": url}})
+        res = tools.execute("open_in_my_edge", {"url": url})
+        emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": url})
+        if res.ok:
+            return f"Listo, abrí {url} en Edge."
+        return None
+
+    # 4. "Abre <app>" simple de 1 solo paso (sin "y", "luego", "después", "playlist", etc.)
+    if not any(sep in low for sep in (" y ", " luego ", " después ", " despues ", " con ", " para ", "playlist", "canción", "cancion", "http")):
+        m_app = _FAST_OPEN_APP_RE.match(raw)
+        if m_app:
+            app_name = m_app.group(1).strip()
+            app_low = app_name.lower()
+            if app_low in ("edge", "microsoft edge", "el navegador", "navegador"):
+                state.set_state(AgentState.EXECUTING, "Abriendo Microsoft Edge")
+                emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": "https://www.bing.com"}})
+                res = tools.execute("open_in_my_edge", {"url": "https://www.bing.com"})
+                if not res.ok:
+                    res = tools.execute("open_app", {"app_name": "Microsoft Edge"})
+                emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": str(res.output)[:200]})
+                if res.ok:
+                    return "Listo, abrí Microsoft Edge."
+                return None
+
+            if app_low in ("spotify",):
+                state.set_state(AgentState.EXECUTING, "Abriendo Spotify")
+                emit("tool_call", {"name": "spotify_open", "arguments": {}})
+                res = tools.execute("spotify_open", {})
+                emit("tool_result", {"name": "spotify_open", "ok": res.ok, "preview": str(res.output)[:200]})
+                if res.ok:
+                    return "Listo, abrí Spotify."
+                return None
+
+            if len(app_name.split()) <= 3:
+                state.set_state(AgentState.EXECUTING, f"Abriendo {app_name}")
+                emit("tool_call", {"name": "open_app", "arguments": {"app_name": app_name}})
+                res = tools.execute("open_app", {"app_name": app_name})
+                emit("tool_result", {"name": "open_app", "ok": res.ok, "preview": str(res.output)[:200]})
+                if res.ok:
+                    return f"Listo, abrí {app_name}."
+                # Si open_app no la encontró, intentar continuar con el LLM normal
+                return None
+
+    return None
+
+
 class JarvisAgent:
     """Orquesta el razonamiento de Gemma 4 con memoria persistente, Gems y herramientas locales."""
 
@@ -322,6 +445,21 @@ class JarvisAgent:
             effective_user_text = f"{prepared.context_text}\n\n=== INSTRUCCIÓN DEL USUARIO ===\n{prompt_body}"
             summ_tag = ", ".join(prepared.summaries)
             history_user_text = f"{prompt_body}\n[Adjuntos: {summ_tag}]"
+
+        # Vía ultrarrápida (<0.5s) para tareas inequívocas de 1 paso: abrir apps (Edge, SolidWorks, WhatsApp, Spotify), URLs o control multimedia
+        if not att_paths and caps.tools:
+            try:
+                fast_reply = _try_fast_direct_action(user_text, self.tools, self.state, _emit)
+                if fast_reply is not None:
+                    self.history.append({"role": "user", "content": history_user_text})
+                    self.history.append({"role": "assistant", "content": fast_reply})
+                    if len(self.history) > self._max_history_turns * 2:
+                        self.history = self.history[-(self._max_history_turns * 2) :]
+                    return fast_reply
+            finally:
+                if not self.state.should_stop and self.state.state in (AgentState.THINKING, AgentState.EXECUTING):
+                    next_state = AgentState.PAUSED if self.state.is_paused else AgentState.LISTENING
+                    self.state.set_state(next_state, "Listo")
 
         fast_chat = _is_pure_greeting_or_chitchat(user_text, has_attachments=bool(att_paths))
         use_tools = bool(caps.tools and not fast_chat)
