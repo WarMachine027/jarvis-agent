@@ -98,7 +98,7 @@ def main() -> int:
         return 0
 
     config = load_config(args.config)
-    app = JarvisApplication(config=config, cli_mode=args.cli)
+    app = JarvisApplication(config=config, cli_mode=args.cli, config_path=args.config)
 
     if args.setup_browser:
         app.run_setup_browser()
