@@ -55,7 +55,7 @@ class STTConfig(BaseModel):
 
 
 class TTSConfig(BaseModel):
-    engine: str = "kokoro"  # "kokoro" | "piper" | "sapi" | "edge"
+    engine: str = "kokoro"  # "kokoro" | "piper" | "sapi" | "edge" | "clone"
     kokoro_model: str = "models/kokoro/kokoro-v1.0.int8.onnx"
     kokoro_voices: str = "models/kokoro/voices-v1.0.bin"
     kokoro_voice: str = "em_alex"
@@ -64,6 +64,8 @@ class TTSConfig(BaseModel):
     voice_config: str = "models/piper/es_MX-claude-high.onnx.json"
     sapi_voice: str = ""  # Vacío = voz predeterminada de Windows
     edge_voice: str = "es-MX-JorgeNeural"
+    clone_ref_wav: str = ""  # Ruta relativa a muestra WAV en models/voices_custom/
+    clone_language: str = "es"
     length_scale: float = 0.96
     volume: float = 1.0
 

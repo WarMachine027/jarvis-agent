@@ -263,11 +263,18 @@ class JarvisApplication:
     def _voice_loop(self) -> None:
         """Bucle continuo 24/7: espera 'Jarvis' -> graba comando -> ejecuta agente -> responde por voz."""
         try:
-            self.state.set_state(AgentState.STARTING, "Verificando Ollama y precalentando Gemma 4...")
-            if not self.llm.ensure_server_running():
-                self.state.set_state(AgentState.ERROR, "Ollama no está ejecutándose")
-                logger.error("No se pudo iniciar Ollama local.")
-                return
+            self.state.set_state(AgentState.STARTING, "Verificando Ollama...")
+            retry_n = 0
+            while not self.llm.ensure_server_running(wait_seconds=12.0):
+                if self.state.should_stop:
+                    return
+                retry_n += 1
+                self.state.set_state(
+                    AgentState.ERROR,
+                    f"Esperando Ollama (reintento {retry_n})...",
+                )
+                logger.warning("Ollama aún no responde (reintento %d); reintentando en 4s...", retry_n)
+                time.sleep(4.0)
 
             # Precalentar solo si warmup_on_start está activo (false por defecto para dejar 0 MB VRAM en juegos)
             warmup_thread = None
