@@ -130,6 +130,7 @@ class JarvisTray:
         on_exit: Callable[[], None],
         theme: Optional[ThemeConfig] = None,
         assistant_name: str = "Jarvis",
+        on_cancel: Optional[Callable[[], None]] = None,
     ) -> None:
         self.state = state
         self.log_file = log_file
@@ -137,6 +138,7 @@ class JarvisTray:
         self.on_reset_memory = on_reset_memory
         self.on_release_vram = on_release_vram
         self.on_exit = on_exit
+        self.on_cancel = on_cancel
         self.theme = theme
         self.assistant_name = (assistant_name or "Jarvis").strip()
         self._icon: Optional[pystray.Icon] = None
@@ -183,6 +185,12 @@ class JarvisTray:
         if self.state.is_paused:
             self.state.resume()
         self.state.trigger_manual_listen()
+
+    def _cancel_now(self, icon, item) -> None:
+        if self.on_cancel is not None:
+            self.on_cancel()
+        if self._icon:
+            self._icon.update_menu()
 
     def _toggle_autostart(self, icon, item) -> None:
         set_autostart(not is_autostart_enabled())
@@ -237,6 +245,17 @@ class JarvisTray:
             pystray.MenuItem("Abrir chat y panel de control", self._open_chat_window, default=True),
             pystray.MenuItem("Buscar actualizaciones (GitHub)", self._open_chat_window),
             pystray.MenuItem("Hablar ahora (activar)", self._talk_now),
+            pystray.MenuItem(
+                "Cancelar operación actual",
+                self._cancel_now,
+                enabled=lambda item: self.state.state in (
+                    AgentState.THINKING,
+                    AgentState.EXECUTING,
+                    AgentState.SPEAKING,
+                    AgentState.RECORDING,
+                    AgentState.CONFIRMING,
+                ),
+            ),
             pystray.MenuItem(
                 lambda item: "Reanudar escucha" if self.state.is_paused else "Pausar escucha",
                 self._toggle_pause,

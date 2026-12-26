@@ -1570,9 +1570,10 @@ class JarvisChatWindow:
         self.left_area = tk.Frame(self.h_pane, bg=BG_CANVAS)
         self.h_pane.add(self.left_area, stretch="always", minsize=340)
 
-        # ---- Panel derecho: Inspector Studio (redimensionable arrastrando el borde) ----
-        self.side_panel = tk.Frame(self.h_pane, bg=BG_SIDEBAR, width=365, highlightthickness=1, highlightbackground=BORDER)
-        self.h_pane.add(self.side_panel, stretch="never", minsize=250, width=365)
+        # ---- Panel derecho: Inspector Studio redondeado (redimensionable arrastrando el borde) ----
+        self.side_panel_card = _RoundedCard(self.h_pane, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        self.side_panel = self.side_panel_card.body
+        self.h_pane.add(self.side_panel_card, stretch="never", minsize=250, width=365)
 
         self.notebook = ttk.Notebook(self.side_panel)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
@@ -1661,9 +1662,10 @@ class JarvisChatWindow:
             side=tk.RIGHT, padx=1
         )
 
-        # Área de burbujas scrollable (siempre expandible vertical y horizontalmente)
-        chat_wrap = tk.Frame(chat_top, bg=BG_SIDEBAR, highlightthickness=1, highlightbackground=BORDER)
-        chat_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        # Área de burbujas scrollable dentro de tarjeta redondeada
+        chat_wrap_card = _RoundedCard(chat_top, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        chat_wrap_card.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        chat_wrap = chat_wrap_card.body
         chat_sb = ttk.Scrollbar(chat_wrap, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar")
         chat_sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.chat_canvas = tk.Canvas(
@@ -1764,9 +1766,10 @@ class JarvisChatWindow:
 
         self.v_pane.add(chat_top, stretch="always", minsize=210)
 
-        # --- Mitad inferior: Consola / Terminal compacta ---
-        self.console_frame = tk.Frame(self.v_pane, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        c_hdr = tk.Frame(self.console_frame, bg=BG_SURFACE, height=28)
+        # --- Mitad inferior: Consola / Terminal redondeada ---
+        self.console_frame = _RoundedCard(self.v_pane, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        c_body = self.console_frame.body
+        c_hdr = tk.Frame(c_body, bg=BG_SURFACE, height=26)
         c_hdr.pack(fill=tk.X)
         c_hdr.pack_propagate(False)
         tk.Label(
@@ -1781,7 +1784,7 @@ class JarvisChatWindow:
         )
 
         con_wrap, self.console_text = self._make_scrollable_text(
-            self.console_frame, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=10, pady=6, height=6
+            c_body, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=10, pady=6, height=6
         )
         con_wrap.pack(fill=tk.BOTH, expand=True)
         self.console_text.tag_configure("info", foreground=FG_MUTED)
@@ -4591,11 +4594,12 @@ class JarvisChatWindow:
         row = tk.Frame(self.chat_inner, bg=BG_SIDEBAR)
         row.pack(fill=tk.X, padx=pad_lr, pady=(5, 2))
 
-        bubble = tk.Frame(row, bg=b_bg, highlightthickness=1, highlightbackground=b_border)
+        bubble_card = _RoundedCard(row, bg=b_bg, parent_bg=BG_SIDEBAR, border_color=b_border, radius=14, pad=2)
         if mode == "stacked" or role in ("welcome", "err"):
-            bubble.pack(fill=tk.X, expand=True)
+            bubble_card.pack(fill=tk.X, expand=True)
         else:
-            bubble.pack(side=side)
+            bubble_card.pack(side=side)
+        bubble = bubble_card.body
 
         top = tk.Frame(bubble, bg=b_bg)
         top.pack(fill=tk.X, padx=11, pady=(6, 1))
@@ -4636,7 +4640,7 @@ class JarvisChatWindow:
         )
         body_lbl._is_msg_body = True  # type: ignore[attr-defined]
         body_lbl.pack(fill=tk.X, padx=11, pady=(1, 8))
-        return bubble, hdr_lbl, body_lbl
+        return row, hdr_lbl, body_lbl
 
     def _push_bubble(self, role: str, header: str, text: str) -> None:
         entry = {"role": role, "header": header, "text": text}
@@ -4668,7 +4672,7 @@ class JarvisChatWindow:
     def _finalize_streaming_if_any(self) -> None:
         if self._streaming_bubble is not None:
             try:
-                self._streaming_bubble.master.destroy()
+                self._streaming_bubble.destroy()
             except Exception:
                 pass
         self._streaming_bubble = None
@@ -5287,10 +5291,10 @@ class JarvisChatWindow:
 
     def _toggle_panel(self) -> None:
         if self._panel_visible:
-            self.h_pane.forget(self.side_panel)
+            self.h_pane.forget(self.side_panel_card)
             self._panel_visible = False
         else:
-            self.h_pane.add(self.side_panel, stretch="never", minsize=250, width=365)
+            self.h_pane.add(self.side_panel_card, stretch="never", minsize=250, width=365)
             self._panel_visible = True
 
     def _toggle_console(self) -> None:
