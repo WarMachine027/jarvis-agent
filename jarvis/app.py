@@ -449,6 +449,7 @@ class JarvisApplication:
                 on_exit=self.shutdown,
                 theme=self.config.theme,
                 assistant_name=self.config.identity.name,
+                on_cancel=self.cancel_current_operation,
             )
             try:
                 self.tray.run()
