@@ -48,7 +48,9 @@ from jarvis.core.model_catalog import (
     ModelCatalogItem,
     recommend_for_vram,
 )
+from jarvis.core.routines import VoiceRoutine, load_routines, save_routines
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
+from jarvis.ui.hotkeys import GlobalHotkeyManager
 from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
 from jarvis.ui.win_dnd import Win32DropTarget
 from jarvis.voice.audio import list_audio_devices, record_command
@@ -1079,6 +1081,13 @@ class JarvisChatWindow:
         self._speak_var_val = bool(app.config.ui.chat_speak_replies)
         self._latest_update_info: Optional[UpdateInfo] = None
         self._checking_updates: bool = False
+        self._chat_messages: list[dict[str, str]] = []
+        self._streaming_lbl: Optional[tk.Label] = None
+        self._streaming_hdr_lbl: Optional[tk.Label] = None
+        self._streaming_bubble: Optional[tk.Frame] = None
+        self._streaming_text: str = ""
+        self._streaming_active: bool = False
+        self._hotkeys: Optional[GlobalHotkeyManager] = None
 
         self.app.safety.confirm_callback = self._gui_confirm
 
@@ -1127,9 +1136,20 @@ class JarvisChatWindow:
         )
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Escape>", lambda _e: self._cancel_operation() if self._is_busy else None)
         self.root.after(80, self._drain_queue)
         self.root.after(200, self._refresh_all_async)
         self.root.after(2200, lambda: self._check_updates_async(silent=True))
+        # Atajo global para cancelar desde cualquier app mientras Studio está procesando
+        try:
+            self._hotkeys = GlobalHotkeyManager(
+                invoke_combo="",
+                cancel_combo=getattr(self.app.config.ui, "hotkey_cancel", "ctrl+shift+x"),
+                on_cancel=lambda: self.root.after(0, self._cancel_operation),
+            )
+            self._hotkeys.start()
+        except Exception:
+            pass
 
     @property
     def assistant_name(self) -> str:
@@ -1586,40 +1606,19 @@ class JarvisChatWindow:
         )
         self.v_pane.pack(fill=tk.BOTH, expand=True)
 
-        # --- Mitad superior: Chat conversacional limpio ---
+        # --- Mitad superior: Chat en burbujas reales (compositor y barra anclados ABAJO para que la consola nunca los tape) ---
         chat_top = tk.Frame(self.v_pane, bg=BG_CANVAS)
-        chat_wrap, self.transcript = self._make_scrollable_text(
-            chat_top, bg=BG_SIDEBAR, fg=FG_PRIMARY, font=("Segoe UI", 10), padx=16, pady=12
-        )
-        chat_wrap.pack(fill=tk.BOTH, expand=True)
 
-        self.transcript.tag_configure(
-            "welcome_title", foreground=ACCENT_BRIGHT, font=("Segoe UI", 11, "bold"), spacing1=2, spacing3=2
-        )
-        self.transcript.tag_configure("welcome_body", foreground=FG_SECONDARY, font=("Segoe UI", 9), spacing3=6)
-        self.transcript.tag_configure(
-            "user_hdr", foreground=BLUE_INFO, font=("Segoe UI", 8, "bold"), spacing1=10, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "user_msg", foreground="#f8fafc", font=("Segoe UI", 10), lmargin1=14, lmargin2=14, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "bot_hdr", foreground=ACCENT_TEXT, font=("Segoe UI", 8, "bold"), spacing1=10, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "bot_msg", foreground=FG_PRIMARY, font=("Segoe UI", 10), lmargin1=14, lmargin2=14, spacing3=2
-        )
-        self.transcript.tag_configure(
-            "sys_msg", foreground=FG_MUTED, font=("Segoe UI", 8, "italic"), spacing1=3, spacing3=1
-        )
-        self.transcript.tag_configure(
-            "err_msg", foreground=RED, font=("Segoe UI", 9, "bold"), lmargin1=14, lmargin2=14, spacing1=2
-        )
-        self._apply_chat_layout_tags(getattr(self.app.config.ui, "chat_layout", "stacked"))
+        self.composer_card = _RoundedCard(chat_top, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=3)
+        self.composer_card.pack(side=tk.BOTTOM, fill=tk.X, pady=(0, 3))
+        composer = self.composer_card.body
 
-        # Barra de utilidades + compositor compacto debajo del chat
+        # Barra de archivos adjuntos (oculta hasta que el usuario adjunta/pega/arrastra archivos)
+        self.attachments_bar = tk.Frame(chat_top, bg=BG_CANVAS)
+
+        # Barra de utilidades del chat (anclada sobre el compositor)
         chat_tools = tk.Frame(chat_top, bg=BG_CANVAS)
-        chat_tools.pack(fill=tk.X, pady=(6, 4))
+        chat_tools.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 3))
 
         self.speak_var = tk.BooleanVar(value=self._speak_var_val)
         self._make_toggle_with_info(
@@ -1629,31 +1628,30 @@ class JarvisChatWindow:
             "Reproduce automáticamente cada respuesta del chat usando el motor TTS local configurado.",
             command=self._on_toggle_speak,
             bg=BG_CANVAS,
-        ).pack(side=tk.LEFT, padx=(2, 12))
+        ).pack(side=tk.LEFT, padx=(2, 10))
 
         self.show_think_var = tk.BooleanVar(value=False)
         show_think_row = self._make_toggle_with_info(
             chat_tools,
-            "Mostrar pensamiento en consola",
+            "Mostrar pensamiento",
             self.show_think_var,
-            "Muestra en la consola inferior el razonamiento interno (se desactiva si el modelo no soporta thinking).",
+            "Muestra en la consola inferior el razonamiento interno (si el modelo soporta thinking).",
             command=lambda: setattr(self, "_show_thinking", bool(self.show_think_var.get())),
             bg=BG_CANVAS,
         )
         show_think_row.pack(side=tk.LEFT)
         self.show_think_toggle: _ModernToggle = show_think_row.toggle  # type: ignore[attr-defined]
 
-        self._make_btn(chat_tools, "Guardar chat", self._export_chat, bg=BG_SURFACE, padx=8, pady=2).pack(
+        self._make_btn(chat_tools, "Guardar chat", self._export_chat, bg=BG_SURFACE, padx=7, pady=2).pack(
             side=tk.RIGHT, padx=2
         )
-        self._make_btn(chat_tools, "Copiar último", self._copy_last_reply, bg=BG_SURFACE, padx=8, pady=2).pack(
+        self._make_btn(chat_tools, "Copiar último", self._copy_last_reply, bg=BG_SURFACE, padx=7, pady=2).pack(
             side=tk.RIGHT, padx=2
         )
-        self._make_btn(chat_tools, "Detener voz", self._stop_tts, bg=BG_SURFACE, padx=8, pady=2).pack(
+        self._make_btn(chat_tools, "Detener voz", self._stop_tts, bg=BG_SURFACE, padx=7, pady=2).pack(
             side=tk.RIGHT, padx=2
         )
-        # Controles táctiles rápidos (zoom de texto + ir abajo)
-        self._make_btn(chat_tools, "▼", lambda: self.transcript.see(tk.END), bg=BG_SURFACE, padx=7, pady=2).pack(
+        self._make_btn(chat_tools, "▼", self._scroll_chat_bottom, bg=BG_SURFACE, padx=7, pady=2).pack(
             side=tk.RIGHT, padx=2
         )
         self._make_btn(chat_tools, "A+", lambda: self._adjust_chat_zoom(1), bg=BG_SURFACE, padx=6, pady=2).pack(
@@ -1663,12 +1661,43 @@ class JarvisChatWindow:
             side=tk.RIGHT, padx=1
         )
 
-        # Barra de archivos adjuntos (oculta hasta que el usuario adjunta/pega/arrastra archivos)
-        self.attachments_bar = tk.Frame(chat_top, bg=BG_CANVAS)
+        # Área de burbujas scrollable (siempre expandible vertical y horizontalmente)
+        chat_wrap = tk.Frame(chat_top, bg=BG_SIDEBAR, highlightthickness=1, highlightbackground=BORDER)
+        chat_wrap.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        chat_sb = ttk.Scrollbar(chat_wrap, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar")
+        chat_sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.chat_canvas = tk.Canvas(
+            chat_wrap,
+            bg=BG_SIDEBAR,
+            highlightthickness=0,
+            bd=0,
+            yscrollcommand=chat_sb.set,
+        )
+        self.chat_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        chat_sb.config(command=self.chat_canvas.yview)
+        self.chat_inner = tk.Frame(self.chat_canvas, bg=BG_SIDEBAR)
+        self._chat_win_id = self.chat_canvas.create_window((0, 0), window=self.chat_inner, anchor="nw")
+        self.chat_inner.bind(
+            "<Configure>",
+            lambda _e: self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all")),
+        )
+        self._chat_wrap_job: Optional[str] = None
 
-        self.composer_card = _RoundedCard(chat_top, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=3)
-        self.composer_card.pack(fill=tk.X, pady=(0, 4))
-        composer = self.composer_card.body
+        def _on_chat_canvas_cfg(e: tk.Event) -> None:
+            self.chat_canvas.itemconfig(self._chat_win_id, width=max(160, e.width))
+            if self._chat_wrap_job is not None:
+                try:
+                    self.root.after_cancel(self._chat_wrap_job)
+                except Exception:
+                    pass
+            self._chat_wrap_job = self.root.after(70, self._update_bubble_wraplengths)
+
+        self.chat_canvas.bind("<Configure>", _on_chat_canvas_cfg)
+        self.chat_canvas.bind(
+            "<MouseWheel>",
+            lambda e: self.chat_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"),
+        )
+        self._bind_touch_pan(self.chat_canvas)
 
         self.input_box = tk.Text(
             composer,
@@ -1695,8 +1724,24 @@ class JarvisChatWindow:
         btn_col = tk.Frame(composer, bg=BG_SURFACE)
         btn_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 6), pady=6)
 
-        self.send_btn = self._make_primary_btn(btn_col, "Enviar  ↵", self._send_text_message, padx=14, pady=5)
-        self.send_btn.pack(fill=tk.X, pady=(0, 4))
+        send_row = tk.Frame(btn_col, bg=BG_SURFACE)
+        send_row.pack(fill=tk.X, pady=(0, 4))
+        self.send_btn = self._make_primary_btn(send_row, "Enviar  ↵", self._send_text_message, padx=12, pady=5)
+        self.send_btn.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        self.cancel_btn = self._make_btn(
+            send_row,
+            "■ Cancelar",
+            self._cancel_operation,
+            bg=RED_SOFT,
+            fg="#fda4af",
+            hover_bg=RED_HOVER,
+            border_color="#5b1f2d",
+            padx=9,
+            pady=5,
+        )
+        self.cancel_btn.pack(side=tk.RIGHT)
+        self.cancel_btn.config(state=tk.DISABLED)
+        _HoverTooltip(self.cancel_btn, "Detiene al instante la respuesta, herramienta o voz en curso (también con Escape).")
 
         sub_row = tk.Frame(btn_col, bg=BG_SURFACE)
         sub_row.pack(fill=tk.X)
@@ -1717,7 +1762,7 @@ class JarvisChatWindow:
         self.mic_btn.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0))
         _HoverTooltip(self.mic_btn, "Graba un comando por micrófono y lo transcribe localmente con faster-whisper.")
 
-        self.v_pane.add(chat_top, stretch="always", minsize=260)
+        self.v_pane.add(chat_top, stretch="always", minsize=210)
 
         # --- Mitad inferior: Consola / Terminal compacta ---
         self.console_frame = tk.Frame(self.v_pane, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
@@ -1808,6 +1853,20 @@ class JarvisChatWindow:
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
         )
         self._make_btn(m_actions, "VRAM", self._open_vram_dialog, pady=4).pack(side=tk.RIGHT, padx=(3, 0))
+
+        c_hw = self._make_card(
+            f,
+            "Perfiles rápidos de hardware",
+            info="Ajusta contexto, velocidad, keep-alive y STT en 1 clic según si estás en portátil (CPU) o escritorio (GPU dedicada).",
+        )
+        hw_row = tk.Frame(c_hw, bg=BG_SURFACE)
+        hw_row.pack(fill=tk.X)
+        self._make_btn(hw_row, "💻 Portátil CPU", lambda: self._apply_hw_profile("laptop"), padx=8, pady=4).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
+        )
+        self._make_btn(hw_row, "🖥 Escritorio GPU", lambda: self._apply_hw_profile("desktop"), padx=8, pady=4).pack(
+            side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
+        )
 
         c_params = self._make_card(
             f,
@@ -2059,7 +2118,8 @@ class JarvisChatWindow:
             anchor="w",
         )
         self.skills_compat_lbl.pack(fill=tk.X, pady=(0, 4))
-        self._make_soft_btn(c_ext, "? Cómo añadir Skills y MCP...", self._open_skills_mcp_guide_dialog).pack(fill=tk.X)
+        self._make_soft_btn(c_ext, "? Cómo añadir Skills y MCP...", self._open_skills_mcp_guide_dialog).pack(fill=tk.X, pady=(0, 4))
+        self._make_primary_btn(c_ext, "⚡ Gestionar Rutinas por Voz...", self._open_routines_manager_dialog).pack(fill=tk.X)
 
         self.skills_count_lbl = ttk.Label(f, text=f"Skills ({self.app.skills.count()}):", style="Section.TLabel")
         self.skills_count_lbl.pack(anchor="w", padx=12, pady=(2, 2))
@@ -2245,6 +2305,27 @@ class JarvisChatWindow:
             command=self._toggle_autostart,
             bg=BG_SURFACE,
         ).pack(anchor="w", pady=(8, 0))
+
+        c_hk = self._make_card(
+            f,
+            "Atajos globales de teclado",
+            info="Invoca o cancela el asistente desde cualquier aplicación. Ejemplo: ctrl+space, ctrl+shift+x, alt+j.",
+        )
+        hk_grid = tk.Frame(c_hk, bg=BG_SURFACE)
+        hk_grid.pack(fill=tk.X)
+        hk_grid.columnconfigure(1, weight=1)
+        tk.Label(hk_grid, text="Invocar:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).grid(
+            row=0, column=0, sticky="w", padx=(0, 6), pady=2
+        )
+        self.hk_invoke_var = tk.StringVar(value=getattr(self.app.config.ui, "hotkey_invoke", "ctrl+space"))
+        self._make_entry(hk_grid, self.hk_invoke_var, font=("Consolas", 8)).grid(row=0, column=1, sticky="ew", pady=2, ipady=2)
+
+        tk.Label(hk_grid, text="Cancelar:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).grid(
+            row=1, column=0, sticky="w", padx=(0, 6), pady=2
+        )
+        self.hk_cancel_var = tk.StringVar(value=getattr(self.app.config.ui, "hotkey_cancel", "ctrl+shift+x"))
+        self._make_entry(hk_grid, self.hk_cancel_var, font=("Consolas", 8)).grid(row=1, column=1, sticky="ew", pady=2, ipady=2)
+        self._make_soft_btn(c_hk, "Guardar atajos globales", self._save_hotkeys_settings).pack(fill=tk.X, pady=(6, 0))
 
         c_acts = self._make_card(f, "Acciones rápidas")
         self._make_soft_btn(
@@ -4231,7 +4312,7 @@ class JarvisChatWindow:
         self.root.bind_all("<MouseWheel>", _global_wheel, add="+")
 
         # 2. Arrastre táctil (kinetic drag-scroll con dedo) en paneles de lectura y listas
-        for widget in (self.transcript, self.console_text, self.skills_listbox, self.sys_status_box):
+        for widget in (self.chat_canvas, self.console_text, self.skills_listbox, self.sys_status_box):
             self._bind_touch_pan(widget)
 
         # 3. Atajo global Ctrl+V cuando el foco no está en otro Entry (pegar captura en cualquier momento)
@@ -4277,13 +4358,8 @@ class JarvisChatWindow:
 
     def _adjust_chat_zoom(self, delta: int) -> None:
         self._chat_font_size = max(8, min(16, self._chat_font_size + delta))
-        sz = self._chat_font_size
-        self.transcript.config(font=("Segoe UI", sz))
-        self.transcript.tag_configure("welcome_title", font=("Segoe UI", sz + 1, "bold"))
-        self.transcript.tag_configure("welcome_body", font=("Segoe UI", max(8, sz - 1)))
-        self.transcript.tag_configure("user_msg", font=("Segoe UI", sz))
-        self.transcript.tag_configure("bot_msg", font=("Segoe UI", sz))
-        self.input_box.config(font=("Segoe UI", sz))
+        self.input_box.config(font=("Segoe UI", self._chat_font_size))
+        self._rerender_all_bubbles()
 
     def _refresh_capabilities_async(self, model_name: Optional[str] = None) -> None:
         target = (model_name or self.app.config.llm.model).strip()
@@ -4412,11 +4488,20 @@ class JarvisChatWindow:
                 elif kind == "busy":
                     self._is_busy = bool(payload)
                     self.send_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
+                    self.cancel_btn.config(state=tk.NORMAL if self._is_busy else tk.DISABLED)
                     self.mic_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
                     self.attach_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
                     self.photo_btn.config(
                         state=tk.DISABLED if (self._is_busy or not self._current_caps.vision) else tk.NORMAL
                     )
+                elif kind == "stream_start":
+                    self._start_streaming_bubble()
+                elif kind == "stream_token":
+                    self._append_streaming_token(str(payload))
+                elif kind == "add_bubble":
+                    role, header, body_txt = payload
+                    self._finalize_streaming_if_any()
+                    self._push_bubble(role, header, body_txt)
                 elif kind == "models":
                     self._apply_models_list(payload)
                 elif kind == "model_caps":
@@ -4452,11 +4537,167 @@ class JarvisChatWindow:
         if self.root.winfo_exists():
             self.root.after(80, self._drain_queue)
 
+    def _scroll_chat_bottom(self) -> None:
+        try:
+            self.chat_canvas.update_idletasks()
+            self.chat_canvas.yview_moveto(1.0)
+        except Exception:
+            pass
+
+    def _update_bubble_wraplengths(self) -> None:
+        self._chat_wrap_job = None
+        if not hasattr(self, "chat_canvas") or not self.chat_canvas.winfo_exists():
+            return
+        cw = max(220, self.chat_canvas.winfo_width())
+        mode = (getattr(self.app.config.ui, "chat_layout", "stacked") or "stacked").strip().lower()
+        target_wrap = max(180, int(cw * (0.72 if mode != "stacked" else 0.90)) - 28)
+        for child in self.chat_inner.winfo_children():
+            for w in child.winfo_children():
+                for sub in w.winfo_children():
+                    if isinstance(sub, tk.Label) and getattr(sub, "_is_msg_body", False):
+                        sub.config(wraplength=target_wrap)
+
+    def _render_bubble_widget(self, msg: dict[str, str]) -> tuple[tk.Frame, tk.Label, tk.Label]:
+        role = msg.get("role", "bot")
+        header = msg.get("header", "")
+        text = msg.get("text", "")
+        mode = (getattr(self.app.config.ui, "chat_layout", "stacked") or "stacked").strip().lower()
+
+        if role == "user":
+            b_bg = ACCENT_SOFT
+            b_border = _mix_hex(ACCENT, BG_CANVAS, 0.45)
+            hdr_fg = BLUE_INFO if mode == "stacked" else ACCENT_TEXT
+            side = tk.RIGHT if mode == "user_right" else tk.LEFT
+            pad_lr = (64, 10) if mode == "user_right" else ((10, 64) if mode == "ai_right" else (10, 10))
+        elif role == "welcome":
+            b_bg = BG_SURFACE
+            b_border = BORDER_FOCUS
+            hdr_fg = ACCENT_BRIGHT
+            side = tk.LEFT
+            pad_lr = (10, 10)
+        elif role == "err":
+            b_bg = RED_SOFT
+            b_border = "#5b1f2d"
+            hdr_fg = RED
+            side = tk.LEFT
+            pad_lr = (10, 10)
+        else:
+            b_bg = BG_SURFACE
+            b_border = BORDER
+            hdr_fg = ACCENT_TEXT
+            side = tk.RIGHT if mode == "ai_right" else tk.LEFT
+            pad_lr = (64, 10) if mode == "ai_right" else ((10, 64) if mode == "user_right" else (10, 10))
+
+        row = tk.Frame(self.chat_inner, bg=BG_SIDEBAR)
+        row.pack(fill=tk.X, padx=pad_lr, pady=(5, 2))
+
+        bubble = tk.Frame(row, bg=b_bg, highlightthickness=1, highlightbackground=b_border)
+        if mode == "stacked" or role in ("welcome", "err"):
+            bubble.pack(fill=tk.X, expand=True)
+        else:
+            bubble.pack(side=side)
+
+        top = tk.Frame(bubble, bg=b_bg)
+        top.pack(fill=tk.X, padx=11, pady=(6, 1))
+        hdr_lbl = tk.Label(top, text=header, bg=b_bg, fg=hdr_fg, font=("Segoe UI", 8, "bold"), anchor="w")
+        hdr_lbl.pack(side=tk.LEFT)
+
+        if role in ("user", "bot") and text:
+            def _copy_msg(t: str = text) -> None:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(t)
+                self._log_console("Mensaje copiado al portapapeles.", "ok")
+
+            copy_b = tk.Label(top, text="⧉", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 9), cursor="hand2")
+            copy_b.pack(side=tk.RIGHT, padx=(6, 0))
+            copy_b.bind("<Button-1>", lambda _e, fn=_copy_msg: fn())
+            _HoverTooltip(copy_b, "Copiar este mensaje")
+
+            if role == "bot":
+                spk_b = tk.Label(top, text="🔊", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 8), cursor="hand2")
+                spk_b.pack(side=tk.RIGHT, padx=(6, 0))
+                spk_b.bind(
+                    "<Button-1>",
+                    lambda _e, t=text: threading.Thread(target=self._speak_text_worker, args=(t,), daemon=True).start(),
+                )
+                _HoverTooltip(spk_b, "Reproducir en voz alta")
+
+        cw = max(240, self.chat_canvas.winfo_width())
+        wrap_px = max(180, int(cw * (0.72 if (mode != "stacked" and role in ("user", "bot")) else 0.90)) - 28)
+        body_lbl = tk.Label(
+            bubble,
+            text=text,
+            bg=b_bg,
+            fg="#f8fafc" if role == "user" else (RED if role == "err" else FG_PRIMARY),
+            font=("Segoe UI", self._chat_font_size),
+            justify=tk.LEFT,
+            anchor="w",
+            wraplength=wrap_px,
+        )
+        body_lbl._is_msg_body = True  # type: ignore[attr-defined]
+        body_lbl.pack(fill=tk.X, padx=11, pady=(1, 8))
+        return bubble, hdr_lbl, body_lbl
+
+    def _push_bubble(self, role: str, header: str, text: str) -> None:
+        entry = {"role": role, "header": header, "text": text}
+        self._chat_messages.append(entry)
+        self._render_bubble_widget(entry)
+        self._scroll_chat_bottom()
+
+    def _start_streaming_bubble(self) -> None:
+        if self._streaming_active and self._streaming_lbl is not None:
+            return
+        self._streaming_active = True
+        self._streaming_text = ""
+        ts = datetime.now().strftime("%H:%M")
+        entry = {"role": "bot", "header": f"{self.assistant_name.upper()} · {self.app.config.llm.model} · {ts} (escribiendo...)", "text": "▍"}
+        bubble, hdr_lbl, body_lbl = self._render_bubble_widget(entry)
+        self._streaming_bubble = bubble
+        self._streaming_hdr_lbl = hdr_lbl
+        self._streaming_lbl = body_lbl
+        self._scroll_chat_bottom()
+
+    def _append_streaming_token(self, delta: str) -> None:
+        if not self._streaming_active or self._streaming_lbl is None:
+            self._start_streaming_bubble()
+        self._streaming_text += delta
+        if self._streaming_lbl is not None and self._streaming_lbl.winfo_exists():
+            self._streaming_lbl.config(text=self._streaming_text + " ▍")
+            self._scroll_chat_bottom()
+
+    def _finalize_streaming_if_any(self) -> None:
+        if self._streaming_bubble is not None:
+            try:
+                self._streaming_bubble.master.destroy()
+            except Exception:
+                pass
+        self._streaming_bubble = None
+        self._streaming_hdr_lbl = None
+        self._streaming_lbl = None
+        self._streaming_text = ""
+        self._streaming_active = False
+
+    def _rerender_all_bubbles(self) -> None:
+        self._finalize_streaming_if_any()
+        for w in self.chat_inner.winfo_children():
+            w.destroy()
+        for entry in self._chat_messages:
+            self._render_bubble_widget(entry)
+        self._scroll_chat_bottom()
+
     def _append_raw(self, tag: str, text: str) -> None:
-        self.transcript.config(state=tk.NORMAL)
-        self.transcript.insert(tk.END, text, tag)
-        self.transcript.see(tk.END)
-        self.transcript.config(state=tk.DISABLED)
+        clean = text.rstrip("\n")
+        if not clean:
+            return
+        if tag == "welcome_title":
+            self._push_bubble("welcome", clean, "")
+        elif tag == "welcome_body" and self._chat_messages and self._chat_messages[-1]["role"] == "welcome":
+            self._chat_messages[-1]["text"] = clean
+            self._rerender_all_bubbles()
+        elif tag == "err_msg":
+            self._push_bubble("err", "ERROR", clean)
+        else:
+            self._push_bubble("bot", self.assistant_name.upper(), clean)
 
     def _log_console(self, msg: str, tag: str = "info") -> None:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -4471,11 +4712,11 @@ class JarvisChatWindow:
         self.console_text.config(state=tk.DISABLED)
 
     def _append_welcome_card(self, name: str, model: str, skills_count: int, tools_count: int, mcp_count: int) -> None:
-        self._append_raw("welcome_title", f"✦ Asistente de IA Local listo (Identidad: {name})\n")
-        self._append_raw(
-            "welcome_body",
+        self._push_bubble(
+            "welcome",
+            f"✦ Asistente de IA Local listo (Identidad: {name})",
             f"Modelo: {model}  •  {tools_count} herramientas  •  {skills_count} skills  •  {mcp_count} MCP.\n"
-            "El chat queda limpio arriba; las herramientas, logs y pensamiento aparecen en la consola inferior.\n",
+            f"Atajos globales: {self.app.config.ui.hotkey_invoke} (invocar) · {self.app.config.ui.hotkey_cancel} (cancelar).",
         )
 
     def _append_system(self, msg: str) -> None:
@@ -4483,8 +4724,7 @@ class JarvisChatWindow:
 
     def _append_user(self, msg: str) -> None:
         ts = datetime.now().strftime("%H:%M")
-        self._append_raw("user_hdr", f"TÚ · {ts}\n")
-        self._append_raw("user_msg", f"{msg}\n")
+        self._push_bubble("user", f"TÚ · {ts}", msg)
 
     def _set_sys_status_text(self, text: str) -> None:
         self.sys_status_box.config(state=tk.NORMAL)
@@ -4693,6 +4933,10 @@ class JarvisChatWindow:
             def on_event(kind: str, payload: dict[str, Any]) -> None:
                 if kind == "status":
                     self._enqueue("status", (VIOLET, payload.get("detail", "Pensando...")))
+                elif kind == "stream_start":
+                    self._enqueue("stream_start", None)
+                elif kind == "token":
+                    self._enqueue("stream_token", payload.get("text", ""))
                 elif kind == "thinking" and self._show_thinking:
                     txt = str(payload.get("text", "")).strip()
                     if txt:
@@ -4713,14 +4957,13 @@ class JarvisChatWindow:
                 dt = time.monotonic() - t0
                 ts = datetime.now().strftime("%H:%M")
                 self._enqueue(
-                    "append",
-                    ("bot_hdr", f"{self.assistant_name.upper()} · {self.app.config.llm.model} · {ts} ({dt:.1f}s)\n"),
+                    "add_bubble",
+                    ("bot", f"{self.assistant_name.upper()} · {self.app.config.llm.model} · {ts} ({dt:.1f}s)", reply),
                 )
-                self._enqueue("append", ("bot_msg", f"{reply}\n"))
-                if self.speak_var.get() and reply:
+                if self.speak_var.get() and reply and not self.app.agent.cancel_event.is_set():
                     self._speak_text_worker(reply)
             except Exception as exc:
-                self._enqueue("append", ("err_msg", f"Error: {exc}\n"))
+                self._enqueue("add_bubble", ("err", "ERROR", str(exc)))
                 self._enqueue("console", ("err", f"Error: {exc}"))
             finally:
                 self._enqueue("busy", False)
@@ -4728,6 +4971,195 @@ class JarvisChatWindow:
                 self._refresh_status_async()
 
         threading.Thread(target=worker, name="JarvisChatWorker", daemon=True).start()
+
+    def _cancel_operation(self) -> None:
+        self.app.cancel_current_operation()
+        self._finalize_streaming_if_any()
+        self._enqueue("busy", False)
+        self._enqueue("status", (ACCENT, "Cancelado"))
+        self._log_console("■ Operación cancelada por el usuario.", "warn")
+
+    def _apply_hw_profile(self, profile: str) -> None:
+        cfg = self.app.config
+        if profile == "laptop":
+            cfg.llm.num_ctx = 4096
+            cfg.llm.think = False
+            cfg.llm.num_predict = 384
+            cfg.llm.keep_alive = "25m"
+            cfg.llm.max_agent_steps = 6
+            cfg.voice.stt.beam_size = 1
+            label = "Portátil CPU (rápido, num_ctx=4096, think=off, keep_alive=25m, STT beam=1)"
+        else:
+            cfg.llm.num_ctx = 12288
+            cfg.llm.think = False
+            cfg.llm.num_predict = 1024
+            cfg.llm.keep_alive = "90s"
+            cfg.llm.max_agent_steps = 10
+            cfg.voice.stt.beam_size = 3
+            label = "Escritorio GPU (num_ctx=12288, num_predict=1024, keep_alive=90s, STT beam=3)"
+        save_config(cfg, self.config_path)
+        self.app.llm.config = cfg.llm
+        self.ctx_var.set(str(cfg.llm.num_ctx))
+        self.think_var.set(cfg.llm.think)
+        self.predict_var.set(str(cfg.llm.num_predict))
+        self.keep_alive_var.set(str(cfg.llm.keep_alive))
+        self.steps_var.set(str(cfg.llm.max_agent_steps))
+        self._log_console(f"✓ Perfil aplicado y guardado: {label}", "ok")
+
+    def _save_hotkeys_settings(self) -> None:
+        inv = self.hk_invoke_var.get().strip().lower() or "ctrl+space"
+        can = self.hk_cancel_var.get().strip().lower() or "ctrl+shift+x"
+        self.app.config.ui.hotkey_invoke = inv
+        self.app.config.ui.hotkey_cancel = can
+        save_config(self.app.config, self.config_path)
+        if self._hotkeys is not None:
+            self._hotkeys.reload("", can)
+        self._log_console(f"✓ Atajos globales guardados: Invocar='{inv}' | Cancelar='{can}' (sincronizado con voz 24/7).", "ok")
+
+    def _open_routines_manager_dialog(self) -> None:
+        """Gestor completo de rutinas por voz multi-frase (crear, editar, activar/desactivar, eliminar)."""
+        win = _DarkModal(self.root, "Gestor de Rutinas por Voz (Multi-frase)", width=820, height=580)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="Rutinas Rápidas por Voz (Varias frases → Múltiples acciones)", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Cada rutina puede activarse con VARIAS frases (una por línea) y ejecutar acciones al instante (<0.5 s) sin esperar al modelo.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        left = tk.Frame(body, bg=BG_SURFACE, width=230, highlightthickness=1, highlightbackground=BORDER)
+        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        left.pack_propagate(False)
+        tk.Label(left, text="MIS RUTINAS", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=10, pady=(8, 3))
+        r_list = tk.Listbox(left, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, font=("Segoe UI", 9))
+        r_list.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
+        l_acts = tk.Frame(left, bg=BG_SURFACE)
+        l_acts.pack(fill=tk.X, padx=8, pady=(0, 8))
+
+        right = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        right.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+
+        tk.Label(right, text="NOMBRE DE LA RUTINA", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(8, 1))
+        name_var = tk.StringVar()
+        self._make_entry(right, name_var, font=("Segoe UI", 9)).pack(fill=tk.X, padx=12, ipady=2, pady=(0, 5))
+
+        tk.Label(right, text="FRASES DE ACTIVACIÓN (UNA POR LÍNEA — PUEDES PONER TODAS LAS QUE QUIERAS)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(0, 1))
+        phrases_txt = tk.Text(right, height=4, bg=BG_INPUT, fg=FG_PRIMARY, insertbackground=ACCENT, relief=tk.FLAT, font=("Segoe UI", 9), padx=8, pady=4, highlightthickness=1, highlightbackground=BORDER)
+        phrases_txt.pack(fill=tk.X, padx=12, pady=(0, 5))
+
+        tk.Label(right, text="ACCIONES (UNA POR LÍNEA: release_vram | open_app:SolidWorks | open_url:https://... | close_app:Discord | powershell:...)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(0, 1))
+        actions_txt = tk.Text(right, height=5, bg=BG_INPUT, fg=FG_PRIMARY, insertbackground=ACCENT, relief=tk.FLAT, font=("Consolas", 8), padx=8, pady=4, highlightthickness=1, highlightbackground=BORDER)
+        actions_txt.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 5))
+
+        tk.Label(right, text="RESPUESTA AL EJECUTAR", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(0, 1))
+        reply_var = tk.StringVar()
+        self._make_entry(right, reply_var, font=("Segoe UI", 9)).pack(fill=tk.X, padx=12, ipady=2, pady=(0, 6))
+
+        enabled_var = tk.BooleanVar(value=True)
+        r_bot = tk.Frame(right, bg=BG_SURFACE)
+        r_bot.pack(fill=tk.X, padx=12, pady=(0, 10))
+        _ModernToggle(r_bot, "Rutina activa", enabled_var, bg=BG_SURFACE).pack(side=tk.LEFT)
+
+        sbox: dict[str, Any] = {"routines": load_routines(), "idx": None}
+
+        def _refresh_r_list(sel_i: Optional[int] = None) -> None:
+            r_list.delete(0, tk.END)
+            for rt in sbox["routines"]:
+                dot = "● " if rt.enabled else "○ "
+                r_list.insert(tk.END, f"{dot}{rt.name} ({len(rt.phrases)} frases)")
+            if sel_i is not None and 0 <= sel_i < len(sbox["routines"]):
+                r_list.selection_clear(0, tk.END)
+                r_list.selection_set(sel_i)
+
+        def _load_editor(idx: Optional[int]) -> None:
+            sbox["idx"] = idx
+            phrases_txt.delete("1.0", tk.END)
+            actions_txt.delete("1.0", tk.END)
+            if idx is None or idx >= len(sbox["routines"]):
+                name_var.set("")
+                reply_var.set("Listo, rutina ejecutada.")
+                enabled_var.set(True)
+                phrases_txt.insert("1.0", "activa modo estudio\nvoy a estudiar\nempecemos a trabajar")
+                actions_txt.insert("1.0", "open_app:SolidWorks\nopen_url:https://open.spotify.com/...")
+                return
+            rt = sbox["routines"][idx]
+            name_var.set(rt.name)
+            reply_var.set(rt.reply)
+            enabled_var.set(rt.enabled)
+            phrases_txt.insert("1.0", "\n".join(rt.phrases))
+            act_lines = [f"{a['kind']}:{a['target']}" if a.get("target") else a["kind"] for a in rt.actions]
+            actions_txt.insert("1.0", "\n".join(act_lines))
+
+        def _on_sel(_e: Any = None) -> None:
+            sel = r_list.curselection()
+            if sel:
+                _load_editor(sel[0])
+
+        r_list.bind("<<ListboxSelect>>", _on_sel)
+
+        def _save_routine() -> None:
+            name = name_var.get().strip()
+            if not name:
+                st_lbl.config(text="⚠ Escribe un nombre para la rutina.", fg=ACCENT)
+                return
+            phrases = [ln.strip() for ln in phrases_txt.get("1.0", tk.END).splitlines() if ln.strip()]
+            if not phrases:
+                st_lbl.config(text="⚠ Agrega al menos una frase de activación.", fg=ACCENT)
+                return
+            actions: list[dict[str, str]] = []
+            for ln in actions_txt.get("1.0", tk.END).splitlines():
+                ln = ln.strip()
+                if not ln:
+                    continue
+                if ":" in ln:
+                    k, v = ln.split(":", 1)
+                    actions.append({"kind": k.strip(), "target": v.strip()})
+                else:
+                    actions.append({"kind": ln.strip(), "target": ""})
+            rid = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "rutina"
+            rt = VoiceRoutine(id=rid, name=name, phrases=phrases, actions=actions, reply=reply_var.get().strip() or f"{name} listo.", enabled=bool(enabled_var.get()))
+            if sbox["idx"] is not None and 0 <= sbox["idx"] < len(sbox["routines"]):
+                sbox["routines"][sbox["idx"]] = rt
+                sel_i = sbox["idx"]
+            else:
+                sbox["routines"].append(rt)
+                sel_i = len(sbox["routines"]) - 1
+            save_routines(sbox["routines"])
+            _refresh_r_list(sel_i)
+            st_lbl.config(text=f"✓ Rutina '{name}' guardada ({len(phrases)} frases, {len(actions)} acciones).", fg=GREEN)
+            self._log_console(f"Rutina guardada: {name} ({len(phrases)} frases)", "ok")
+
+        def _del_routine() -> None:
+            idx = sbox["idx"]
+            if idx is None or idx >= len(sbox["routines"]):
+                return
+            rt = sbox["routines"][idx]
+            del sbox["routines"][idx]
+            save_routines(sbox["routines"])
+            _refresh_r_list()
+            _load_editor(None)
+            st_lbl.config(text=f"🗑 Rutina '{rt.name}' eliminada.", fg=GREEN)
+
+        self._make_primary_btn(l_acts, "＋ Nueva rutina", lambda: (r_list.selection_clear(0, tk.END), _load_editor(None))).pack(fill=tk.X, pady=(0, 3))
+        self._make_btn(l_acts, "🗑 Eliminar", _del_routine, bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d").pack(fill=tk.X)
+        self._make_primary_btn(r_bot, "💾 Guardar rutina", _save_routine, padx=14, pady=4).pack(side=tk.RIGHT)
+
+        _refresh_r_list(0 if sbox["routines"] else None)
+        _load_editor(0 if sbox["routines"] else None)
 
     def _dictate_once_async(self) -> None:
         if self._is_busy:
@@ -4811,7 +5243,10 @@ class JarvisChatWindow:
                 return
 
     def _export_chat(self) -> None:
-        content = self.transcript.get("1.0", tk.END).strip()
+        if not self._chat_messages:
+            return
+        lines = [f"### {m['header']}\n{m['text']}" for m in self._chat_messages if m.get("role") in ("user", "bot")]
+        content = "\n\n".join(lines).strip()
         if not content:
             return
         path = filedialog.asksaveasfilename(
@@ -4825,29 +5260,14 @@ class JarvisChatWindow:
 
     def _clear_chat(self) -> None:
         self.app.agent.reset_memory()
-        self.transcript.config(state=tk.NORMAL)
-        self.transcript.delete("1.0", tk.END)
-        self.transcript.config(state=tk.DISABLED)
+        self._chat_messages.clear()
+        self._rerender_all_bubbles()
         self._log_console("Conversación y memoria de corto plazo reiniciadas.", "info")
 
     def _apply_chat_layout_tags(self, layout: Optional[str] = None) -> None:
-        """Aplica la alineación de mensajes elegida por el usuario en vivo sin perder el historial."""
-        mode = (layout or getattr(self.app.config.ui, "chat_layout", "stacked") or "stacked").strip().lower()
-        if mode == "user_right":
-            self.transcript.tag_configure("user_hdr", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
-            self.transcript.tag_configure("user_msg", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
-            self.transcript.tag_configure("bot_hdr", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
-            self.transcript.tag_configure("bot_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
-        elif mode == "ai_right":
-            self.transcript.tag_configure("user_hdr", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
-            self.transcript.tag_configure("user_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
-            self.transcript.tag_configure("bot_hdr", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
-            self.transcript.tag_configure("bot_msg", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
-        else:
-            self.transcript.tag_configure("user_hdr", justify=tk.LEFT, lmargin1=0, lmargin2=0, rmargin=14)
-            self.transcript.tag_configure("user_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=14)
-            self.transcript.tag_configure("bot_hdr", justify=tk.LEFT, lmargin1=0, lmargin2=0, rmargin=14)
-            self.transcript.tag_configure("bot_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=14)
+        """Re-renderiza todas las burbujas con la alineación elegida por el usuario sin perder el historial."""
+        if hasattr(self, "chat_inner"):
+            self._rerender_all_bubbles()
 
     def _on_chat_layout_changed(self, _event: Any = None) -> None:
         val = self.chat_layout_var.get()
@@ -5382,6 +5802,8 @@ class JarvisChatWindow:
         self._on_close()
 
     def _on_close(self) -> None:
+        if self._hotkeys is not None:
+            self._hotkeys.stop()
         if self._dnd_target is not None:
             self._dnd_target.uninstall()
         try:
