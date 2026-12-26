@@ -1265,7 +1265,7 @@ class JarvisChatWindow:
             lightcolor=BG_SIDEBAR,
             darkcolor=BG_SIDEBAR,
             focuscolor=BG_SURFACE,
-            padding=(10, 7),
+            padding=(6, 6),
             borderwidth=0,
             relief="flat",
             font=("Segoe UI", 8, "bold"),
@@ -1624,7 +1624,7 @@ class JarvisChatWindow:
             self.h_pane, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
         )
         self.side_panel = self.side_panel_card.body
-        self.h_pane.add(self.side_panel_card, stretch="never", minsize=250, width=365)
+        self.h_pane.add(self.side_panel_card, stretch="never", minsize=310, width=396)
 
         self.notebook = ttk.Notebook(self.side_panel)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
@@ -2805,8 +2805,9 @@ class JarvisChatWindow:
         ).pack(side=tk.RIGHT)
 
         # ---- 2. Presupuesto de VRAM (Slider) + Recomendación inteligente ----
-        vram_card = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        vram_card.pack(fill=tk.X, pady=(0, 6))
+        vram_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
+        vram_rc.pack(fill=tk.X, pady=(0, 6))
+        vram_card = vram_rc.body
         vtop = tk.Frame(vram_card, bg=BG_SURFACE)
         vtop.pack(fill=tk.X, padx=12, pady=(6, 2))
         tk.Label(
@@ -2876,8 +2877,9 @@ class JarvisChatWindow:
         count_lbl.pack(fill=tk.X, pady=(0, 3))
 
         # ---- 5. Barra de descarga y progreso (anclada ABAJO de body antes del catálogo scrollable) ----
-        guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER_FOCUS)
-        guide.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 2))
+        guide_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER_FOCUS, radius=11, pad=2)
+        guide_rc.pack(side=tk.BOTTOM, fill=tk.X, pady=(6, 2))
+        guide = guide_rc.body
         dl_row = tk.Frame(guide, bg=BG_SURFACE)
         dl_row.pack(fill=tk.X, padx=12, pady=(7, 3))
         tk.Label(dl_row, text="Tag a instalar:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8, "bold")).pack(
@@ -2899,8 +2901,9 @@ class JarvisChatWindow:
         prog_bar.pack(fill=tk.X, padx=12, pady=(0, 8))
 
         # ---- 4. Lista scrollable de tarjetas (ocupa el espacio flexible restante) ----
-        cat_outer = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
-        cat_outer.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(0, 2))
+        cat_rc = _RoundedCard(body, bg=BG_INPUT, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        cat_rc.pack(side=tk.TOP, fill=tk.BOTH, expand=True, pady=(0, 2))
+        cat_outer = cat_rc.body
 
         cat_canvas = tk.Canvas(cat_outer, bg=BG_INPUT, highlightthickness=0, bd=0, height=160)
         cat_sb = ttk.Scrollbar(cat_outer, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar", command=cat_canvas.yview)
@@ -3181,8 +3184,9 @@ class JarvisChatWindow:
                 is_active = it.tag == self.app.config.llm.model
                 is_rec = it.tag == rec_tag
                 card_border = BORDER_FOCUS if (is_active or is_rec) else BORDER
-                card = tk.Frame(cat_inner, bg=BG_SURFACE, highlightthickness=1, highlightbackground=card_border)
-                card.pack(fill=tk.X, padx=8, pady=(5, 0))
+                card_rc = _RoundedCard(cat_inner, bg=BG_SURFACE, parent_bg=BG_INPUT, border_color=card_border, radius=11, pad=2)
+                card_rc.pack(fill=tk.X, padx=8, pady=(5, 0))
+                card = card_rc.body
 
                 top = tk.Frame(card, bg=BG_SURFACE)
                 top.pack(fill=tk.X, padx=10, pady=(6, 2))
@@ -3659,16 +3663,14 @@ class JarvisChatWindow:
             font=("Segoe UI", 8),
         ).pack(anchor="w", padx=16, pady=(0, 8))
 
-        # ---- Pie del modal anclado ABAJO ANTES de body para que NUNCA quede recortado en pantallas DPI 125-150% ----
+        # ---- Pie propio del Gestor de Voces anclado ABAJO antes de body ----
         foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
-        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 10))
         self._make_btn(
-            foot,
-            "Abrir PowerShell (ollama list)",
-            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
+            foot, "Abrir models/kokoro", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "kokoro")])
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(
+            foot, "Abrir models/piper", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "piper")])
         ).pack(side=tk.LEFT)
         self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
@@ -3700,9 +3702,10 @@ class JarvisChatWindow:
         prog_bar = ttk.Progressbar(body, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
         prog_bar.pack(fill=tk.X, pady=(0, 6))
 
-        # Contenedor scrollable para muchas voces
-        list_outer = tk.Frame(body, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
-        list_outer.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        # Contenedor scrollable redondeado para muchas voces
+        list_rc = _RoundedCard(body, bg=BG_INPUT, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        list_rc.pack(fill=tk.BOTH, expand=True, pady=(0, 6))
+        list_outer = list_rc.body
         v_canvas = tk.Canvas(list_outer, bg=BG_INPUT, highlightthickness=0, bd=0)
         v_sb = ttk.Scrollbar(list_outer, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar", command=v_canvas.yview)
         v_inner = tk.Frame(v_canvas, bg=BG_INPUT)
@@ -3736,22 +3739,43 @@ class JarvisChatWindow:
 
             for item in shown:
                 installed = is_item_installed(item)
-                card = tk.Frame(v_inner, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER_FOCUS if installed else BORDER)
-                card.pack(fill=tk.X, padx=8, pady=(5, 0))
+                card_rc = _RoundedCard(
+                    v_inner,
+                    bg=BG_SURFACE,
+                    parent_bg=BG_INPUT,
+                    border_color=BORDER_FOCUS if installed else BORDER,
+                    radius=11,
+                    pad=2,
+                )
+                card_rc.pack(fill=tk.X, padx=8, pady=(5, 0))
+                card = card_rc.body
+
+                # Empaquetar botones a la derecha PRIMERO para que jamás se recorten con nombres largos
+                right = tk.Frame(card, bg=BG_SURFACE)
+                right.pack(side=tk.RIGHT, padx=(6, 10), pady=7)
 
                 left = tk.Frame(card, bg=BG_SURFACE)
-                left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=10, pady=7)
-                tk.Label(left, text=item.label, bg=BG_SURFACE, fg=FG_PRIMARY, font=("Segoe UI", 9, "bold")).pack(anchor="w")
+                left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 4), pady=7)
+                tk.Label(
+                    left,
+                    text=item.label,
+                    bg=BG_SURFACE,
+                    fg=FG_PRIMARY,
+                    font=("Segoe UI", 9, "bold"),
+                    justify=tk.LEFT,
+                    wraplength=460,
+                    anchor="w",
+                ).pack(fill=tk.X, anchor="w")
                 tk.Label(
                     left,
                     text=f"Motor: {item.engine.upper()}  •  Región: {item.region or item.lang}  •  Calidad: {item.quality or 'Estándar'}  •  Peso: {item.size_mb}  •  100% offline",
                     bg=BG_SURFACE,
                     fg=FG_MUTED,
                     font=("Segoe UI", 7),
-                ).pack(anchor="w")
-
-                right = tk.Frame(card, bg=BG_SURFACE)
-                right.pack(side=tk.RIGHT, padx=10, pady=7)
+                    justify=tk.LEFT,
+                    wraplength=460,
+                    anchor="w",
+                ).pack(fill=tk.X, anchor="w")
 
                 if installed:
                     def _uninstall_it(it: VoiceCatalogItem) -> None:
@@ -3835,9 +3859,10 @@ class JarvisChatWindow:
 
         _render_voices()
 
-        # Tarjeta informativa SAPI5 y Edge Neural
-        extra = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        extra.pack(fill=tk.X, pady=(0, 4))
+        # Tarjeta informativa SAPI5 y Edge Neural redondeada
+        extra_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
+        extra_rc.pack(fill=tk.X, pady=(0, 4))
+        extra = extra_rc.body
         sapi_cnt = len(list_sapi_voices())
         tk.Label(
             extra,
@@ -3849,16 +3874,6 @@ class JarvisChatWindow:
             justify=tk.LEFT,
             anchor="w",
         ).pack(fill=tk.X, padx=12, pady=6)
-
-        foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(fill=tk.X, padx=16, pady=(0, 12))
-        self._make_btn(
-            foot, "Abrir models/kokoro", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "kokoro")])
-        ).pack(side=tk.LEFT, padx=(0, 5))
-        self._make_btn(
-            foot, "Abrir models/piper", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "piper")])
-        ).pack(side=tk.LEFT, padx=(0, 5))
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
     def _activate_voice_catalog_item(self, item: VoiceCatalogItem) -> None:
         v = self.app.config.voice
@@ -3903,19 +3918,6 @@ class JarvisChatWindow:
             "Abrir carpeta gems",
             lambda: subprocess.Popen(["explorer.exe", str(self.app.memory.gems_dir)]),
         ).pack(side=tk.RIGHT, padx=(6, 0))
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
-
-        # ---- Pie del modal anclado ABAJO ANTES de body para que NUNCA quede recortado en pantallas DPI 125-150% ----
-        foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
-        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
-        self._make_btn(
-            foot,
-            "Abrir PowerShell (ollama list)",
-            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
-        ).pack(side=tk.LEFT)
         self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
@@ -4689,11 +4691,10 @@ class JarvisChatWindow:
         row = tk.Frame(self.chat_inner, bg=BG_SIDEBAR)
         row.pack(fill=tk.X, padx=pad_lr, pady=(5, 2))
 
+        # Siempre fill=tk.X, expand=True para que el borde redondeado y el texto JAMÁS se recorten a la derecha
+        # (la alineación izquierda/derecha se controla mediante pad_lr del contenedor row).
         bubble_card = _RoundedCard(row, bg=b_bg, parent_bg=BG_SIDEBAR, border_color=b_border, radius=14, pad=2)
-        if mode == "stacked" or role in ("welcome", "err"):
-            bubble_card.pack(fill=tk.X, expand=True)
-        else:
-            bubble_card.pack(side=side)
+        bubble_card.pack(fill=tk.X, expand=True)
         bubble = bubble_card.body
 
         top = tk.Frame(bubble, bg=b_bg)
@@ -4760,6 +4761,11 @@ class JarvisChatWindow:
         )
         body_lbl._is_msg_body = True  # type: ignore[attr-defined]
         body_lbl.pack(fill=tk.X, padx=11, pady=(1, 8))
+        bubble.bind(
+            "<Configure>",
+            lambda e, lbl=body_lbl: lbl.winfo_exists() and lbl.config(wraplength=max(140, e.width - 26)),
+            add="+",
+        )
         return row, hdr_lbl, body_lbl
 
     def _push_bubble(self, role: str, header: str, text: str) -> None:
@@ -5052,14 +5058,56 @@ class JarvisChatWindow:
 
         def worker() -> None:
             t0 = time.monotonic()
+            speak_live = bool(self.speak_var.get() and not getattr(self.app.config.ui, "silent_mode", False))
+            tts_q: queue.Queue[Optional[str]] = queue.Queue()
+            sent_buf: dict[str, Any] = {"buf": "", "sent_any": False}
+            tts_thread: Optional[threading.Thread] = None
+
+            if speak_live:
+                def _tts_consumer() -> None:
+                    while True:
+                        chunk = tts_q.get()
+                        if chunk is None or self.app.agent.cancel_event.is_set():
+                            break
+                        if getattr(self.app.config.ui, "silent_mode", False):
+                            break
+                        self._speak_text_worker(chunk)
+
+                tts_thread = threading.Thread(target=_tts_consumer, name="JarvisStreamTTS", daemon=True)
+                tts_thread.start()
+
+            def _flush_sentences(force_all: bool = False) -> None:
+                if not speak_live or self.app.agent.cancel_event.is_set():
+                    return
+                buf = sent_buf["buf"]
+                if force_all:
+                    tail = buf.strip()
+                    sent_buf["buf"] = ""
+                    if tail:
+                        sent_buf["sent_any"] = True
+                        tts_q.put(tail)
+                    return
+                parts = re.split(r"(?<=[.!?\n])\s+", buf)
+                if len(parts) > 1:
+                    for done_s in parts[:-1]:
+                        clean_s = done_s.strip()
+                        if len(clean_s) >= 8:
+                            sent_buf["sent_any"] = True
+                            tts_q.put(clean_s)
+                    sent_buf["buf"] = parts[-1]
 
             def on_event(kind: str, payload: dict[str, Any]) -> None:
                 if kind == "status":
                     self._enqueue("status", (VIOLET, payload.get("detail", "Pensando...")))
                 elif kind == "stream_start":
+                    sent_buf["buf"] = ""
                     self._enqueue("stream_start", None)
                 elif kind == "token":
-                    self._enqueue("stream_token", payload.get("text", ""))
+                    tok = str(payload.get("text", ""))
+                    self._enqueue("stream_token", tok)
+                    if speak_live and tok:
+                        sent_buf["buf"] += tok
+                        _flush_sentences(force_all=False)
                 elif kind == "thinking" and self._show_thinking:
                     txt = str(payload.get("text", "")).strip()
                     if txt:
@@ -5083,12 +5131,18 @@ class JarvisChatWindow:
                     "add_bubble",
                     ("bot", f"{self.assistant_name.upper()} · {self.app.config.llm.model} · {ts} ({dt:.1f}s)", reply),
                 )
-                if self.speak_var.get() and reply and not self.app.agent.cancel_event.is_set():
-                    self._speak_text_worker(reply)
+                if speak_live and reply and not self.app.agent.cancel_event.is_set():
+                    if sent_buf["buf"].strip():
+                        _flush_sentences(force_all=True)
+                    elif tts_thread is not None and not sent_buf["sent_any"]:
+                        # Caso vía rápida (<0.5s) sin tokens en streaming
+                        tts_q.put(reply)
             except Exception as exc:
                 self._enqueue("add_bubble", ("err", "ERROR", str(exc)))
                 self._enqueue("console", ("err", f"Error: {exc}"))
             finally:
+                if tts_thread is not None:
+                    tts_q.put(None)
                 self._enqueue("busy", False)
                 self._enqueue("status", (GREEN, "Listo"))
                 self._refresh_status_async()
@@ -5380,19 +5434,6 @@ class JarvisChatWindow:
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
         st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
-
-        # ---- Pie del modal anclado ABAJO ANTES de body para que NUNCA quede recortado en pantallas DPI 125-150% ----
-        foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
-        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
-        self._make_btn(
-            foot,
-            "Abrir PowerShell (ollama list)",
-            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
-        ).pack(side=tk.LEFT)
         self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
