@@ -200,7 +200,7 @@ class MemoryManager:
     def deactivate_gem(self) -> ToolResult:
         prev = self.active_gem_name
         self.active_gem_name = None
-        return ToolResult(ok=True, output=f"Gem '{prev}' desactivado. Volví al modo Jarvis general." if prev else "Ya estaba en modo general.")
+        return ToolResult(ok=True, output=f"Gem '{prev}' desactivado. Volví al modo general." if prev else "Ya estaba en modo general.")
 
     def create_or_update_gem(self, name: str, instructions: str) -> ToolResult:
         slug = _slug(name)
@@ -208,6 +208,32 @@ class MemoryManager:
         content = f"# {name.strip()}\n\n{instructions.strip()}\n"
         path.write_text(content, encoding="utf-8")
         return ToolResult(ok=True, output=f"Gem '{name}' guardado localmente en {path.name}.")
+
+    def get_gem_content(self, gem_id: str) -> tuple[str, str]:
+        """Devuelve (título, instrucciones) leyendo data/memory/gems/<gem_id>.md."""
+        path = self.gems_dir / f"{gem_id}.md"
+        if not path.exists():
+            return gem_id, ""
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+        lines = raw.splitlines()
+        if lines and lines[0].lstrip().startswith("#"):
+            title = lines[0].lstrip("# ").strip() or gem_id
+            body = "\n".join(lines[1:]).strip()
+            return title, body
+        return gem_id, raw
+
+    def delete_gem(self, gem_id: str) -> ToolResult:
+        """Elimina un Gem local y lo desactiva si estaba en uso."""
+        path = self.gems_dir / f"{gem_id}.md"
+        if not path.exists():
+            return ToolResult(ok=False, output=f"No existe el Gem '{gem_id}'.")
+        try:
+            path.unlink()
+            if self.active_gem_name == gem_id:
+                self.active_gem_name = None
+            return ToolResult(ok=True, output=f"Gem '{gem_id}' eliminado correctamente.")
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"No se pudo eliminar '{gem_id}': {exc}")
 
     def get_active_gem_instructions(self, max_chars: int = 1600) -> str:
         if not self.active_gem_name:
