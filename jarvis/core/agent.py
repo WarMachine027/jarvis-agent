@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import logging
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -13,6 +14,7 @@ from jarvis.config import JarvisConfig
 from jarvis.core.attachments import prepare_attachments
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.memory import MemoryManager
+from jarvis.core.routines import execute_routine, match_routine
 from jarvis.core.skills import SkillManager
 from jarvis.core.state import AgentState, StateManager
 from jarvis.tools.registry import ToolRegistry
@@ -232,12 +234,36 @@ def _try_fast_direct_action(
     tools: ToolRegistry,
     state: StateManager,
     emit: Callable[[str, dict[str, Any]], None],
+    memory: Optional[MemoryManager] = None,
 ) -> Optional[str]:
-    """Ejecuta en <0.5s tareas inequívocas de 1 paso (abrir Edge, SolidWorks, WhatsApp, playlists/URLs de Spotify) sin esperar al LLM."""
+    """Ejecuta en <0.5s tareas inequívocas de 1 paso (rutinas, Edge, SolidWorks, WhatsApp, playlists/URLs de Spotify) sin esperar al LLM."""
     raw = (user_text or "").strip()
     if not raw:
         return None
     low = raw.lower().strip(" .,!?¡¿")
+
+    # 0. Rutinas personalizadas por voz (multi-frase, ej. 'modo juego', 'voy a jugar', etc.)
+    routine = match_routine(raw)
+    if routine is not None:
+        return execute_routine(routine, tools, state, emit)
+
+    # 0.5. Enlace guardado en memoria para playlist/Spotify (evita alucinar archivos inexistentes)
+    if memory is not None and any(k in low for k in ("spotify", "playlist", "lista de reproduccion", "lista de reproducción", "pon mi lista", "abre mi lista")):
+        saved_url = memory.find_saved_spotify_url(raw)
+        if saved_url:
+            m_sv = _FAST_SPOTIFY_URL_RE.search(saved_url)
+            if m_sv:
+                kind = m_sv.group(2).lower()
+                sp_id = saved_url.split(f"/{kind}/", 1)[1].split("?", 1)[0]
+                sp_uri = f"spotify:{kind}:{sp_id}"
+                state.set_state(AgentState.EXECUTING, f"Abriendo {kind} guardada en Spotify")
+                emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
+                res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
+                if not res.ok:
+                    res = tools.execute("open_in_my_edge", {"url": saved_url})
+                emit("tool_result", {"name": "spotify_saved_playlist", "ok": res.ok, "preview": saved_url})
+                if res.ok:
+                    return f"Abriendo tu {kind} guardada en Spotify."
 
     # 1. Control rápido de música Spotify
     if low in _FAST_MEDIA_CTRL:
@@ -339,6 +365,14 @@ class JarvisAgent:
         self.history: list[dict[str, Any]] = []
         self._last_sent_whatsapp: str = ""
         self._max_history_turns = 10
+        self.cancel_event = threading.Event()
+
+    def cancel(self) -> None:
+        """Cancela inmediatamente la generación o ejecución en curso."""
+        self.cancel_event.set()
+        if not self.state.should_stop and self.state.state in (AgentState.THINKING, AgentState.EXECUTING, AgentState.SPEAKING):
+            next_state = AgentState.PAUSED if self.state.is_paused else AgentState.LISTENING
+            self.state.set_state(next_state, "Cancelado")
 
     def reset_memory(self) -> None:
         self.history.clear()
@@ -372,9 +406,12 @@ class JarvisAgent:
             if gem_txt:
                 active_gem_block = f"\n=== GEM ACTIVO ({self.memory.active_gem_name}) ===\n{gem_txt}"
             if tools_enabled:
-                pbs = self.memory.get_playbooks_index(max_items=6)
+                pbs = self.memory.get_playbooks_index(max_items=8, query=user_text)
                 if pbs:
                     playbooks_block = f"\n=== PROCEDIMIENTOS APRENDIDOS DE APPS ===\n{pbs}"
+                facts_blk = self.memory.get_relevant_facts_block(query=user_text, max_items=6)
+                if facts_blk:
+                    playbooks_block += f"\n\n=== HECHOS Y ENLACES RECORDADOS ===\n{facts_blk}"
         if tools_enabled and self.skills is not None:
             # Mantener el índice compacto para no desbordar num_ctx=4096 en portátiles CPU
             q_low = (user_text or "").lower()
@@ -424,6 +461,7 @@ class JarvisAgent:
         att_paths = [p for p in (attachments or []) if p]
         if not user_text and not att_paths:
             return ""
+        self.cancel_event.clear()
 
         def _emit(kind: str, payload: dict[str, Any]) -> None:
             if on_event is not None:
@@ -446,10 +484,10 @@ class JarvisAgent:
             summ_tag = ", ".join(prepared.summaries)
             history_user_text = f"{prompt_body}\n[Adjuntos: {summ_tag}]"
 
-        # Vía ultrarrápida (<0.5s) para tareas inequívocas de 1 paso: abrir apps (Edge, SolidWorks, WhatsApp, Spotify), URLs o control multimedia
+        # Vía ultrarrápida (<0.5s) para tareas inequívocas de 1 paso: rutinas, apps, URLs o playlists de Spotify
         if not att_paths and caps.tools:
             try:
-                fast_reply = _try_fast_direct_action(user_text, self.tools, self.state, _emit)
+                fast_reply = _try_fast_direct_action(user_text, self.tools, self.state, _emit, memory=self.memory)
                 if fast_reply is not None:
                     self.history.append({"role": "user", "content": history_user_text})
                     self.history.append({"role": "assistant", "content": fast_reply})
@@ -489,15 +527,31 @@ class JarvisAgent:
 
         try:
             for step in range(1, max_steps + 1):
+                if self.cancel_event.is_set():
+                    final_reply = "Operación cancelada."
+                    break
                 logger.info("Paso agéntico %d/%d", step, max_steps)
                 self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
                 _emit("status", {"state": "thinking", "detail": f"Razonando (paso {step}/{max_steps})..."})
 
                 try:
-                    resp = self.llm.chat(messages=messages, tools=tool_schemas)
+                    if on_event is not None:
+                        _emit("stream_start", {"step": step})
+                        resp = self.llm.chat_stream(
+                            messages=messages,
+                            tools=tool_schemas,
+                            on_token=lambda tok: _emit("token", {"text": tok}),
+                            cancel_event=self.cancel_event,
+                        )
+                    else:
+                        resp = self.llm.chat(messages=messages, tools=tool_schemas)
                 except Exception as exc:
                     logger.exception("Fallo al consultar el modelo local Ollama")
                     return f"Tuve un problema al comunicarme con el modelo local: {exc}"
+
+                if self.cancel_event.is_set():
+                    final_reply = (resp.content or "").strip() or "Operación cancelada."
+                    break
 
                 if resp.thinking:
                     _emit("thinking", {"step": step, "text": resp.thinking})

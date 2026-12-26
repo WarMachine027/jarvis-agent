@@ -463,6 +463,113 @@ class LocalLLMClient:
             raw=response.model_dump() if hasattr(response, "model_dump") else {},
         )
 
+    def chat_stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: Optional[list[dict[str, Any]]] = None,
+        temperature: Optional[float] = None,
+        num_ctx: Optional[int] = None,
+        on_token: Optional[Any] = None,
+        cancel_event: Optional[Any] = None,
+    ) -> LLMResponse:
+        """Envía una conversación en modo streaming (stream=True) reportando cada token en vivo y soportando cancelación."""
+        caps = self.get_capabilities(self.config.model)
+        options = {
+            "num_ctx": num_ctx or self.config.num_ctx,
+            "temperature": self.config.temperature if temperature is None else temperature,
+            "num_predict": self.config.num_predict,
+        }
+        safe_messages = messages if caps.vision else [{k: v for k, v in m.items() if k != "images"} for m in messages]
+        kwargs: dict[str, Any] = {
+            "model": self.config.model,
+            "messages": safe_messages,
+            "options": options,
+            "keep_alive": self.config.keep_alive,
+            "stream": True,
+        }
+        if caps.thinking:
+            kwargs["think"] = bool(self.config.think)
+        if tools and caps.tools:
+            kwargs["tools"] = tools
+
+        content_parts: list[str] = []
+        think_parts: list[str] = []
+        raw_calls: list[Any] = []
+
+        for _attempt in range(3):
+            try:
+                stream = self.client.chat(**kwargs)
+                for chunk in stream:
+                    if cancel_event is not None and cancel_event.is_set():
+                        break
+                    msg = getattr(chunk, "message", None)
+                    if msg is None:
+                        continue
+                    t_delta = getattr(msg, "thinking", None) or ""
+                    if t_delta:
+                        think_parts.append(t_delta)
+                    c_delta = getattr(msg, "content", None) or ""
+                    if c_delta:
+                        content_parts.append(c_delta)
+                        if on_token is not None:
+                            try:
+                                on_token(c_delta)
+                            except Exception:
+                                pass
+                    tc_list = getattr(msg, "tool_calls", None) or []
+                    if tc_list:
+                        raw_calls.extend(tc_list)
+                break
+            except Exception as exc:
+                err_l = str(exc).lower()
+                if "does not support thinking" in err_l and "think" in kwargs:
+                    caps.thinking = False
+                    kwargs.pop("think", None)
+                    continue
+                if "does not support tools" in err_l and "tools" in kwargs:
+                    caps.tools = False
+                    kwargs.pop("tools", None)
+                    continue
+                if ("image" in err_l or "vision" in err_l) and "does not support" in err_l:
+                    caps.vision = False
+                    kwargs["messages"] = [{k: v for k, v in m.items() if k != "images"} for m in kwargs["messages"]]
+                    continue
+                raise
+
+        parsed_calls: list[ToolCallRequest] = []
+        for idx, tc in enumerate(raw_calls):
+            fn = tc.function
+            args = fn.arguments
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {"raw": args}
+            if not isinstance(args, dict):
+                args = {}
+            parsed_calls.append(
+                ToolCallRequest(
+                    id=getattr(tc, "id", None) or f"call_{idx}",
+                    name=fn.name,
+                    arguments=args,
+                )
+            )
+
+        content = "".join(content_parts).strip()
+        thinking = "".join(think_parts).strip()
+        if not parsed_calls and content and tools and not (cancel_event is not None and cancel_event.is_set()):
+            valid_names = {
+                t.get("function", {}).get("name")
+                for t in tools
+                if isinstance(t, dict) and t.get("function", {}).get("name")
+            }
+            recovered = self._recover_text_tool_calls(content, valid_names)
+            if recovered:
+                parsed_calls = recovered
+                content = ""
+
+        return LLMResponse(content=content, thinking=thinking, tool_calls=parsed_calls)
+
     @staticmethod
     def _recover_text_tool_calls(content: str, valid_names: set[str]) -> list[ToolCallRequest]:
         """Parsea de forma segura (solo literales AST) llamadas tipo `tool_name(arg='val')`."""

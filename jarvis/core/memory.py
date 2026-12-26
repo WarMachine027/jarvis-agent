@@ -105,12 +105,61 @@ class MemoryManager:
             output=f"Aprendizaje guardado para '{key_app}' ({key_task}). Lo recordaré la próxima vez.",
         )
 
-    def get_playbooks_index(self, max_items: int = 12) -> str:
+    def get_playbooks_index(self, max_items: int = 12, query: str = "") -> str:
         playbooks: list[dict[str, str]] = self._load_json(self.playbooks_file, [])
         if not playbooks:
             return ""
-        lines = [f"- {pb['app']} ({pb['task']}): {pb['steps'][:140]}" for pb in playbooks[-max_items:]]
+        q_tokens = [t for t in re.split(r"\s+", (query or "").lower()) if len(t) >= 3]
+        if q_tokens:
+            def _score(pb: dict[str, str]) -> int:
+                blob = f"{pb.get('app','')} {pb.get('task','')} {pb.get('steps','')}".lower()
+                return sum(1 for t in q_tokens if t in blob)
+            ranked = sorted(playbooks, key=_score, reverse=True)
+            chosen = ranked[:max_items]
+        else:
+            chosen = playbooks[-max_items:]
+        lines = [f"- {pb['app']} ({pb['task']}): {pb['steps'][:260]}" for pb in chosen]
         return "\n".join(lines)
+
+    def get_relevant_facts_block(self, query: str = "", max_items: int = 8) -> str:
+        facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
+        if not facts:
+            return ""
+        q_tokens = [t for t in re.split(r"\s+", (query or "").lower()) if len(t) >= 3]
+        if q_tokens:
+            matched = [
+                f for f in facts
+                if any(t in f"{f.get('category','')} {f.get('fact','')}".lower() for t in q_tokens)
+            ]
+        else:
+            matched = facts[-max_items:]
+        if not matched:
+            return ""
+        return "\n".join(f"- [{f.get('category','general')}] {f.get('fact','')}" for f in matched[-max_items:])
+
+    def find_saved_spotify_url(self, query: str) -> Optional[str]:
+        """Busca un enlace open.spotify.com guardado en hechos aprendidos o playbooks."""
+        q_tokens = [t for t in re.split(r"\W+", (query or "").lower()) if len(t) >= 2 and t not in ("mi", "la", "el", "de", "en", "pon", "abre", "abrir", "lista", "reproduccion", "reproducción", "playlist", "spotify")]
+        url_re = re.compile(r"https?://open\.spotify\.com/(playlist|track|album|artist)/[A-Za-z0-9]+", re.I)
+        candidates: list[tuple[int, str]] = []
+        for f in self._load_json(self.facts_file, []):
+            txt = f"{f.get('category','')} {f.get('fact','')}"
+            m = url_re.search(txt)
+            if m:
+                score = sum(1 for t in q_tokens if t in txt.lower())
+                if score > 0 or not q_tokens:
+                    candidates.append((score, m.group(0)))
+        for pb in self._load_json(self.playbooks_file, []):
+            txt = f"{pb.get('app','')} {pb.get('task','')} {pb.get('steps','')}"
+            m = url_re.search(txt)
+            if m:
+                score = sum(1 for t in q_tokens if t in txt.lower())
+                if score > 0 or not q_tokens:
+                    candidates.append((score, m.group(0)))
+        if not candidates:
+            return None
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        return candidates[0][1]
 
     def recall_memory(self, query: str = "") -> ToolResult:
         """Busca en el perfil del usuario, hechos aprendidos, playbooks de apps y Gems disponibles."""
