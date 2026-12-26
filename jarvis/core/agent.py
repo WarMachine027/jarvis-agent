@@ -12,6 +12,7 @@ from typing import Any, Callable, Optional
 
 from jarvis.config import JarvisConfig
 from jarvis.core.attachments import prepare_attachments
+from jarvis.core.command_history import record_command_event
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.memory import MemoryManager
 from jarvis.core.routines import execute_routine, match_routine
@@ -547,7 +548,17 @@ class JarvisAgent:
         # Vía ultrarrápida (<0.5s) para tareas inequívocas de 1 paso: rutinas, apps, URLs o playlists de Spotify
         if not att_paths and caps.tools:
             try:
-                fast_reply = _try_fast_direct_action(user_text, self.tools, self.state, _emit, memory=self.memory)
+                def _emit_and_log(kind: str, payload: dict[str, Any]) -> None:
+                    if kind == "tool_result":
+                        record_command_event(
+                            user_query=user_text,
+                            tool_name=str(payload.get("name", "fast_action")),
+                            ok=bool(payload.get("ok")),
+                            output_preview=str(payload.get("preview", "")),
+                        )
+                    _emit(kind, payload)
+
+                fast_reply = _try_fast_direct_action(user_text, self.tools, self.state, _emit_and_log, memory=self.memory)
                 if fast_reply is not None:
                     self.history.append({"role": "user", "content": history_user_text})
                     self.history.append({"role": "assistant", "content": fast_reply})
@@ -669,6 +680,13 @@ class JarvisAgent:
                     self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
                     _emit("tool_call", {"name": tc.name, "arguments": tc.arguments})
                     result = self.tools.execute(tc.name, tc.arguments)
+                    record_command_event(
+                        user_query=user_text,
+                        tool_name=tc.name,
+                        ok=result.ok,
+                        args_preview=str(tc.arguments),
+                        output_preview=str(result.output),
+                    )
                     _emit("tool_result", {"name": tc.name, "ok": result.ok, "preview": str(result.output)[:240]})
                     # Guardar el último mensaje de WhatsApp enviado en memoria interna limpia (sin contaminar el historial con sintaxis de herramientas)
                     if tc.name == "whatsapp_write_message" and result.ok and tc.arguments.get("message"):
