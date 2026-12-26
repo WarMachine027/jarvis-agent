@@ -239,7 +239,7 @@ class JarvisTray:
                 lambda item: "Reanudar escucha" if self.state.is_paused else "Pausar escucha",
                 self._toggle_pause,
             ),
-            pystray.MenuItem("Abrir Edge rápido con Jarvis (CDP)", self._open_fast_edge),
+            pystray.MenuItem(lambda item: f"Abrir Edge rápido con {self.assistant_name} (CDP)", self._open_fast_edge),
             pystray.MenuItem("Abrir carpeta de Gems y Memoria", self._open_gems_folder),
             pystray.MenuItem("Liberar VRAM ahora (Modo Juego - 0 MB)", lambda i, it: self.on_release_vram()),
             pystray.MenuItem("Reiniciar memoria de conversación", lambda i, it: self.on_reset_memory()),

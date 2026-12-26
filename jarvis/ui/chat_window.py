@@ -3105,7 +3105,7 @@ class JarvisChatWindow:
         custom_dir.mkdir(parents=True, exist_ok=True)
         piper_dir.mkdir(parents=True, exist_ok=True)
 
-        win = _DarkModal(self.root, "Clonar o Importar Mi Voz (100% Local)", width=740, height=580)
+        win = _DarkModal(self.root, "Clonar o Importar Mi Voz (100% Local)", width=780, height=660)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(side=tk.TOP, fill=tk.X)
         tk.Label(hdr, text="Tu Propia Voz — Clonación e Importación Local", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
@@ -3113,7 +3113,7 @@ class JarvisChatWindow:
         )
         tk.Label(
             hdr,
-            text="Usa tu voz real sin internet: clonación rápida con 12 s de audio (XTTS-v2) o importa un modelo entrenado de Piper (.onnx + .json).",
+            text="Opción 1 (XTTS-v2, 12–15 s): zero-shot, NO exige transcripción (analiza tu timbre).  Opción 2 (Piper .onnx): usa audio + transcripción entrenada.",
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
@@ -3191,21 +3191,51 @@ class JarvisChatWindow:
         if is_xtts_installed():
             xtts_install_btn.config(state=tk.DISABLED)
 
-        # Nombre del perfil + grabar o importar
+        # Nombre del perfil + 3 modos guiados de grabación / transcripción
         form = tk.Frame(t_xtts, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         form.pack(fill=tk.X, padx=10, pady=(0, 6))
-        tk.Label(form, text="NOMBRE DE LA VOZ (SIN ESPACIOS)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
-            anchor="w", padx=12, pady=(8, 2)
+        tk.Label(form, text="1. NOMBRE DE LA VOZ (SIN ESPACIOS)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+            anchor="w", padx=12, pady=(7, 2)
         )
         cname_var = tk.StringVar(value="mi_voz")
-        self._make_entry(form, cname_var).pack(fill=tk.X, padx=12, ipady=3, pady=(0, 6))
+        self._make_entry(form, cname_var).pack(fill=tk.X, padx=12, ipady=2, pady=(0, 6))
+
+        guided_text = (
+            "Hola, soy tu asistente local y esta es una muestra clara de mi voz. "
+            "¿Qué tarea quieres completar hoy? ¡Perfecto! Puedo abrir tus programas, "
+            "revisar archivos y ayudarte con rapidez y naturalidad."
+        )
+        tk.Label(
+            form,
+            text="2. TEXTO GUÍA RECOMENDADO (LEE EN VOZ NORMAL PARA MÁXIMA FIDELIDAD) O ESCRIBE TU TRANSCRIPCIÓN (.TXT OPCIONAL)",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+        ).pack(anchor="w", padx=12, pady=(0, 2))
+        transcript_box = tk.Text(
+            form,
+            height=3,
+            wrap=tk.WORD,
+            bg=BG_INPUT,
+            fg=FG_PRIMARY,
+            insertbackground=ACCENT,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            font=("Segoe UI", 9),
+            padx=8,
+            pady=5,
+        )
+        transcript_box.pack(fill=tk.X, padx=12, pady=(0, 6))
+        transcript_box.insert("1.0", guided_text)
 
         act_row = tk.Frame(form, bg=BG_SURFACE)
         act_row.pack(fill=tk.X, padx=12, pady=(0, 8))
 
         clone_log_lbl = tk.Label(
             t_xtts,
-            text="Lee un párrafo claro en voz normal durante 12 s sin ruido de fondo, o importa un .wav limpio.",
+            text="Consejo: sin ruido de fondo, micrófono a ~15 cm. Si escribes transcripción se guarda en .txt (útil también para entrenar Piper).",
             bg=BG_SIDEBAR,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
@@ -3214,10 +3244,10 @@ class JarvisChatWindow:
         clone_log_lbl.pack(fill=tk.X, padx=12, pady=(0, 4))
 
         tk.Label(t_xtts, text="MUESTRAS GUARDADAS (models/voices_custom/)", bg=BG_SIDEBAR, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
-            anchor="w", padx=12, pady=(4, 2)
+            anchor="w", padx=12, pady=(2, 2)
         )
         c_list = tk.Listbox(
-            t_xtts, height=6, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT,
+            t_xtts, height=4, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT,
             selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, font=("Consolas", 9),
         )
         c_list.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
@@ -3229,20 +3259,34 @@ class JarvisChatWindow:
                 c_list.insert(tk.END, "  (Aún no hay muestras guardadas)")
             for rel in items:
                 mark = "★ " if rel == self.app.config.voice.tts.clone_ref_wav else "  "
-                c_list.insert(tk.END, f"{mark}{rel}")
+                txt_path = PROJECT_ROOT / Path(rel).with_suffix(".txt")
+                txt_tag = "  [+ .txt]" if txt_path.exists() else ""
+                c_list.insert(tk.END, f"{mark}{rel}{txt_tag}")
 
-        def _record_sample() -> None:
+        def _save_optional_transcript(wav_dest: Path, label_text: str) -> bool:
+            txt = transcript_box.get("1.0", tk.END).strip()
+            if txt:
+                txt_dest = wav_dest.with_suffix(".txt")
+                txt_dest.write_text(txt, encoding="utf-8")
+                return True
+            return False
+
+        def _record_sample(duration_sec: int = 12, mode_label: str = "libre") -> None:
             raw_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", cname_var.get().strip().lower()).strip("_") or "mi_voz"
             dest = custom_dir / f"{raw_name}.wav"
-            rec_btn.config(state=tk.DISABLED, text="Grabando...")
-            clone_log_lbl.config(text="🎙 Grabando 12 segundos... habla con naturalidad cerca del micrófono.", fg=ACCENT_TEXT)
+            rec_free_btn.config(state=tk.DISABLED)
+            rec_guided_btn.config(state=tk.DISABLED)
+            rec_tr_btn.config(state=tk.DISABLED)
+            clone_log_lbl.config(
+                text=f"🎙 Grabando ({mode_label}) {duration_sec} s... habla claro cerca del micrófono.",
+                fg=ACCENT_TEXT,
+            )
 
             def worker() -> None:
                 sr = 24000
-                dur = 12
                 try:
                     data = sd.rec(
-                        int(dur * sr),
+                        int(duration_sec * sr),
                         samplerate=sr,
                         channels=1,
                         dtype="int16",
@@ -3254,14 +3298,20 @@ class JarvisChatWindow:
                         wf.setsampwidth(2)
                         wf.setframerate(sr)
                         wf.writeframes(np.asarray(data, dtype=np.int16).tobytes())
-                    ok, msg = True, f"✓ Muestra guardada: {dest.name} (12 s, 24 kHz)."
+                    saved_txt = False
+                    if mode_label != "libre":
+                        saved_txt = _save_optional_transcript(dest, mode_label)
+                    extra = " + transcripción .txt" if saved_txt else ""
+                    ok, msg = True, f"✓ Guardada ({mode_label}): {dest.name} ({duration_sec} s, 24 kHz{extra})."
                 except Exception as exc:
                     ok, msg = False, f"✗ Error grabando micrófono: {exc}"
 
                 def done() -> None:
                     if not win.winfo_exists():
                         return
-                    rec_btn.config(state=tk.NORMAL, text="🎙 Grabar 12 s")
+                    rec_free_btn.config(state=tk.NORMAL)
+                    rec_guided_btn.config(state=tk.NORMAL)
+                    rec_tr_btn.config(state=tk.NORMAL)
                     clone_log_lbl.config(text=msg, fg=GREEN if ok else RED)
                     _refresh_cloned_list()
 
@@ -3281,7 +3331,9 @@ class JarvisChatWindow:
             raw_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", cname_var.get().strip().lower()).strip("_") or src.stem
             dest = custom_dir / f"{raw_name}.wav"
             shutil.copy2(src, dest)
-            clone_log_lbl.config(text=f"✓ Importada: {dest.name}", fg=GREEN)
+            saved_txt = _save_optional_transcript(dest, "import")
+            extra = " + transcripción .txt" if saved_txt else ""
+            clone_log_lbl.config(text=f"✓ Importada: {dest.name}{extra}", fg=GREEN)
             _refresh_cloned_list()
 
         def _use_selected_clone() -> None:
@@ -3301,10 +3353,20 @@ class JarvisChatWindow:
             clone_log_lbl.config(text=f"✓ Voz clonada activada: {chosen}", fg=GREEN)
             _refresh_cloned_list()
 
-        rec_btn = self._make_primary_btn(act_row, "🎙 Grabar 12 s", _record_sample, padx=12, pady=4)
-        rec_btn.pack(side=tk.LEFT, padx=(0, 6))
-        self._make_btn(act_row, "📂 Importar .wav...", _import_wav).pack(side=tk.LEFT, padx=(0, 6))
-        self._make_soft_btn(act_row, "✓ Usar voz seleccionada", _use_selected_clone).pack(side=tk.RIGHT)
+        rec_free_btn = self._make_btn(act_row, "🎙 Libre (12 s)", lambda: _record_sample(12, "libre"), padx=8, pady=4)
+        rec_free_btn.pack(side=tk.LEFT, padx=(0, 4))
+        rec_guided_btn = self._make_primary_btn(
+            act_row,
+            "📖 Texto guiado (15 s)",
+            lambda: (transcript_box.delete("1.0", tk.END), transcript_box.insert("1.0", guided_text), _record_sample(15, "guiado")),
+            padx=9,
+            pady=4,
+        )
+        rec_guided_btn.pack(side=tk.LEFT, padx=(0, 4))
+        rec_tr_btn = self._make_btn(act_row, "📝 + Transcripción (15 s)", lambda: _record_sample(15, "con texto"), padx=8, pady=4)
+        rec_tr_btn.pack(side=tk.LEFT, padx=(0, 4))
+        self._make_btn(act_row, "📂 .wav", _import_wav, padx=8, pady=4).pack(side=tk.LEFT, padx=(0, 4))
+        self._make_soft_btn(act_row, "✓ Usar", _use_selected_clone, padx=9, pady=4).pack(side=tk.RIGHT)
         _refresh_cloned_list()
 
         # ---------------- TAB 2: Voz propia Piper (.onnx + .json) ----------------
@@ -4588,7 +4650,11 @@ class JarvisChatWindow:
         self._apply_window_identity()
         self.header_title_lbl.config(text=f"Asistente de IA Local · {new_name}")
         self.wake_words_var.set(", ".join(kws))
-        self._log_console(f"Identidad actualizada: nombre='{new_name}', wake_words={kws}", "ok")
+        self._log_console(
+            f"Identidad actualizada: ahora me llamo '{new_name}' (wake_words={kws}). "
+            "Mi prompt, título, bandeja y detección de voz ya usan este nombre.",
+            "ok",
+        )
 
     # ------------------------------------------------------------------
     # Tema y paleta de colores
