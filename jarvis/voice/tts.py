@@ -63,8 +63,26 @@ def split_sentences(text: str) -> list[str]:
     return result or ([text] if text else [])
 
 
+def list_cloned_voices() -> list[str]:
+    """Lista las muestras de voz (.wav) guardadas localmente para clonación XTTS-v2."""
+    custom_dir = PROJECT_ROOT / "models" / "voices_custom"
+    if not custom_dir.exists():
+        return []
+    return sorted(f"models/voices_custom/{p.name}" for p in custom_dir.glob("*.wav"))
+
+
+def is_xtts_installed() -> bool:
+    """Comprueba si el motor local de clonación Coqui XTTS-v2 está instalado."""
+    try:
+        import importlib.util
+
+        return importlib.util.find_spec("TTS") is not None
+    except Exception:
+        return False
+
+
 class LocalTTS:
-    """Sintetiza voz en español usando Kokoro, Piper, Windows SAPI5 o Edge TTS (opcional)."""
+    """Sintetiza voz en español usando Kokoro, Piper, Windows SAPI5, Edge TTS o Clonación local (XTTS-v2)."""
 
     def __init__(
         self,
@@ -93,6 +111,7 @@ class LocalTTS:
         self._loaded_piper_path: Optional[str] = None
         self._kokoro = None
         self._piper_voice = None
+        self._xtts_model = None
         self._lock = threading.Lock()
         self._stop_flag = threading.Event()
 
@@ -110,6 +129,40 @@ class LocalTTS:
 
         if desired == "edge":
             self._active_engine = "edge"
+            return
+
+        if desired == "clone":
+            if not is_xtts_installed():
+                raise RuntimeError(
+                    "El motor de clonación local XTTS-v2 aún no está instalado. "
+                    "Ábrelo desde la pestaña Voz -> '🎙 Clonar / Importar mi voz...' para instalarlo en 1 clic."
+                )
+            ref_raw = (self.config.clone_ref_wav or "").strip()
+            ref_path = (PROJECT_ROOT / ref_raw).resolve() if ref_raw and not Path(ref_raw).is_absolute() else Path(ref_raw)
+            if not ref_raw or not ref_path.exists():
+                avail = list_cloned_voices()
+                if avail:
+                    self.config.clone_ref_wav = avail[0]
+                    ref_path = (PROJECT_ROOT / avail[0]).resolve()
+                else:
+                    raise FileNotFoundError(
+                        "No hay ninguna muestra de voz guardada en models/voices_custom/. "
+                        "Graba o importa un clip WAV de 10–20 s desde '🎙 Clonar / Importar mi voz...'."
+                    )
+            if self._xtts_model is None:
+                from TTS.api import TTS as CoquiTTS  # type: ignore
+
+                logger.info("Cargando modelo local de clonación XTTS-v2...")
+                device = "cpu"
+                try:
+                    import torch  # type: ignore
+
+                    if torch.cuda.is_available():
+                        device = "cuda"
+                except Exception:
+                    pass
+                self._xtts_model = CoquiTTS("tts_models/multilingual/multi-dataset/xtts_v2").to(device)
+            self._active_engine = "clone"
             return
 
         if desired == "piper":
@@ -249,6 +302,25 @@ class LocalTTS:
                     break
         speaker.Speak(text)
 
+    def _speak_clone(self, text: str) -> None:
+        if self._xtts_model is None:
+            return
+        ref_raw = (self.config.clone_ref_wav or "").strip()
+        ref_path = (PROJECT_ROOT / ref_raw).resolve() if ref_raw and not Path(ref_raw).is_absolute() else Path(ref_raw)
+        if not ref_path.exists():
+            logger.error("No existe la muestra WAV de referencia: %s", ref_path)
+            return
+        wav = self._xtts_model.tts(
+            text=text,
+            speaker_wav=str(ref_path),
+            language=self.config.clone_language or "es",
+        )
+        arr = np.asarray(wav, dtype=np.float32) * float(self.config.volume)
+        arr = np.clip(arr, -1.0, 1.0)
+        pcm = (arr * 32767.0).astype(np.int16)
+        if not self._stop_flag.is_set() and pcm.size > 0:
+            sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
+
     def _speak_edge(self, text: str) -> None:
         import edge_tts
 
@@ -302,6 +374,9 @@ class LocalTTS:
                 return
             if self._active_engine == "edge":
                 self._speak_edge(cleaned)
+                return
+            if self._active_engine == "clone":
+                self._speak_clone(cleaned)
                 return
 
             sentences = split_sentences(cleaned)
