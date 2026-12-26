@@ -164,6 +164,7 @@ class UIConfig(BaseModel):
     tray_enabled: bool = True
     notifications_enabled: bool = True
     chat_speak_replies: bool = False
+    chat_layout: str = "stacked"  # "stacked" | "user_right" | "ai_right"
 
 
 class LoggingConfig(BaseModel):
