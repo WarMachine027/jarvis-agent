@@ -189,7 +189,7 @@ class JarvisApplication:
             self.state.set_state(AgentState.LISTENING, "Cancelado")
 
     def _on_state_for_heartbeat(self, new_state: AgentState, _detail: str) -> None:
-        if not self.config.voice.wake_word.thinking_heartbeat:
+        if getattr(self.config.ui, "silent_mode", False) or not self.config.voice.wake_word.thinking_heartbeat:
             self._heartbeat.stop()
             return
         if new_state in (AgentState.THINKING, AgentState.EXECUTING):
@@ -337,7 +337,8 @@ class JarvisApplication:
             assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
             self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
             logger.info("%s listo y escuchando 24/7 (modelo: %s).", assistant_name, self.config.llm.model)
-            self.tts.speak(f"{assistant_name} listo. Di mi nombre cuando me necesites.")
+            if not getattr(self.config.ui, "silent_mode", False):
+                self.tts.speak(f"{assistant_name} listo. Di mi nombre cuando me necesites.")
 
             while not self.state.should_stop:
                 self._maybe_reload_live_config()
@@ -357,7 +358,7 @@ class JarvisApplication:
                     # El usuario dijo solo "Jarvis" (o activó desde la bandeja):
                     # Cambiar ícono a azul y reproducir tono claro de INICIO DE ESCUCHA
                     self.state.set_state(AgentState.RECORDING, "Escuchando tu instrucción...")
-                    if self.config.voice.wake_word.play_chimes:
+                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                         play_chime("wake", output_device=self.config.voice.output_device, volume=chime_vol)
                         time.sleep(0.08)  # Evitar capturar el eco del tono en el micrófono
 
@@ -370,7 +371,7 @@ class JarvisApplication:
                         initial_wait_sec=6.0,
                     )
                     # Tono claro de FIN DE ESCUCHA antes de transcribir/pensar
-                    if self.config.voice.wake_word.play_chimes:
+                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                         play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
 
                     if audio.size == 0:
@@ -381,7 +382,7 @@ class JarvisApplication:
                     command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
                 else:
                     # Comando en una sola frase ("Jarvis, abre SolidWorks"): tono de fin de escucha recibido
-                    if self.config.voice.wake_word.play_chimes:
+                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                         play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
 
                 if not command_text or len(command_text.strip()) < 2:
@@ -394,8 +395,9 @@ class JarvisApplication:
 
                 if reply:
                     self._maybe_reload_live_config()
-                    self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
-                    self.tts.speak(reply)
+                    if not getattr(self.config.ui, "silent_mode", False):
+                        self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
+                        self.tts.speak(reply)
 
                 if self._pending_vram_unload:
                     self._pending_vram_unload = False

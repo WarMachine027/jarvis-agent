@@ -167,6 +167,9 @@ class UIConfig(BaseModel):
     chat_layout: str = "stacked"  # "stacked" | "user_right" | "ai_right"
     hotkey_invoke: str = "ctrl+space"
     hotkey_cancel: str = "ctrl+shift+x"
+    silent_mode: bool = False
+    show_orb: bool = False
+    first_run_hw_checked: bool = False
 
 
 class LoggingConfig(BaseModel):
