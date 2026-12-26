@@ -2012,8 +2012,11 @@ class JarvisChatWindow:
         )
         self.gem_var = tk.StringVar(value="(Ninguno — General)")
         self.gem_combo = ttk.Combobox(c_gem, textvariable=self.gem_var, state="readonly")
-        self.gem_combo.pack(fill=tk.X, pady=2)
+        self.gem_combo.pack(fill=tk.X, pady=(2, 4))
         self.gem_combo.bind("<<ComboboxSelected>>", self._on_select_gem)
+        self._make_soft_btn(
+            c_gem, "✦ Gestionar Gems (Crear / Editar / Eliminar)...", self._open_gems_manager_dialog
+        ).pack(fill=tk.X)
 
         c_ext = self._make_card(
             f,
@@ -3672,6 +3675,239 @@ class JarvisChatWindow:
             self.app.tts.reset_engine()
         save_config(self.app.config, self.config_path)
         self._append_system(f"Voz activada: {item.label}")
+
+    def _open_gems_manager_dialog(self) -> None:
+        """Gestor completo de Gems locales: crear, ver, editar, renombrar, activar/desactivar y eliminar."""
+        win = _DarkModal(self.root, "Gestor de Gems — Perfiles Especializados", width=800, height=580)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="Gems Locales — Crear, Editar y Eliminar", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Cada Gem es un perfil con instrucciones propias (ej. Ingeniería, Programación, Tutor de Inglés) guardado en data/memory/gems/.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        status_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(
+            foot,
+            "Abrir carpeta gems",
+            lambda: subprocess.Popen(["explorer.exe", str(self.app.memory.gems_dir)]),
+        ).pack(side=tk.RIGHT, padx=(6, 0))
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        # ---- Columna izquierda: lista de Gems ----
+        left_col = tk.Frame(body, bg=BG_SURFACE, width=250, highlightthickness=1, highlightbackground=BORDER)
+        left_col.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        left_col.pack_propagate(False)
+
+        tk.Label(left_col, text="MIS GEMS", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+            anchor="w", padx=10, pady=(8, 3)
+        )
+        g_list = tk.Listbox(
+            left_col,
+            bg=BG_INPUT,
+            fg=FG_PRIMARY,
+            selectbackground=ACCENT_SOFT,
+            selectforeground=ACCENT_TEXT,
+            relief=tk.FLAT,
+            bd=0,
+            highlightthickness=0,
+            font=("Segoe UI", 9),
+        )
+        g_list.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
+
+        l_btns = tk.Frame(left_col, bg=BG_SURFACE)
+        l_btns.pack(fill=tk.X, padx=8, pady=(0, 8))
+
+        # ---- Columna derecha: editor ----
+        right_col = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        right_col.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+
+        tk.Label(right_col, text="NOMBRE DEL GEM", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+            anchor="w", padx=12, pady=(10, 2)
+        )
+        gem_name_var = tk.StringVar(value="")
+        name_ent = self._make_entry(right_col, gem_name_var, font=("Segoe UI", 10))
+        name_ent.pack(fill=tk.X, padx=12, ipady=4, pady=(0, 8))
+
+        tk.Label(
+            right_col,
+            text="INSTRUCCIONES PERSONALIZADAS (MARKDOWN)",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+        ).pack(anchor="w", padx=12, pady=(0, 2))
+        b_wrap, b_txt = self._make_scrollable_text(
+            right_col, bg=BG_INPUT, fg=FG_PRIMARY, font=("Consolas", 9), padx=10, pady=8
+        )
+        b_wrap.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 8))
+        b_txt.config(state=tk.NORMAL)
+
+        r_btns = tk.Frame(right_col, bg=BG_SURFACE)
+        r_btns.pack(fill=tk.X, padx=12, pady=(0, 10))
+
+        state_box: dict[str, Any] = {"items": [], "editing_id": None}
+
+        def _fill_editor(gem_id: Optional[str]) -> None:
+            state_box["editing_id"] = gem_id
+            b_txt.delete("1.0", tk.END)
+            if gem_id is None:
+                gem_name_var.set("")
+                b_txt.insert(
+                    "1.0",
+                    "Describe cómo debe comportarse el asistente cuando este Gem esté activo.\n"
+                    "Ejemplo:\n"
+                    "- Responde como un ingeniero senior experto en SolidWorks.\n"
+                    "- Da pasos concretos, fórmulas claras y revisa tolerancias.",
+                )
+                return
+            title, body_md = self.app.memory.get_gem_content(gem_id)
+            gem_name_var.set(title)
+            b_txt.insert("1.0", body_md)
+
+        def _refresh_list(select_id: Optional[str] = None) -> None:
+            items = self.app.memory._list_gem_names()
+            state_box["items"] = items
+            g_list.delete(0, tk.END)
+            active = self.app.memory.active_gem_name
+            if not items:
+                g_list.insert(tk.END, "  (Sin Gems creados)")
+                return
+            sel_idx = None
+            for idx, g in enumerate(items):
+                mark = "★ " if g["id"] == active else "· "
+                g_list.insert(tk.END, f" {mark}{g['title']}")
+                if select_id and g["id"] == select_id:
+                    sel_idx = idx
+            if sel_idx is not None:
+                g_list.selection_clear(0, tk.END)
+                g_list.selection_set(sel_idx)
+                g_list.see(sel_idx)
+
+        def _on_select(_e: Any = None) -> None:
+            items = state_box["items"]
+            sel = g_list.curselection()
+            if not items or not sel or sel[0] >= len(items):
+                return
+            gid = items[sel[0]]["id"]
+            _fill_editor(gid)
+            status_lbl.config(text=f"Editando: {items[sel[0]]['title']} [{gid}.md]", fg=FG_SECONDARY)
+
+        g_list.bind("<<ListboxSelect>>", _on_select)
+
+        def _new_gem() -> None:
+            g_list.selection_clear(0, tk.END)
+            _fill_editor(None)
+            name_ent.focus_set()
+            status_lbl.config(text="Creando nuevo Gem — escribe nombre e instrucciones y pulsa Guardar.", fg=ACCENT_TEXT)
+
+        def _save_gem(activate_after: bool = False) -> None:
+            name = gem_name_var.get().strip()
+            body_md = b_txt.get("1.0", tk.END).strip()
+            if not name:
+                status_lbl.config(text="⚠ Escribe un nombre para el Gem.", fg=ACCENT)
+                name_ent.focus_set()
+                return
+            old_id = state_box["editing_id"]
+            was_active = bool(old_id and self.app.memory.active_gem_name == old_id)
+            from jarvis.core.memory import _slug
+
+            new_id = _slug(name)
+            self.app.memory.create_or_update_gem(name, body_md)
+            if old_id and old_id != new_id:
+                self.app.memory.delete_gem(old_id)
+                if was_active:
+                    self.app.memory.activate_gem(new_id)
+            if activate_after:
+                self.app.memory.activate_gem(new_id)
+            state_box["editing_id"] = new_id
+            self._refresh_gems()
+            _refresh_list(select_id=new_id)
+            msg = f"✓ Gem '{name}' guardado y activado." if activate_after else f"✓ Gem '{name}' guardado."
+            status_lbl.config(text=msg, fg=GREEN)
+            self._log_console(msg, "ok")
+
+        def _toggle_active() -> None:
+            items = state_box["items"]
+            sel = g_list.curselection()
+            if not items or not sel or sel[0] >= len(items):
+                status_lbl.config(text="⚠ Selecciona un Gem de la lista.", fg=ACCENT)
+                return
+            gid = items[sel[0]]["id"]
+            if self.app.memory.active_gem_name == gid:
+                self.app.memory.deactivate_gem()
+                msg = f"Gem '{gid}' desactivado."
+            else:
+                self.app.memory.activate_gem(gid)
+                msg = f"★ Gem '{gid}' activado."
+            self._refresh_gems()
+            _refresh_list(select_id=gid)
+            status_lbl.config(text=msg, fg=GREEN)
+            self._log_console(msg, "ok")
+
+        def _delete_selected() -> None:
+            items = state_box["items"]
+            sel = g_list.curselection()
+            if not items or not sel or sel[0] >= len(items):
+                status_lbl.config(text="⚠ Selecciona un Gem de la lista para eliminar.", fg=ACCENT)
+                return
+            g = items[sel[0]]
+            if not self._ask_rounded_confirm(
+                "Eliminar Gem",
+                f"¿Eliminar permanentemente el Gem '{g['title']}' ({g['id']}.md)?",
+                parent=win,
+                yes_text="Sí, eliminar",
+                no_text="Cancelar",
+            ):
+                return
+            res = self.app.memory.delete_gem(g["id"])
+            if res.ok:
+                self._refresh_gems()
+                _refresh_list()
+                _fill_editor(None)
+                status_lbl.config(text=f"🗑 Gem '{g['title']}' eliminado.", fg=GREEN)
+                self._log_console(f"Gem eliminado: {g['id']}", "warn")
+            else:
+                status_lbl.config(text=f"✗ {res.output}", fg=RED)
+
+        self._make_primary_btn(l_btns, "＋ Nuevo Gem", _new_gem, padx=8, pady=4).pack(fill=tk.X, pady=(0, 3))
+        row_la = tk.Frame(l_btns, bg=BG_SURFACE)
+        row_la.pack(fill=tk.X)
+        self._make_soft_btn(row_la, "★ Activar", _toggle_active, padx=8, pady=3).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
+        self._make_btn(
+            row_la,
+            "🗑 Eliminar",
+            _delete_selected,
+            bg=RED_SOFT,
+            fg="#fda4af",
+            hover_bg=RED_HOVER,
+            border_color="#5b1f2d",
+            padx=8,
+            pady=3,
+        ).pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0))
+
+        self._make_primary_btn(r_btns, "💾 Guardar y activar", lambda: _save_gem(True), padx=12, pady=4).pack(side=tk.RIGHT, padx=(6, 0))
+        self._make_soft_btn(r_btns, "💾 Guardar cambios", lambda: _save_gem(False), padx=12, pady=4).pack(side=tk.RIGHT)
+
+        _refresh_list()
+        if state_box["items"]:
+            active_id = self.app.memory.active_gem_name
+            first_id = active_id if any(g["id"] == active_id for g in state_box["items"]) else state_box["items"][0]["id"]
+            _refresh_list(select_id=first_id)
+            _fill_editor(first_id)
+        else:
+            _fill_editor(None)
 
     def _open_skills_mcp_guide_dialog(self) -> None:
         win = _DarkModal(self.root, "Cómo añadir Skills (SKILL.md) y Servidores MCP", width=700, height=580)
