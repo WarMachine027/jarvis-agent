@@ -51,6 +51,7 @@ from jarvis.core.model_catalog import (
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.ui.win_dnd import Win32DropTarget
 from jarvis.voice.audio import list_audio_devices, record_command
+from jarvis.voice.tts import is_xtts_installed, list_cloned_voices
 from jarvis.voice.tts_installer import (
     EDGE_SPANISH_VOICES,
     VOICE_CATALOG,
@@ -1925,7 +1926,7 @@ class JarvisChatWindow:
         ).pack(anchor="w")
         self.tts_engine_var = tk.StringVar()
         eng_combo = ttk.Combobox(
-            c_tts, textvariable=self.tts_engine_var, values=["kokoro", "piper", "sapi", "edge"], state="readonly"
+            c_tts, textvariable=self.tts_engine_var, values=["kokoro", "piper", "sapi", "edge", "clone"], state="readonly"
         )
         eng_combo.pack(fill=tk.X, pady=(2, 5))
         eng_combo.bind("<<ComboboxSelected>>", self._on_tts_engine_changed)
@@ -1962,7 +1963,8 @@ class JarvisChatWindow:
             fill=tk.X, pady=(0, 6)
         )
 
-        self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X)
+        self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X, pady=(0, 3))
+        self._make_btn(c_tts, "🎙 Clonar / Importar mi voz...", self._open_voice_clone_dialog).pack(fill=tk.X)
 
         c_io = self._make_card(
             f,
@@ -3029,6 +3031,301 @@ class JarvisChatWindow:
         search_var.trace_add("write", _schedule_render)
         _render_catalog()
         _sync_installed_now()
+
+    def _open_voice_clone_dialog(self) -> None:
+        """Modal con las 2 opciones locales de voz propia: clonación rápida XTTS-v2 (WAV) e importación Piper (.onnx + .json)."""
+        import shutil
+        import wave
+        import numpy as np
+        import sounddevice as sd
+
+        custom_dir = PROJECT_ROOT / "models" / "voices_custom"
+        piper_dir = PROJECT_ROOT / "models" / "piper"
+        custom_dir.mkdir(parents=True, exist_ok=True)
+        piper_dir.mkdir(parents=True, exist_ok=True)
+
+        win = _DarkModal(self.root, "Clonar o Importar Mi Voz (100% Local)", width=740, height=580)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="Tu Propia Voz — Clonación e Importación Local", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Usa tu voz real sin internet: clonación rápida con 12 s de audio (XTTS-v2) o importa un modelo entrenado de Piper (.onnx + .json).",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        self._make_btn(foot, "Abrir models/voices_custom", lambda: subprocess.Popen(["explorer.exe", str(custom_dir)])).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(foot, "Abrir models/piper", lambda: subprocess.Popen(["explorer.exe", str(piper_dir)])).pack(side=tk.LEFT)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        nb = ttk.Notebook(win)
+        nb.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        # ---------------- TAB 1: Clonación rápida XTTS-v2 (WAV 10–20 s) ----------------
+        t_xtts = ttk.Frame(nb)
+        nb.add(t_xtts, text="Opción 1: Clonación rápida (WAV 12 s)")
+
+        x_card = tk.Frame(t_xtts, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        x_card.pack(fill=tk.X, padx=10, pady=(10, 6))
+        xtts_status_lbl = tk.Label(
+            x_card,
+            text="Motor XTTS-v2: INSTALADO ✓" if is_xtts_installed() else "Motor XTTS-v2: No instalado (opcional, ~2–4 GB; ideal con GPU NVIDIA)",
+            bg=BG_SURFACE,
+            fg=GREEN if is_xtts_installed() else ACCENT_TEXT,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        )
+        xtts_status_lbl.pack(side=tk.LEFT, padx=12, pady=8, fill=tk.X, expand=True)
+
+        def _install_xtts() -> None:
+            if is_xtts_installed():
+                return
+            xtts_install_btn.config(state=tk.DISABLED, text="Instalando...")
+            clone_log_lbl.config(text="Instalando coqui-tts en .venv (puede tardar varios minutos)...", fg=ACCENT_TEXT)
+
+            def worker() -> None:
+                py_exe = str(PROJECT_ROOT / ".venv" / "Scripts" / "python.exe")
+                if not Path(py_exe).exists():
+                    py_exe = sys.executable
+                proc = subprocess.run(
+                    [py_exe, "-m", "pip", "install", "coqui-tts", "--quiet"],
+                    cwd=str(PROJECT_ROOT),
+                    capture_output=True,
+                    text=True,
+                    timeout=900,
+                    creationflags=0x08000000,
+                )
+                ok = proc.returncode == 0
+
+                def done() -> None:
+                    if not win.winfo_exists():
+                        return
+                    if ok:
+                        xtts_status_lbl.config(text="Motor XTTS-v2: INSTALADO ✓", fg=GREEN)
+                        xtts_install_btn.config(state=tk.DISABLED, text="✓ Instalado")
+                        clone_log_lbl.config(text="✓ Motor XTTS-v2 instalado. Ya puedes activar tu voz clonada.", fg=GREEN)
+                    else:
+                        xtts_install_btn.config(state=tk.NORMAL, text="Reintentar instalación")
+                        err = (proc.stderr or "Error desconocido").strip().splitlines()[-1]
+                        clone_log_lbl.config(text=f"✗ Error instalando coqui-tts: {err}", fg=RED)
+
+                win.after(0, done)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        xtts_install_btn = self._make_soft_btn(
+            x_card,
+            "✓ Instalado" if is_xtts_installed() else "Instalar motor XTTS-v2",
+            _install_xtts,
+            padx=10,
+            pady=3,
+        )
+        xtts_install_btn.pack(side=tk.RIGHT, padx=10, pady=6)
+        if is_xtts_installed():
+            xtts_install_btn.config(state=tk.DISABLED)
+
+        # Nombre del perfil + grabar o importar
+        form = tk.Frame(t_xtts, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        form.pack(fill=tk.X, padx=10, pady=(0, 6))
+        tk.Label(form, text="NOMBRE DE LA VOZ (SIN ESPACIOS)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+            anchor="w", padx=12, pady=(8, 2)
+        )
+        cname_var = tk.StringVar(value="mi_voz")
+        self._make_entry(form, cname_var).pack(fill=tk.X, padx=12, ipady=3, pady=(0, 6))
+
+        act_row = tk.Frame(form, bg=BG_SURFACE)
+        act_row.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        clone_log_lbl = tk.Label(
+            t_xtts,
+            text="Lee un párrafo claro en voz normal durante 12 s sin ruido de fondo, o importa un .wav limpio.",
+            bg=BG_SIDEBAR,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+            anchor="w",
+        )
+        clone_log_lbl.pack(fill=tk.X, padx=12, pady=(0, 4))
+
+        tk.Label(t_xtts, text="MUESTRAS GUARDADAS (models/voices_custom/)", bg=BG_SIDEBAR, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
+            anchor="w", padx=12, pady=(4, 2)
+        )
+        c_list = tk.Listbox(
+            t_xtts, height=6, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT,
+            selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, font=("Consolas", 9),
+        )
+        c_list.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
+
+        def _refresh_cloned_list() -> None:
+            c_list.delete(0, tk.END)
+            items = list_cloned_voices()
+            if not items:
+                c_list.insert(tk.END, "  (Aún no hay muestras guardadas)")
+            for rel in items:
+                mark = "★ " if rel == self.app.config.voice.tts.clone_ref_wav else "  "
+                c_list.insert(tk.END, f"{mark}{rel}")
+
+        def _record_sample() -> None:
+            raw_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", cname_var.get().strip().lower()).strip("_") or "mi_voz"
+            dest = custom_dir / f"{raw_name}.wav"
+            rec_btn.config(state=tk.DISABLED, text="Grabando...")
+            clone_log_lbl.config(text="🎙 Grabando 12 segundos... habla con naturalidad cerca del micrófono.", fg=ACCENT_TEXT)
+
+            def worker() -> None:
+                sr = 24000
+                dur = 12
+                try:
+                    data = sd.rec(
+                        int(dur * sr),
+                        samplerate=sr,
+                        channels=1,
+                        dtype="int16",
+                        device=self.app.config.voice.input_device,
+                    )
+                    sd.wait()
+                    with wave.open(str(dest), "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(sr)
+                        wf.writeframes(np.asarray(data, dtype=np.int16).tobytes())
+                    ok, msg = True, f"✓ Muestra guardada: {dest.name} (12 s, 24 kHz)."
+                except Exception as exc:
+                    ok, msg = False, f"✗ Error grabando micrófono: {exc}"
+
+                def done() -> None:
+                    if not win.winfo_exists():
+                        return
+                    rec_btn.config(state=tk.NORMAL, text="🎙 Grabar 12 s")
+                    clone_log_lbl.config(text=msg, fg=GREEN if ok else RED)
+                    _refresh_cloned_list()
+
+                win.after(0, done)
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        def _import_wav() -> None:
+            path = filedialog.askopenfilename(
+                parent=win,
+                title="Seleccionar muestra de voz (.wav)",
+                filetypes=[("Audio WAV", "*.wav"), ("Todos", "*.*")],
+            )
+            if not path:
+                return
+            src = Path(path)
+            raw_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", cname_var.get().strip().lower()).strip("_") or src.stem
+            dest = custom_dir / f"{raw_name}.wav"
+            shutil.copy2(src, dest)
+            clone_log_lbl.config(text=f"✓ Importada: {dest.name}", fg=GREEN)
+            _refresh_cloned_list()
+
+        def _use_selected_clone() -> None:
+            items = list_cloned_voices()
+            sel = c_list.curselection()
+            if not items:
+                return
+            chosen = items[sel[0]] if sel and sel[0] < len(items) else items[0]
+            self.tts_engine_var.set("clone")
+            self.app.config.voice.tts.engine = "clone"
+            self.app.config.voice.tts.clone_ref_wav = chosen
+            self._refresh_voice_key_options()
+            if self.app.tts is not None:
+                self.app.tts.config = self.app.config.voice.tts
+                self.app.tts.reset_engine()
+            save_config(self.app.config, self.config_path)
+            clone_log_lbl.config(text=f"✓ Voz clonada activada: {chosen}", fg=GREEN)
+            _refresh_cloned_list()
+
+        rec_btn = self._make_primary_btn(act_row, "🎙 Grabar 12 s", _record_sample, padx=12, pady=4)
+        rec_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(act_row, "📂 Importar .wav...", _import_wav).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_soft_btn(act_row, "✓ Usar voz seleccionada", _use_selected_clone).pack(side=tk.RIGHT)
+        _refresh_cloned_list()
+
+        # ---------------- TAB 2: Voz propia Piper (.onnx + .json) ----------------
+        t_piper = ttk.Frame(nb)
+        nb.add(t_piper, text="Opción 2: Voz Piper (.onnx ultraligera CPU)")
+
+        p_card = tk.Frame(t_piper, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        p_card.pack(fill=tk.X, padx=10, pady=(10, 6))
+        tk.Label(
+            p_card,
+            text="Importa tu propia voz Piper entrenada (.onnx + .json) — ~60 MB, instantánea en CPU y 100% offline.",
+            bg=BG_SURFACE,
+            fg=FG_PRIMARY,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X, padx=12, pady=(8, 4))
+
+        p_status = tk.Label(p_card, text="Selecciona el archivo .onnx (y su .onnx.json).", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        p_status.pack(fill=tk.X, padx=12, pady=(0, 6))
+
+        def _import_piper_pair() -> None:
+            onnx_path = filedialog.askopenfilename(
+                parent=win,
+                title="Selecciona tu modelo Piper (.onnx)",
+                filetypes=[("Modelo Piper ONNX", "*.onnx")],
+            )
+            if not onnx_path:
+                return
+            src_onnx = Path(onnx_path)
+            src_json = Path(f"{onnx_path}.json")
+            if not src_json.exists():
+                j_pick = filedialog.askopenfilename(
+                    parent=win,
+                    title=f"Selecciona el archivo de configuración (.onnx.json) para {src_onnx.name}",
+                    filetypes=[("Configuración JSON", "*.json")],
+                )
+                if not j_pick:
+                    p_status.config(text="Cancelado: se requiere el par .onnx + .onnx.json.", fg=ACCENT_TEXT)
+                    return
+                src_json = Path(j_pick)
+
+            dst_onnx = piper_dir / src_onnx.name
+            dst_json = piper_dir / f"{src_onnx.name}.json"
+            shutil.copy2(src_onnx, dst_onnx)
+            shutil.copy2(src_json, dst_json)
+
+            rel = f"models/piper/{src_onnx.name}"
+            self.tts_engine_var.set("piper")
+            self.app.config.voice.tts.engine = "piper"
+            self.app.config.voice.tts.voice_model = rel
+            self.app.config.voice.tts.voice_config = f"{rel}.json"
+            self._refresh_voice_key_options()
+            if self.app.tts is not None:
+                self.app.tts.config = self.app.config.voice.tts
+                self.app.tts.reset_engine()
+            save_config(self.app.config, self.config_path)
+            p_status.config(text=f"✓ Importada y activada: {rel}", fg=GREEN)
+            self._log_console(f"Voz Piper propia importada y activada: {rel}", "ok")
+
+        self._make_primary_btn(p_card, "📂 Importar par .onnx + .json...", _import_piper_pair, padx=14, pady=5).pack(
+            anchor="w", padx=12, pady=(0, 10)
+        )
+
+        _, guide_box = self._make_scrollable_text(t_piper, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=12, pady=10)
+        guide_box.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 8))
+        guide_box.config(state=tk.NORMAL)
+        guide_box.insert(
+            "1.0",
+            "¿CÓMO CREAR TU PROPIA VOZ PIPER ULTRALIGERA (CPU, 100% OFFLINE)?\n\n"
+            "1. Graba entre 10 y 30 minutos de audio limpio leyendo frases variadas en español\n"
+            "   (formato WAV mono, 22050 Hz, sin música ni eco de habitación).\n"
+            "2. Prepara un archivo metadata.csv (nombre_audio|texto exacto hablado).\n"
+            "3. Haz fine-tuning sobre una voz base española de Piper (ej. es_MX-ald-medium)\n"
+            "   usando piper-train en una GPU (tu RTX 5070 o un notebook gratuito en Google Colab).\n"
+            "4. Exporta el checkpoint con piper_train.export_onnx → obtendrás:\n"
+            "      • mi_voz.onnx\n"
+            "      • mi_voz.onnx.json\n"
+            "5. Pulsa 'Importar par .onnx + .json...' arriba (o cópialos a models/piper/).\n\n"
+            "Ventaja: una vez exportada, pesa solo ~60 MB, suena muy natural y responde\n"
+            "en menos de 1 segundo incluso en portátiles sin GPU.\n",
+        )
+        guide_box.config(state=tk.DISABLED)
 
     def _open_voice_manager_dialog(self) -> None:
         win = _DarkModal(self.root, "Gestor, Instalador y Desinstalador de Voces (1 Clic)", width=780, height=650)
@@ -4184,6 +4481,11 @@ class JarvisChatWindow:
             self.voice_sel_lbl.config(text="Voz Edge Neural (requiere internet)")
             self.voice_key_combo["values"] = EDGE_SPANISH_VOICES
             self.voice_key_var.set(t.edge_voice)
+        elif eng == "clone":
+            self.voice_sel_lbl.config(text="Voz clonada (.wav en models/voices_custom/)")
+            cloned = list_cloned_voices() or ["(Sin muestras — pulsa Clonar / Importar)"]
+            self.voice_key_combo["values"] = cloned
+            self.voice_key_var.set(t.clone_ref_wav if t.clone_ref_wav in cloned else cloned[0])
 
     def _on_tts_engine_changed(self, _event: Any = None) -> None:
         self._refresh_voice_key_options()
@@ -4358,6 +4660,11 @@ class JarvisChatWindow:
                 v.tts.sapi_voice = "" if key.startswith("(") else key
             elif eng == "edge":
                 v.tts.edge_voice = key or "es-MX-JorgeNeural"
+            elif eng == "clone":
+                if not key or key.startswith("(") or not self.app.config.resolve_path(key).exists():
+                    self._open_voice_clone_dialog()
+                    return
+                v.tts.clone_ref_wav = key
 
             v.tts.kokoro_speed = float(self.kokoro_speed_var.get())
             v.tts.volume = float(self.tts_vol_var.get())

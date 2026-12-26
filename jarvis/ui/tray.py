@@ -162,7 +162,11 @@ class JarvisTray:
             return
         try:
             self._icon.icon = self._state_icons.get(new_state, self._state_icons[AgentState.LISTENING])
-            self._icon.title = f"{self.assistant_name} — {new_state.value.capitalize()}"
+            short_detail = (detail or "").strip()
+            if new_state in (AgentState.ERROR, AgentState.STARTING) and short_detail:
+                self._icon.title = f"{self.assistant_name} — {new_state.value.capitalize()}: {short_detail}"[:120]
+            else:
+                self._icon.title = f"{self.assistant_name} — {new_state.value.capitalize()}"
             self._icon.update_menu()
         except Exception:
             logger.debug("No se pudo actualizar ícono de bandeja")
@@ -219,7 +223,11 @@ class JarvisTray:
     def build_menu(self) -> pystray.Menu:
         return pystray.Menu(
             pystray.MenuItem(
-                lambda item: f"Estado: {self.state.state.value.capitalize()}",
+                lambda item: (
+                    f"Estado: {self.state.state.value.capitalize()} — {self.state.detail}"
+                    if self.state.state in (AgentState.ERROR, AgentState.STARTING) and self.state.detail
+                    else f"Estado: {self.state.state.value.capitalize()}"
+                ),
                 lambda icon, item: None,
                 enabled=False,
             ),
