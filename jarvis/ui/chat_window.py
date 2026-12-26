@@ -508,29 +508,35 @@ def _draw_rounded_rect(
     outline: str = "",
     width: int = 1,
 ) -> None:
-    """Dibuja un rectángulo redondeado nítido usando arcos circulares reales de 90°."""
+    """Dibuja un rectángulo redondeado continuo y exacto (sin cortes en esquinas ni desfases en HiDPI)."""
+    import math
+
     w = max(2.0, x2 - x1)
     h = max(2.0, y2 - y1)
-    r = int(max(2, min(radius, w / 2.0 - 1, h / 2.0 - 1)))
-    d = 2 * r
+    r = max(1.0, min(float(radius), w / 2.0 - 0.5, h / 2.0 - 0.5))
+    steps = 10
+    pts: list[float] = []
+    # Esquina superior derecha -> inferior derecha -> inferior izquierda -> superior izquierda
+    corners = [
+        (x2 - r, y1 + r, -math.pi / 2.0, 0.0),
+        (x2 - r, y2 - r, 0.0, math.pi / 2.0),
+        (x1 + r, y2 - r, math.pi / 2.0, math.pi),
+        (x1 + r, y1 + r, math.pi, 3.0 * math.pi / 2.0),
+    ]
+    for cx, cy, a0, a1 in corners:
+        for i in range(steps + 1):
+            ang = a0 + (a1 - a0) * (i / float(steps))
+            pts.append(cx + r * math.cos(ang))
+            pts.append(cy + r * math.sin(ang))
 
-    if fill:
-        canvas.create_rectangle(x1 + r, y1, x2 - r, y2, fill=fill, outline="")
-        canvas.create_rectangle(x1, y1 + r, x2, y2 - r, fill=fill, outline="")
-        canvas.create_arc(x1, y1, x1 + d, y1 + d, start=90, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
-        canvas.create_arc(x2 - d, y1, x2, y1 + d, start=0, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
-        canvas.create_arc(x1, y2 - d, x1 + d, y2, start=180, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
-        canvas.create_arc(x2 - d, y2 - d, x2, y2, start=270, extent=90, fill=fill, outline=fill, style=tk.PIESLICE)
-
-    if outline and width > 0:
-        canvas.create_arc(x1, y1, x1 + d, y1 + d, start=90, extent=90, outline=outline, width=width, style=tk.ARC)
-        canvas.create_arc(x2 - d, y1, x2, y1 + d, start=0, extent=90, outline=outline, width=width, style=tk.ARC)
-        canvas.create_arc(x1, y2 - d, x1 + d, y2, start=180, extent=90, outline=outline, width=width, style=tk.ARC)
-        canvas.create_arc(x2 - d, y2 - d, x2, y2, start=270, extent=90, outline=outline, width=width, style=tk.ARC)
-        canvas.create_line(x1 + r, y1, x2 - r, y1, fill=outline, width=width)
-        canvas.create_line(x1 + r, y2, x2 - r, y2, fill=outline, width=width)
-        canvas.create_line(x1, y1 + r, x1, y2 - r, fill=outline, width=width)
-        canvas.create_line(x2, y1 + r, x2, y2 - r, fill=outline, width=width)
+    canvas.create_polygon(
+        pts,
+        fill=fill,
+        outline=outline if (outline and width > 0) else "",
+        width=width if (outline and width > 0) else 0,
+        smooth=False,
+        joinstyle=tk.ROUND,
+    )
 
 
 class _RoundedButton(tk.Canvas):
@@ -769,6 +775,7 @@ class _RoundedCard(tk.Canvas):
         border_color: Optional[str] = None,
         radius: int = 11,
         pad: int = 2,
+        expand_height: bool = False,
     ) -> None:
         p_bg = parent_bg
         if p_bg is None:
@@ -780,6 +787,7 @@ class _RoundedCard(tk.Canvas):
         self._border_col = BORDER if border_color is None else border_color
         self._radius = radius
         self._pad = pad
+        self._expand_height = bool(expand_height)
         super().__init__(parent, bg=p_bg, highlightthickness=0, bd=0, height=36)
         self.body = tk.Frame(self, bg=self._card_bg)
         self._win_id = self.create_window((pad + 2, pad + 2), window=self.body, anchor="nw")
@@ -791,14 +799,19 @@ class _RoundedCard(tk.Canvas):
         self._redraw()
 
     def _on_body_cfg(self, _e: Any = None) -> None:
-        target_h = max(24, self.body.winfo_reqheight() + (self._pad + 2) * 2)
-        if abs(self.winfo_reqheight() - target_h) > 1:
-            super().configure(height=target_h)
+        if not self._expand_height:
+            target_h = max(24, self.body.winfo_reqheight() + (self._pad + 2) * 2)
+            if abs(self.winfo_reqheight() - target_h) > 1:
+                super().configure(height=target_h)
         self._redraw()
 
     def _on_canvas_cfg(self, e: tk.Event) -> None:
         inner_w = max(10, e.width - (self._pad + 2) * 2)
-        self.itemconfigure(self._win_id, width=inner_w)
+        if self._expand_height:
+            inner_h = max(10, e.height - (self._pad + 2) * 2)
+            self.itemconfigure(self._win_id, width=inner_w, height=inner_h)
+        else:
+            self.itemconfigure(self._win_id, width=inner_w)
         self._redraw()
 
     def _redraw(self) -> None:
@@ -1037,6 +1050,8 @@ class _DarkModal(tk.Toplevel):
         sh = max(600, parent.winfo_screenheight())
         fit_w = min(width, sw - 40)
         fit_h = min(height, sh - 76)
+        x = max(16, min(sw - fit_w - 16, parent.winfo_rootx() + (parent.winfo_width() - fit_w) // 2))
+        y = max(16, min(sh - fit_h - 52, parent.winfo_rooty() + (parent.winfo_height() - fit_h) // 2))
         self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
         self.minsize(min(420, fit_w), min(300, fit_h))
 
@@ -1138,6 +1153,7 @@ class JarvisChatWindow:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Escape>", lambda _e: self._cancel_operation() if self._is_busy else None)
         self.root.after(80, self._drain_queue)
+        self.root.after(180, self._update_bubble_wraplengths)
         self.root.after(200, self._refresh_all_async)
         self.root.after(2200, lambda: self._check_updates_async(silent=True))
         # Atajo global para cancelar desde cualquier app mientras Studio está procesando
@@ -1571,7 +1587,9 @@ class JarvisChatWindow:
         self.h_pane.add(self.left_area, stretch="always", minsize=340)
 
         # ---- Panel derecho: Inspector Studio redondeado (redimensionable arrastrando el borde) ----
-        self.side_panel_card = _RoundedCard(self.h_pane, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        self.side_panel_card = _RoundedCard(
+            self.h_pane, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
+        )
         self.side_panel = self.side_panel_card.body
         self.h_pane.add(self.side_panel_card, stretch="never", minsize=250, width=365)
 
@@ -1663,7 +1681,9 @@ class JarvisChatWindow:
         )
 
         # Área de burbujas scrollable dentro de tarjeta redondeada
-        chat_wrap_card = _RoundedCard(chat_top, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        chat_wrap_card = _RoundedCard(
+            chat_top, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
+        )
         chat_wrap_card.pack(side=tk.TOP, fill=tk.BOTH, expand=True)
         chat_wrap = chat_wrap_card.body
         chat_sb = ttk.Scrollbar(chat_wrap, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar")
@@ -1766,8 +1786,10 @@ class JarvisChatWindow:
 
         self.v_pane.add(chat_top, stretch="always", minsize=210)
 
-        # --- Mitad inferior: Consola / Terminal redondeada ---
-        self.console_frame = _RoundedCard(self.v_pane, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        # --- Mitad inferior: Consola / Terminal redondeada (expandible verticalmente al arrastrar) ---
+        self.console_frame = _RoundedCard(
+            self.v_pane, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
+        )
         c_body = self.console_frame.body
         c_hdr = tk.Frame(c_body, bg=BG_SURFACE, height=26)
         c_hdr.pack(fill=tk.X)
@@ -4626,8 +4648,10 @@ class JarvisChatWindow:
                 )
                 _HoverTooltip(spk_b, "Reproducir en voz alta")
 
-        cw = max(240, self.chat_canvas.winfo_width())
-        wrap_px = max(180, int(cw * (0.72 if (mode != "stacked" and role in ("user", "bot")) else 0.90)) - 28)
+        cw = self.chat_canvas.winfo_width()
+        if cw < 120:
+            cw = max(420, self.root.winfo_width() - 420)
+        wrap_px = max(240, int(cw * (0.72 if (mode != "stacked" and role in ("user", "bot")) else 0.90)) - 28)
         body_lbl = tk.Label(
             bubble,
             text=text,
@@ -4719,8 +4743,7 @@ class JarvisChatWindow:
         self._push_bubble(
             "welcome",
             f"✦ Asistente de IA Local listo (Identidad: {name})",
-            f"Modelo: {model}  •  {tools_count} herramientas  •  {skills_count} skills  •  {mcp_count} MCP.\n"
-            f"Atajos globales: {self.app.config.ui.hotkey_invoke} (invocar) · {self.app.config.ui.hotkey_cancel} (cancelar).",
+            f"Modelo: {model}  •  {tools_count} herramientas  •  {skills_count} skills  •  {mcp_count} MCP.",
         )
 
     def _append_system(self, msg: str) -> None:
