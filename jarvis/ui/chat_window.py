@@ -48,9 +48,11 @@ from jarvis.core.model_catalog import (
     ModelCatalogItem,
     recommend_for_vram,
 )
+from jarvis.core.command_history import clear_command_history, load_command_history
 from jarvis.core.routines import VoiceRoutine, load_routines, save_routines
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.ui.hotkeys import GlobalHotkeyManager
+from jarvis.ui.orb import FloatingOrbWidget
 from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
 from jarvis.ui.win_dnd import Win32DropTarget
 from jarvis.voice.audio import list_audio_devices, record_command
@@ -788,9 +790,11 @@ class _RoundedCard(tk.Canvas):
         self._radius = radius
         self._pad = pad
         self._expand_height = bool(expand_height)
+        # Margen interior seguro para que las esquinas rectas de self.body JAMÁS pisen el borde redondeado
+        self._inset = max(pad + 2, int(round(radius * 0.36)) + 2)
         super().__init__(parent, bg=p_bg, highlightthickness=0, bd=0, height=36)
         self.body = tk.Frame(self, bg=self._card_bg)
-        self._win_id = self.create_window((pad + 2, pad + 2), window=self.body, anchor="nw")
+        self._win_id = self.create_window((self._inset, self._inset), window=self.body, anchor="nw")
         self.bind("<Configure>", self._on_canvas_cfg)
         self.body.bind("<Configure>", self._on_body_cfg)
 
@@ -800,15 +804,15 @@ class _RoundedCard(tk.Canvas):
 
     def _on_body_cfg(self, _e: Any = None) -> None:
         if not self._expand_height:
-            target_h = max(24, self.body.winfo_reqheight() + (self._pad + 2) * 2)
+            target_h = max(24, self.body.winfo_reqheight() + self._inset * 2)
             if abs(self.winfo_reqheight() - target_h) > 1:
                 super().configure(height=target_h)
         self._redraw()
 
     def _on_canvas_cfg(self, e: tk.Event) -> None:
-        inner_w = max(10, e.width - (self._pad + 2) * 2)
+        inner_w = max(10, e.width - self._inset * 2)
         if self._expand_height:
-            inner_h = max(10, e.height - (self._pad + 2) * 2)
+            inner_h = max(10, e.height - self._inset * 2)
             self.itemconfigure(self._win_id, width=inner_w, height=inner_h)
         else:
             self.itemconfigure(self._win_id, width=inner_w)
@@ -1103,6 +1107,7 @@ class JarvisChatWindow:
         self._streaming_text: str = ""
         self._streaming_active: bool = False
         self._hotkeys: Optional[GlobalHotkeyManager] = None
+        self._orb: Optional[FloatingOrbWidget] = None
 
         self.app.safety.confirm_callback = self._gui_confirm
 
@@ -1155,7 +1160,22 @@ class JarvisChatWindow:
         self.root.after(80, self._drain_queue)
         self.root.after(180, self._update_bubble_wraplengths)
         self.root.after(200, self._refresh_all_async)
+        self.root.after(900, self._check_first_run_hardware_profile)
         self.root.after(2200, lambda: self._check_updates_async(silent=True))
+        # Inicializar orbe flotante si el usuario lo dejó activado
+        try:
+            self._orb = FloatingOrbWidget(
+                self.root,
+                self.app.state,
+                theme=self.app.config.theme,
+                on_invoke=lambda: self.root.after(0, self._dictate_once_async),
+                on_cancel=lambda: self.root.after(0, self._cancel_operation),
+                on_hide=lambda: self.root.after(0, lambda: self.orb_var.set(False) if hasattr(self, "orb_var") else None),
+            )
+            if getattr(self.app.config.ui, "show_orb", False):
+                self._orb.show()
+        except Exception:
+            pass
         # Atajo global para cancelar desde cualquier app mientras Studio está procesando
         try:
             self._hotkeys = GlobalHotkeyManager(
@@ -1516,6 +1536,19 @@ class JarvisChatWindow:
             self.update_btn,
             "Busca actualizaciones en GitHub (WarMachine027/jarvis-agent)\ny actualiza e inicia la nueva versión automáticamente en 1 clic.",
         )
+
+        is_silent = bool(getattr(self.app.config.ui, "silent_mode", False))
+        self.silent_btn = self._make_btn(
+            right,
+            "🔇 Silencio" if is_silent else "🔔 Audio",
+            self._toggle_silent_mode_ui,
+            bg=ACCENT_SOFT if is_silent else BG_ELEVATED,
+            fg=ACCENT_TEXT if is_silent else FG_PRIMARY,
+            padx=8,
+            pady=4,
+        )
+        self.silent_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.silent_btn, "Modo Silencio / Solo Texto: silencia voz TTS, chimes y pulso de pensamiento al instante.")
 
         vram_btn = self._make_soft_btn(right, "⏻ VRAM", self._release_vram_async, padx=8, pady=4)
         vram_btn.pack(side=tk.LEFT, padx=2)
@@ -2143,7 +2176,8 @@ class JarvisChatWindow:
             anchor="w",
         )
         self.skills_compat_lbl.pack(fill=tk.X, pady=(0, 4))
-        self._make_soft_btn(c_ext, "? Cómo añadir Skills y MCP...", self._open_skills_mcp_guide_dialog).pack(fill=tk.X, pady=(0, 4))
+        self._make_soft_btn(c_ext, "? Cómo añadir Skills y MCP...", self._open_skills_mcp_guide_dialog).pack(fill=tk.X, pady=(0, 3))
+        self._make_btn(c_ext, "🧠 Gestionar Memoria y Playbooks...", self._open_memory_manager_dialog).pack(fill=tk.X, pady=(0, 3))
         self._make_primary_btn(c_ext, "⚡ Gestionar Rutinas por Voz...", self._open_routines_manager_dialog).pack(fill=tk.X)
 
         self.skills_count_lbl = ttk.Label(f, text=f"Skills ({self.app.skills.count()}):", style="Section.TLabel")
@@ -2331,6 +2365,16 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
         ).pack(anchor="w", pady=(8, 0))
 
+        self.orb_var = tk.BooleanVar(value=bool(getattr(self.app.config.ui, "show_orb", False)))
+        self._make_toggle_with_info(
+            c_stat,
+            "Mostrar orbe flotante siempre encima",
+            self.orb_var,
+            "Pequeño widget translúcido que muestra el estado en vivo (click = hablar, doble click = abrir Studio).",
+            command=self._toggle_orb_ui,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(4, 0))
+
         c_hk = self._make_card(
             f,
             "Atajos globales de teclado",
@@ -2357,6 +2401,9 @@ class JarvisChatWindow:
             c_acts, "⟳ Buscar e instalar actualizaciones (GitHub)", self._open_updater_dialog
         ).pack(fill=tk.X, pady=2)
         self._make_btn(c_acts, "↻ Refrescar todo (config, modelos, skills)", self._refresh_all_async).pack(
+            fill=tk.X, pady=2
+        )
+        self._make_btn(c_acts, "📜 Historial de comandos y errores...", self._open_command_history_dialog).pack(
             fill=tk.X, pady=2
         )
         self._make_btn(c_acts, "Gestionar VRAM y modelos en GPU", self._open_vram_dialog).pack(fill=tk.X, pady=2)
@@ -2672,8 +2719,21 @@ class JarvisChatWindow:
             font=("Segoe UI", 8),
         ).pack(anchor="w", padx=16, pady=(0, 8))
 
+        # ---- Pie del modal anclado ABAJO ANTES de body para que NUNCA quede recortado en pantallas DPI 125-150% ----
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
+        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._make_btn(
+            foot,
+            "Abrir PowerShell (ollama list)",
+            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
+        ).pack(side=tk.LEFT)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
         body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
 
         # ---- 1. Modelos instalados ----
         tk.Label(body, text="MODELOS INSTALADOS EN TU PC", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(
@@ -2801,10 +2861,10 @@ class JarvisChatWindow:
             cb.pack()
             cb.bind("<<ComboboxSelected>>", lambda _e: _render_catalog())
 
-        _make_filter_combo("CREADOR", provider_var, ALL_PROVIDERS, 15)
-        _make_filter_combo("PESO MÁX.", size_var, ("Cualquiera", "≤ 2 GB", "≤ 4 GB", "≤ 8 GB", "≤ 12 GB", "≤ 20 GB"), 10)
-        _make_filter_combo("CAPACIDAD", cap_var, ("Todas", "Visión", "Tools", "Código", "Razonamiento", "Solo CPU"), 13)
-        _make_filter_combo("ORDENAR", sort_var, ("Recomendado", "Menor peso", "Mayor capacidad", "Mejor para portátil (CPU)", "Alfabético (A–Z)"), 20)
+        _make_filter_combo("CREADOR", provider_var, ALL_PROVIDERS, 12)
+        _make_filter_combo("PESO MÁX.", size_var, ("Cualquiera", "≤ 2 GB", "≤ 4 GB", "≤ 8 GB", "≤ 12 GB", "≤ 20 GB"), 9)
+        _make_filter_combo("CAPACIDAD", cap_var, ("Todas", "Visión", "Tools", "Código", "Razonamiento", "Solo CPU"), 10)
+        _make_filter_combo("ORDENAR", sort_var, ("Recomendado", "Menor peso", "Mayor capacidad", "Mejor para portátil (CPU)", "Alfabético (A–Z)"), 14)
 
         sgrp = tk.Frame(fbar, bg=BG_CANVAS)
         sgrp.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -2814,19 +2874,6 @@ class JarvisChatWindow:
 
         count_lbl = tk.Label(body, text="", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold"), anchor="w")
         count_lbl.pack(fill=tk.X, pady=(0, 3))
-
-        # ---- Pie del modal anclado ABAJO primero para que NUNCA quede recortado en pantallas con DPI 125-150% ----
-        foot = tk.Frame(win, bg=BG_CANVAS)
-        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
-        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
-            side=tk.LEFT, padx=(0, 6)
-        )
-        self._make_btn(
-            foot,
-            "Abrir PowerShell (ollama list)",
-            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
-        ).pack(side=tk.LEFT)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
         # ---- 5. Barra de descarga y progreso (anclada ABAJO de body antes del catálogo scrollable) ----
         guide = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER_FOCUS)
@@ -3612,8 +3659,21 @@ class JarvisChatWindow:
             font=("Segoe UI", 8),
         ).pack(anchor="w", padx=16, pady=(0, 8))
 
+        # ---- Pie del modal anclado ABAJO ANTES de body para que NUNCA quede recortado en pantallas DPI 125-150% ----
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
+        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._make_btn(
+            foot,
+            "Abrir PowerShell (ollama list)",
+            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
+        ).pack(side=tk.LEFT)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
         body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
 
         # Barra de filtros de voces
         vbar = tk.Frame(body, bg=BG_CANVAS)
@@ -3845,8 +3905,21 @@ class JarvisChatWindow:
         ).pack(side=tk.RIGHT, padx=(6, 0))
         self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
+        # ---- Pie del modal anclado ABAJO ANTES de body para que NUNCA quede recortado en pantallas DPI 125-150% ----
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
+        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._make_btn(
+            foot,
+            "Abrir PowerShell (ollama list)",
+            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
+        ).pack(side=tk.LEFT)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
         body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
 
         # ---- Columna izquierda: lista de Gems ----
         left_col = tk.Frame(body, bg=BG_SURFACE, width=250, highlightthickness=1, highlightbackground=BORDER)
@@ -4639,6 +4712,29 @@ class JarvisChatWindow:
             copy_b.bind("<Button-1>", lambda _e, fn=_copy_msg: fn())
             _HoverTooltip(copy_b, "Copiar este mensaje")
 
+            if role == "user":
+                def _edit_msg(t: str = text) -> None:
+                    self.input_box.delete("1.0", tk.END)
+                    self.input_box.insert("1.0", t)
+                    self.input_box.focus_set()
+
+                def _retry_msg(t: str = text) -> None:
+                    if self._is_busy:
+                        return
+                    self.input_box.delete("1.0", tk.END)
+                    self.input_box.insert("1.0", t)
+                    self._send_text_message()
+
+                ret_b = tk.Label(top, text="↻", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 9, "bold"), cursor="hand2")
+                ret_b.pack(side=tk.RIGHT, padx=(6, 0))
+                ret_b.bind("<Button-1>", lambda _e, fn=_retry_msg: fn())
+                _HoverTooltip(ret_b, "Reintentar este mensaje con el modelo actual")
+
+                edit_b = tk.Label(top, text="✎", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 9), cursor="hand2")
+                edit_b.pack(side=tk.RIGHT, padx=(6, 0))
+                edit_b.bind("<Button-1>", lambda _e, fn=_edit_msg: fn())
+                _HoverTooltip(edit_b, "Editar este mensaje en el cuadro de texto")
+
             if role == "bot":
                 spk_b = tk.Label(top, text="🔊", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 8), cursor="hand2")
                 spk_b.pack(side=tk.RIGHT, padx=(6, 0))
@@ -5006,6 +5102,227 @@ class JarvisChatWindow:
         self._enqueue("status", (ACCENT, "Cancelado"))
         self._log_console("■ Operación cancelada por el usuario.", "warn")
 
+    def _toggle_silent_mode_ui(self) -> None:
+        cur = bool(getattr(self.app.config.ui, "silent_mode", False))
+        nxt = not cur
+        self.app.config.ui.silent_mode = nxt
+        if nxt:
+            self._stop_tts()
+            self.app._heartbeat.stop()
+        save_config(self.app.config, self.config_path)
+        self.silent_btn.config(
+            text="🔇 Silencio" if nxt else "🔔 Audio",
+            bg=ACCENT_SOFT if nxt else BG_ELEVATED,
+            fg=ACCENT_TEXT if nxt else FG_PRIMARY,
+        )
+        self._log_console("🔇 Modo Silencio activado (solo texto)." if nxt else "🔔 Modo Audio reactivado.", "info")
+
+    def _toggle_orb_ui(self) -> None:
+        show = bool(self.orb_var.get())
+        self.app.config.ui.show_orb = show
+        save_config(self.app.config, self.config_path)
+        if self._orb is not None:
+            if show:
+                self._orb.set_theme(self.app.config.theme)
+                self._orb.show()
+                self._log_console("Orbe flotante activado (siempre encima).", "ok")
+            else:
+                self._orb.hide()
+                self._log_console("Orbe flotante ocultado.", "info")
+
+    def _check_first_run_hardware_profile(self) -> None:
+        if getattr(self.app.config.ui, "first_run_hw_checked", False):
+            return
+        self.app.config.ui.first_run_hw_checked = True
+        save_config(self.app.config, self.config_path)
+
+        def _detect() -> None:
+            has_gpu = False
+            gpu_name = ""
+            try:
+                out = subprocess.check_output(
+                    ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                    text=True,
+                    timeout=3,
+                    creationflags=0x08000000,
+                ).strip()
+                if out:
+                    has_gpu = True
+                    gpu_name = out.splitlines()[0].strip()
+            except Exception:
+                has_gpu = False
+
+            def _prompt() -> None:
+                if not self.root.winfo_exists():
+                    return
+                if has_gpu:
+                    msg = f"Se detectó GPU NVIDIA ({gpu_name}).\n¿Aplicar automáticamente el perfil '🖥 Escritorio GPU'?"
+                    prof = "desktop"
+                else:
+                    msg = "No se detectó GPU NVIDIA dedicada (modo portátil CPU).\n¿Aplicar automáticamente el perfil '💻 Portátil CPU'?"
+                    prof = "laptop"
+                if self._ask_rounded_confirm("Detección automática de hardware", msg, parent=self.root, yes_text="Sí, aplicar", no_text="Dejar actual"):
+                    self._apply_hw_profile(prof)
+
+            self.root.after(0, _prompt)
+
+        threading.Thread(target=_detect, daemon=True).start()
+
+    def _open_memory_manager_dialog(self) -> None:
+        """Editor visual de Hechos/Enlaces (learned_facts.json) y Playbooks (learned_playbooks.json)."""
+        import json
+
+        win = _DarkModal(self.root, "Editor de Memoria Profunda y Playbooks", width=820, height=580)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="Memoria Profunda y Playbooks Aprendidos", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=16, pady=(10, 2))
+        tk.Label(hdr, text="Edita, añade o elimina hechos, enlaces favoritos (Spotify, campus, web) y procedimientos de apps.", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 10))
+        st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        nb = ttk.Notebook(win)
+        nb.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        # Tab 1: Hechos y Enlaces
+        t_facts = ttk.Frame(nb)
+        nb.add(t_facts, text="Hechos y Enlaces")
+        f_list = tk.Listbox(t_facts, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, font=("Segoe UI", 9))
+        f_list.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
+        f_form = tk.Frame(t_facts, bg=BG_SURFACE)
+        f_form.pack(fill=tk.X, padx=10, pady=(0, 8))
+        f_cat_var = tk.StringVar(value="enlace")
+        f_txt_var = tk.StringVar(value="")
+        tk.Label(f_form, text="Categoría:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(8, 4), pady=6)
+        self._make_entry(f_form, f_cat_var, font=("Consolas", 8)).pack(side=tk.LEFT, ipady=2, padx=(0, 8))
+        self._make_entry(f_form, f_txt_var, font=("Segoe UI", 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=2, padx=(0, 6))
+
+        f_box: dict[str, Any] = {"items": self.app.memory._load_json(self.app.memory.facts_file, [])}
+
+        def _refresh_facts() -> None:
+            f_list.delete(0, tk.END)
+            for it in f_box["items"]:
+                f_list.insert(tk.END, f"[{it.get('category','general')}]  {it.get('fact','')}")
+
+        def _add_fact() -> None:
+            txt = f_txt_var.get().strip()
+            if not txt:
+                return
+            self.app.memory.remember_fact(f_cat_var.get().strip() or "general", txt)
+            f_box["items"] = self.app.memory._load_json(self.app.memory.facts_file, [])
+            f_txt_var.set("")
+            _refresh_facts()
+            st_lbl.config(text="✓ Guardado en learned_facts.json", fg=GREEN)
+
+        def _del_fact() -> None:
+            sel = f_list.curselection()
+            if not sel or sel[0] >= len(f_box["items"]):
+                return
+            del f_box["items"][sel[0]]
+            self.app.memory._save_json(self.app.memory.facts_file, f_box["items"])
+            _refresh_facts()
+            st_lbl.config(text="🗑 Hecho eliminado.", fg=GREEN)
+
+        self._make_primary_btn(f_form, "＋ Guardar", _add_fact, padx=10, pady=3).pack(side=tk.LEFT, padx=(0, 4))
+        self._make_btn(f_form, "🗑 Borrar", _del_fact, bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d", padx=9, pady=3).pack(side=tk.LEFT, padx=(0, 8))
+        _refresh_facts()
+
+        # Tab 2: Playbooks de Apps
+        t_pb = ttk.Frame(nb)
+        nb.add(t_pb, text="Playbooks de Apps")
+        p_list = tk.Listbox(t_pb, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, font=("Segoe UI", 9))
+        p_list.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
+        p_form = tk.Frame(t_pb, bg=BG_SURFACE)
+        p_form.pack(fill=tk.X, padx=10, pady=(0, 8))
+        p_app_var = tk.StringVar(value="")
+        p_task_var = tk.StringVar(value="")
+        p_steps_var = tk.StringVar(value="")
+        self._make_entry(p_form, p_app_var, font=("Segoe UI", 8)).pack(side=tk.LEFT, ipady=2, padx=(6, 4), pady=6)
+        self._make_entry(p_form, p_task_var, font=("Segoe UI", 8)).pack(side=tk.LEFT, ipady=2, padx=(0, 4))
+        self._make_entry(p_form, p_steps_var, font=("Segoe UI", 8)).pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=2, padx=(0, 4))
+        p_box: dict[str, Any] = {"items": self.app.memory._load_json(self.app.memory.playbooks_file, [])}
+
+        def _refresh_pbs() -> None:
+            p_list.delete(0, tk.END)
+            for pb in p_box["items"]:
+                p_list.insert(tk.END, f"[{pb.get('app','')}] {pb.get('task','')} → {pb.get('steps','')}")
+
+        def _add_pb() -> None:
+            if not p_app_var.get().strip() or not p_steps_var.get().strip():
+                return
+            self.app.memory.save_app_playbook(p_app_var.get().strip(), p_task_var.get().strip() or "general", p_steps_var.get().strip())
+            p_box["items"] = self.app.memory._load_json(self.app.memory.playbooks_file, [])
+            p_steps_var.set("")
+            _refresh_pbs()
+            st_lbl.config(text="✓ Playbook guardado en learned_playbooks.json", fg=GREEN)
+
+        def _del_pb() -> None:
+            sel = p_list.curselection()
+            if not sel or sel[0] >= len(p_box["items"]):
+                return
+            del p_box["items"][sel[0]]
+            self.app.memory._save_json(self.app.memory.playbooks_file, p_box["items"])
+            _refresh_pbs()
+            st_lbl.config(text="🗑 Playbook eliminado.", fg=GREEN)
+
+        self._make_primary_btn(p_form, "＋", _add_pb, padx=9, pady=3).pack(side=tk.LEFT, padx=(0, 3))
+        self._make_btn(p_form, "🗑", _del_pb, bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d", padx=9, pady=3).pack(side=tk.LEFT, padx=(0, 6))
+        _refresh_pbs()
+
+    def _open_command_history_dialog(self) -> None:
+        """Historial exportable de comandos ejecutados con estado (éxito / error) para depuración."""
+        win = _DarkModal(self.root, "Historial de Comandos Ejecutados y Errores", width=800, height=560)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="Historial de Comandos y Errores", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=16, pady=(10, 2))
+        tk.Label(hdr, text="Revisa, copia o exporta el resultado de cada herramienta o rutina ejecutada.", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 10))
+
+        only_err_var = tk.BooleanVar(value=False)
+        top_bar = tk.Frame(win, bg=BG_CANVAS)
+        top_bar.pack(fill=tk.X, padx=16, pady=(8, 4))
+        c_wrap, box = self._make_scrollable_text(win, bg=BG_INPUT, fg=FG_PRIMARY, font=("Consolas", 8), padx=10, pady=8)
+        c_wrap.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 4))
+
+        def _render() -> str:
+            items = load_command_history(limit=250)
+            if only_err_var.get():
+                items = [it for it in items if not it.get("ok")]
+            lines = []
+            for it in items:
+                mark = "✓ OK " if it.get("ok") else "✗ ERR"
+                lines.append(f"[{it.get('ts','')}] {mark} | {it.get('tool','')} | Q: {it.get('query','')}\n    -> {it.get('output','')}")
+            txt = "\n\n".join(lines) if lines else "(Sin registros aún)"
+            box.config(state=tk.NORMAL)
+            box.delete("1.0", tk.END)
+            box.insert("1.0", txt)
+            box.config(state=tk.DISABLED)
+            return txt
+
+        _ModernToggle(top_bar, "Solo errores (✗)", only_err_var, command=_render, bg=BG_CANVAS).pack(side=tk.LEFT)
+        self._make_btn(top_bar, "↻ Refrescar", _render).pack(side=tk.RIGHT)
+
+        def _copy_all() -> None:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(_render())
+            self._log_console("Historial de comandos copiado al portapapeles.", "ok")
+
+        def _export() -> None:
+            path = filedialog.asksaveasfilename(parent=win, defaultextension=".txt", filetypes=[("Texto", "*.txt"), ("Markdown", "*.md")], initialfile="command_history.txt")
+            if path:
+                Path(path).write_text(_render(), encoding="utf-8")
+
+        self._make_soft_btn(foot, "📋 Copiar todo", _copy_all).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(foot, "💾 Exportar...", _export).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(foot, "🗑 Limpiar", lambda: (clear_command_history(), _render()), bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d").pack(side=tk.LEFT)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        _render()
+
     def _apply_hw_profile(self, profile: str) -> None:
         cfg = self.app.config
         if profile == "laptop":
@@ -5065,8 +5382,21 @@ class JarvisChatWindow:
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
 
+        # ---- Pie del modal anclado ABAJO ANTES de body para que NUNCA quede recortado en pantallas DPI 125-150% ----
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(2, 8))
+        self._make_btn(foot, "ollama.com/library", lambda: webbrowser.open("https://ollama.com/library")).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._make_btn(
+            foot,
+            "Abrir PowerShell (ollama list)",
+            lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
+        ).pack(side=tk.LEFT)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
         body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
 
         left = tk.Frame(body, bg=BG_SURFACE, width=230, highlightthickness=1, highlightbackground=BORDER)
         left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
@@ -5473,6 +5803,8 @@ class JarvisChatWindow:
             ).start()
         if getattr(self.app, "tray", None) is not None:
             self.app.tray.reload_theme(t, assistant_name=self.assistant_name)
+        if self._orb is not None:
+            self._orb.set_theme(t)
         self._log_console(f"Tema '{t.preset}' guardado en config.yaml (acento={t.accent}).", "ok")
         if self._ask_rounded_confirm(
             "Aplicar nuevo tema",
@@ -5829,6 +6161,8 @@ class JarvisChatWindow:
         self._on_close()
 
     def _on_close(self) -> None:
+        if self._orb is not None:
+            self._orb.hide()
         if self._hotkeys is not None:
             self._hotkeys.stop()
         if self._dnd_target is not None:

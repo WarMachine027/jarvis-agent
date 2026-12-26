@@ -181,6 +181,26 @@ class JarvisTray:
         else:
             self.state.pause()
 
+    def _toggle_silent_mode(self, icon, item) -> None:
+        try:
+            from jarvis.config import load_config, save_config
+
+            cfg = load_config()
+            cfg.ui.silent_mode = not bool(getattr(cfg.ui, "silent_mode", False))
+            save_config(cfg)
+            if self._icon:
+                self._icon.update_menu()
+        except Exception:
+            pass
+
+    def _is_silent_mode(self) -> bool:
+        try:
+            from jarvis.config import load_config
+
+            return bool(getattr(load_config().ui, "silent_mode", False))
+        except Exception:
+            return False
+
     def _talk_now(self, icon, item) -> None:
         if self.state.is_paused:
             self.state.resume()
@@ -259,6 +279,11 @@ class JarvisTray:
             pystray.MenuItem(
                 lambda item: "Reanudar escucha" if self.state.is_paused else "Pausar escucha",
                 self._toggle_pause,
+            ),
+            pystray.MenuItem(
+                "Modo silencio (solo texto)",
+                self._toggle_silent_mode,
+                checked=lambda item: self._is_silent_mode(),
             ),
             pystray.MenuItem(lambda item: f"Abrir Edge rápido con {self.assistant_name} (CDP)", self._open_fast_edge),
             pystray.MenuItem("Abrir carpeta de Gems y Memoria", self._open_gems_folder),
