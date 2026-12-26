@@ -1035,11 +1035,8 @@ class _DarkModal(tk.Toplevel):
         sh = max(600, parent.winfo_screenheight())
         fit_w = min(width, sw - 40)
         fit_h = min(height, sh - 76)
-        self.minsize(min(500, fit_w), min(380, fit_h))
-
-        x = max(16, min(sw - fit_w - 16, parent.winfo_rootx() + (parent.winfo_width() - fit_w) // 2))
-        y = max(16, min(sh - fit_h - 52, parent.winfo_rooty() + (parent.winfo_height() - fit_h) // 2))
         self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
+        self.minsize(min(420, fit_w), min(300, fit_h))
 
         ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
         if not ico_path.exists():
@@ -1095,7 +1092,7 @@ class JarvisChatWindow:
         init_w = min(1280, sw - 28)
         init_h = min(810, sh - 68)
         self.root.geometry(f"{init_w}x{init_h}")
-        self.root.minsize(min(920, init_w), min(580, init_h))
+        self.root.minsize(640, 440)
         self.root.configure(bg=BG_CANVAS)
 
         # Desplegables de Combobox con tema oscuro uniforme
@@ -1431,12 +1428,15 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _build_header(self) -> None:
-        hdr = tk.Frame(self.root, bg=BG_SURFACE, height=58, highlightthickness=1, highlightbackground=BORDER)
+        hdr = tk.Frame(self.root, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(side=tk.TOP, fill=tk.X)
-        hdr.pack_propagate(False)
 
-        left = tk.Frame(hdr, bg=BG_SURFACE)
-        left.pack(side=tk.LEFT, padx=14, pady=8)
+        # Fila 1: Identidad (izq) + Acciones principales (der) — sin height fijo ni pack_propagate(False) para jamás recortar texto en 125%/150% DPI
+        top_row = tk.Frame(hdr, bg=BG_SURFACE)
+        top_row.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(7, 3))
+
+        left = tk.Frame(top_row, bg=BG_SURFACE)
+        left.pack(side=tk.LEFT)
 
         if self._logo_photo is not None:
             self.header_logo_lbl = tk.Label(left, image=self._logo_photo, bg=BG_SURFACE, bd=0)
@@ -1455,7 +1455,7 @@ class JarvisChatWindow:
             self.header_logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
 
         title_col = tk.Frame(left, bg=BG_SURFACE)
-        title_col.pack(side=tk.LEFT, padx=(0, 14))
+        title_col.pack(side=tk.LEFT, padx=(0, 10))
         self.header_title_lbl = tk.Label(
             title_col,
             text=f"Asistente de IA Local · {self.assistant_name}",
@@ -1465,51 +1465,29 @@ class JarvisChatWindow:
         )
         self.header_title_lbl.pack(anchor="w")
         state_row = tk.Frame(title_col, bg=BG_SURFACE)
-        state_row.pack(anchor="w")
-        self.status_dot = tk.Label(state_row, text="●", bg=BG_SURFACE, fg=GREEN, font=("Segoe UI", 7))
+        state_row.pack(anchor="w", pady=(1, 0))
+        self.status_dot = tk.Label(state_row, text="●", bg=BG_SURFACE, fg=GREEN, font=("Segoe UI", 8))
         self.status_dot.pack(side=tk.LEFT, padx=(0, 4))
         self.status_label = tk.Label(state_row, text="Listo", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
         self.status_label.pack(side=tk.LEFT)
 
-        self.model_pill = self._make_pill(left, f"⬡ {self.app.config.llm.model}", bg=ACCENT_SOFT, fg=ACCENT_TEXT)
-        self.model_pill.pack(side=tk.LEFT, padx=3)
-        self.model_pill.configure(cursor="hand2")
-        self.model_pill.bind("<Button-1>", lambda _e: self._open_model_manager_dialog())
-
-        self.caps_pill = self._make_pill(left, "🛠 Tools · 👁 Visión", bg=BG_ELEVATED, fg=BLUE_INFO)
-        self.caps_pill.pack(side=tk.LEFT, padx=3)
-        self.caps_pill.configure(cursor="hand2")
-        self.caps_pill.bind("<Button-1>", lambda _e: self._open_model_manager_dialog())
-        _HoverTooltip(
-            self.caps_pill,
-            "Capacidades detectadas del modelo actual.\nLas funciones no soportadas se desactivan automáticamente para evitar errores.",
-        )
-
-        self.vram_pill = self._make_pill(left, "VRAM: ...", bg=BG_ELEVATED, fg=FG_SECONDARY)
-        self.vram_pill.pack(side=tk.LEFT, padx=3)
-        self.vram_pill.configure(cursor="hand2")
-        self.vram_pill.bind("<Button-1>", lambda _e: self._open_vram_dialog())
-
-        self.ollama_pill = self._make_pill(left, "● Ollama", bg=BG_ELEVATED, fg=FG_SECONDARY)
-        self.ollama_pill.pack(side=tk.LEFT, padx=3)
-
-        right = tk.Frame(hdr, bg=BG_SURFACE)
-        right.pack(side=tk.RIGHT, padx=12, pady=8)
+        right = tk.Frame(top_row, bg=BG_SURFACE)
+        right.pack(side=tk.RIGHT)
 
         self.update_btn = self._make_btn(right, "⟳ Actualizar", self._open_updater_dialog, padx=8, pady=4)
-        self.update_btn.pack(side=tk.LEFT, padx=3)
+        self.update_btn.pack(side=tk.LEFT, padx=2)
         _HoverTooltip(
             self.update_btn,
             "Busca actualizaciones en GitHub (WarMachine027/jarvis-agent)\ny actualiza e inicia la nueva versión automáticamente en 1 clic.",
         )
 
-        vram_btn = self._make_soft_btn(right, "⏻ Cerrar VRAM", self._release_vram_async, padx=8, pady=4)
-        vram_btn.pack(side=tk.LEFT, padx=3)
+        vram_btn = self._make_soft_btn(right, "⏻ VRAM", self._release_vram_async, padx=8, pady=4)
+        vram_btn.pack(side=tk.LEFT, padx=2)
         _HoverTooltip(vram_btn, "Libera toda la memoria VRAM (0 MB) al instante para Modo Juego.")
 
-        self._make_btn(right, "↻ Refrescar", self._refresh_all_async, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
-        self._make_btn(right, "＋ Nuevo chat", self._clear_chat, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
-        self._make_btn(right, "▸ Consola", self._toggle_console, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
+        self._make_btn(right, "↻", self._refresh_all_async, padx=7, pady=4).pack(side=tk.LEFT, padx=2)
+        self._make_btn(right, "＋ Nuevo", self._clear_chat, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
+        self._make_btn(right, "▸ Consola", self._toggle_console, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
         self._make_btn(
             right,
             "Reiniciar",
@@ -1520,21 +1498,61 @@ class JarvisChatWindow:
             border_color="#5b1f2d",
             padx=8,
             pady=4,
-        ).pack(side=tk.LEFT, padx=3)
-        self._make_btn(right, "◧ Panel", self._toggle_panel, padx=8, pady=4).pack(side=tk.LEFT, padx=3)
+        ).pack(side=tk.LEFT, padx=2)
+        self._make_btn(right, "◧ Panel", self._toggle_panel, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
+
+        # Fila 2: Píldoras informativas compactas (siempre visibles y sin recortar en portátiles estrechos)
+        pills_row = tk.Frame(hdr, bg=BG_SURFACE)
+        pills_row.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(0, 6))
+
+        self.model_pill = self._make_pill(pills_row, f"⬡ {self.app.config.llm.model}", bg=ACCENT_SOFT, fg=ACCENT_TEXT)
+        self.model_pill.pack(side=tk.LEFT, padx=(0, 4))
+        self.model_pill.configure(cursor="hand2")
+        self.model_pill.bind("<Button-1>", lambda _e: self._open_model_manager_dialog())
+
+        self.caps_pill = self._make_pill(pills_row, "🛠 Tools · 👁 Visión", bg=BG_ELEVATED, fg=BLUE_INFO)
+        self.caps_pill.pack(side=tk.LEFT, padx=4)
+        self.caps_pill.configure(cursor="hand2")
+        self.caps_pill.bind("<Button-1>", lambda _e: self._open_model_manager_dialog())
+        _HoverTooltip(
+            self.caps_pill,
+            "Capacidades detectadas del modelo actual.\nLas funciones no soportadas se desactivan automáticamente para evitar errores.",
+        )
+
+        self.vram_pill = self._make_pill(pills_row, "VRAM: ...", bg=BG_ELEVATED, fg=FG_SECONDARY)
+        self.vram_pill.pack(side=tk.LEFT, padx=4)
+        self.vram_pill.configure(cursor="hand2")
+        self.vram_pill.bind("<Button-1>", lambda _e: self._open_vram_dialog())
+
+        self.ollama_pill = self._make_pill(pills_row, "● Ollama", bg=BG_ELEVATED, fg=FG_SECONDARY)
+        self.ollama_pill.pack(side=tk.LEFT, padx=4)
 
     # ------------------------------------------------------------------
-    # Cuerpo principal: Paned vertical (Chat arriba + Consola abajo) + Sidebar
+    # Cuerpo principal: Paned horizontal arrastrable (Chat+Consola | Panel)
     # ------------------------------------------------------------------
 
     def _build_body(self) -> None:
         self.body = tk.Frame(self.root, bg=BG_CANVAS)
         self.body.pack(fill=tk.BOTH, expand=True)
 
-        # ---- Panel derecho: Inspector Studio (compacto 375 px) ----
-        self.side_panel = tk.Frame(self.body, bg=BG_SIDEBAR, width=375, highlightthickness=1, highlightbackground=BORDER)
-        self.side_panel.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 12), pady=(10, 6))
-        self.side_panel.pack_propagate(False)
+        self.h_pane = tk.PanedWindow(
+            self.body,
+            orient=tk.HORIZONTAL,
+            bg=BG_CANVAS,
+            sashwidth=6,
+            sashrelief=tk.FLAT,
+            bd=0,
+            showhandle=False,
+        )
+        self.h_pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
+
+        # ---- Área izquierda: Chat arriba + Compositor + Consola ABAJO ----
+        self.left_area = tk.Frame(self.h_pane, bg=BG_CANVAS)
+        self.h_pane.add(self.left_area, stretch="always", minsize=340)
+
+        # ---- Panel derecho: Inspector Studio (redimensionable arrastrando el borde) ----
+        self.side_panel = tk.Frame(self.h_pane, bg=BG_SIDEBAR, width=365, highlightthickness=1, highlightbackground=BORDER)
+        self.h_pane.add(self.side_panel, stretch="never", minsize=250, width=365)
 
         self.notebook = ttk.Notebook(self.side_panel)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
@@ -1556,10 +1574,6 @@ class JarvisChatWindow:
         self._build_skills_tab()
         self._build_theme_tab()
         self._build_system_tab()
-
-        # ---- Área izquierda: Chat arriba + Compositor + Consola ABAJO ----
-        self.left_area = tk.Frame(self.body, bg=BG_CANVAS)
-        self.left_area.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(12, 6), pady=(10, 6))
 
         self.v_pane = tk.PanedWindow(
             self.left_area,
@@ -1601,6 +1615,7 @@ class JarvisChatWindow:
         self.transcript.tag_configure(
             "err_msg", foreground=RED, font=("Segoe UI", 9, "bold"), lmargin1=14, lmargin2=14, spacing1=2
         )
+        self._apply_chat_layout_tags(getattr(self.app.config.ui, "chat_layout", "stacked"))
 
         # Barra de utilidades + compositor compacto debajo del chat
         chat_tools = tk.Frame(chat_top, bg=BG_CANVAS)
@@ -2093,6 +2108,27 @@ class JarvisChatWindow:
     def _build_theme_tab(self) -> None:
         f = self.tab_theme
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
+
+        c_layout = self._make_card(
+            f,
+            "Estilo de conversación",
+            info="Elige cómo alinear los mensajes en la ventana de chat: uno debajo de otro o tipo conversación (derecha / izquierda).",
+        )
+        _layout_labels = {
+            "stacked": "Uno debajo de otro (clásico)",
+            "user_right": "Conversación (Tú derecha · IA izquierda)",
+            "ai_right": "Invertida (IA derecha · Tú izquierda)",
+        }
+        cur_layout = getattr(self.app.config.ui, "chat_layout", "stacked") or "stacked"
+        self.chat_layout_var = tk.StringVar(value=_layout_labels.get(cur_layout, _layout_labels["stacked"]))
+        layout_combo = ttk.Combobox(
+            c_layout,
+            textvariable=self.chat_layout_var,
+            values=list(_layout_labels.values()),
+            state="readonly",
+        )
+        layout_combo.pack(fill=tk.X, pady=(2, 2))
+        layout_combo.bind("<<ComboboxSelected>>", self._on_chat_layout_changed)
 
         c_pre = self._make_card(
             f,
@@ -4794,12 +4830,47 @@ class JarvisChatWindow:
         self.transcript.config(state=tk.DISABLED)
         self._log_console("Conversación y memoria de corto plazo reiniciadas.", "info")
 
+    def _apply_chat_layout_tags(self, layout: Optional[str] = None) -> None:
+        """Aplica la alineación de mensajes elegida por el usuario en vivo sin perder el historial."""
+        mode = (layout or getattr(self.app.config.ui, "chat_layout", "stacked") or "stacked").strip().lower()
+        if mode == "user_right":
+            self.transcript.tag_configure("user_hdr", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
+            self.transcript.tag_configure("user_msg", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
+            self.transcript.tag_configure("bot_hdr", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
+            self.transcript.tag_configure("bot_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
+        elif mode == "ai_right":
+            self.transcript.tag_configure("user_hdr", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
+            self.transcript.tag_configure("user_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=80)
+            self.transcript.tag_configure("bot_hdr", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
+            self.transcript.tag_configure("bot_msg", justify=tk.RIGHT, lmargin1=80, lmargin2=80, rmargin=14)
+        else:
+            self.transcript.tag_configure("user_hdr", justify=tk.LEFT, lmargin1=0, lmargin2=0, rmargin=14)
+            self.transcript.tag_configure("user_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=14)
+            self.transcript.tag_configure("bot_hdr", justify=tk.LEFT, lmargin1=0, lmargin2=0, rmargin=14)
+            self.transcript.tag_configure("bot_msg", justify=tk.LEFT, lmargin1=14, lmargin2=14, rmargin=14)
+
+    def _on_chat_layout_changed(self, _event: Any = None) -> None:
+        val = self.chat_layout_var.get()
+        if "Tú derecha" in val:
+            mode = "user_right"
+        elif "IA derecha" in val:
+            mode = "ai_right"
+        else:
+            mode = "stacked"
+        self.app.config.ui.chat_layout = mode
+        self._apply_chat_layout_tags(mode)
+        try:
+            save_config(self.app.config, self.config_path)
+        except Exception:
+            pass
+        self._log_console(f"Estilo de conversación actualizado: {val}", "ok")
+
     def _toggle_panel(self) -> None:
         if self._panel_visible:
-            self.side_panel.pack_forget()
+            self.h_pane.forget(self.side_panel)
             self._panel_visible = False
         else:
-            self.side_panel.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 12), pady=(10, 6))
+            self.h_pane.add(self.side_panel, stretch="never", minsize=250, width=365)
             self._panel_visible = True
 
     def _toggle_console(self) -> None:
