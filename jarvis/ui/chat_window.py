@@ -49,6 +49,7 @@ from jarvis.core.model_catalog import (
     recommend_for_vram,
 )
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
+from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
 from jarvis.ui.win_dnd import Win32DropTarget
 from jarvis.voice.audio import list_audio_devices, record_command
 from jarvis.voice.tts import is_xtts_installed, list_cloned_voices
@@ -1142,10 +1143,12 @@ class JarvisChatWindow:
         self.root.title(f"Asistente de IA Local ({self.assistant_name}) — {self.app.config.llm.model}")
 
     def _load_logo_assets(self) -> None:
-        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
+        accent_hex = getattr(getattr(self.app.config, "theme", None), "accent", "#f59e0b") or "#f59e0b"
+        ico_path = ensure_themed_icon_file(accent_hex)
+        if not ico_path.exists():
+            ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
         if not ico_path.exists():
             ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
-        png_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_logo.png"
         if ico_path.exists():
             try:
                 disp = f"Asistente de IA Local ({self.assistant_name})"
@@ -1159,15 +1162,14 @@ class JarvisChatWindow:
                 self.root.after(500, lambda p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d))
             except Exception:
                 pass
-        if png_path.exists():
-            try:
-                from PIL import Image, ImageTk
+        try:
+            from PIL import ImageTk
 
-                im_raw = Image.open(png_path).convert("RGBA")
-                im = im_raw.resize((36, 36), Image.Resampling.LANCZOS)
+            im = recolor_logo_image(accent_hex, size=36)
+            if im is not None:
                 self._logo_photo = ImageTk.PhotoImage(im)
-            except Exception as exc:
-                logger.debug("No se pudo cargar jarvis_logo.png: %s", exc)
+        except Exception as exc:
+            logger.debug("No se pudo cargar logo temático: %s", exc)
 
     # ------------------------------------------------------------------
     # Estilos globales uniformes
@@ -1437,10 +1439,10 @@ class JarvisChatWindow:
         left.pack(side=tk.LEFT, padx=14, pady=8)
 
         if self._logo_photo is not None:
-            logo_lbl = tk.Label(left, image=self._logo_photo, bg=BG_SURFACE, bd=0)
-            logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
+            self.header_logo_lbl = tk.Label(left, image=self._logo_photo, bg=BG_SURFACE, bd=0)
+            self.header_logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
         else:
-            logo_lbl = tk.Label(
+            self.header_logo_lbl = tk.Label(
                 left,
                 text="✦",
                 bg=ACCENT_SOFT,
@@ -1450,7 +1452,7 @@ class JarvisChatWindow:
                 highlightthickness=1,
                 highlightbackground=BORDER_FOCUS,
             )
-            logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
+            self.header_logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
 
         title_col = tk.Frame(left, bg=BG_SURFACE)
         title_col.pack(side=tk.LEFT, padx=(0, 14))
@@ -4700,6 +4702,21 @@ class JarvisChatWindow:
                 setattr(t, attr, val.lower())
         save_config(self.app.config, self.config_path)
         _apply_theme_palette(t)
+        self._load_logo_assets()
+        if self._logo_photo is not None and hasattr(self, "header_logo_lbl"):
+            self.header_logo_lbl.config(image=self._logo_photo)
+        # Actualizar también el acceso directo del Escritorio con el logo del nuevo tema en segundo plano
+        shortcuts_script = PROJECT_ROOT / "scripts" / "setup_shortcuts.py"
+        if shortcuts_script.exists():
+            threading.Thread(
+                target=lambda: subprocess.run(
+                    [sys.executable, str(shortcuts_script)],
+                    cwd=str(PROJECT_ROOT),
+                    capture_output=True,
+                    creationflags=0x08000000,
+                ),
+                daemon=True,
+            ).start()
         if getattr(self.app, "tray", None) is not None:
             self.app.tray.reload_theme(t, assistant_name=self.assistant_name)
         self._log_console(f"Tema '{t.preset}' guardado en config.yaml (acento={t.accent}).", "ok")

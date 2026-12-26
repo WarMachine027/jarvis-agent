@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 from jarvis.config import PROJECT_ROOT, ThemeConfig
 from jarvis.core.state import AgentState, StateManager
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
+from jarvis.ui.logo_theme import recolor_logo_image
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +77,13 @@ def render_tray_icon(
     ring_w = max(4, size // 14)
     draw.ellipse((pad, pad, size - pad - 1, size - pad - 1), fill=(9, 11, 16, 255))
 
-    # Incrustar el logo mandala en el centro
+    # Incrustar el logo mandala recoloreado al acento del tema actual
     inner_margin = pad + ring_w + 1
     inner_size = max(16, size - inner_margin * 2)
-    if _LOGO_PNG.exists():
-        try:
-            logo = Image.open(_LOGO_PNG).convert("RGBA").resize((inner_size, inner_size), Image.LANCZOS)
+    accent_hex = getattr(theme, "accent", "#f59e0b") if theme is not None else "#f59e0b"
+    try:
+        logo = recolor_logo_image(accent_hex, size=inner_size)
+        if logo is not None:
             # Recortar circularmente para que encaje limpio dentro del anillo
             mask = Image.new("L", (inner_size, inner_size), 0)
             ImageDraw.Draw(mask).ellipse((0, 0, inner_size - 1, inner_size - 1), fill=255)
@@ -91,8 +93,8 @@ def render_tray_icon(
                 a = a.point(lambda v: int(v * 0.45))
                 logo = Image.merge("RGBA", (r, g, b, a))
             canvas.paste(logo, (inner_margin, inner_margin), mask)
-        except Exception:
-            logger.debug("No se pudo cargar jarvis_logo.png para tray; usando anillo simple.")
+    except Exception:
+        logger.debug("No se pudo cargar jarvis_logo.png para tray; usando anillo simple.")
 
     # Dibujar el anillo exterior del color de estado
     draw.ellipse(
