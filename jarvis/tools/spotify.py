@@ -164,7 +164,7 @@ def _find_library_items(win) -> list[tuple[str, Any, Any]]:
     return items
 
 
-def spotify_list_library() -> ToolResult:
+def spotify_list_library(**_ignored: Any) -> ToolResult:
     """Lista las playlists visibles en el panel 'Tu biblioteca' de Spotify."""
     spotify_open()
     time.sleep(0.6)
