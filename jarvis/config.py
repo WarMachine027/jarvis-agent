@@ -166,7 +166,7 @@ class UIConfig(BaseModel):
     chat_speak_replies: bool = False
     chat_layout: str = "stacked"  # "stacked" | "user_right" | "ai_right"
     hotkey_invoke: str = "ctrl+space"
-    hotkey_cancel: str = "ctrl+shift+x"
+    hotkey_cancel: str = "ctrl+alt+c"
     silent_mode: bool = False
     show_orb: bool = False
     first_run_hw_checked: bool = False
