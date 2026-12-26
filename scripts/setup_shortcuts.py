@@ -9,8 +9,25 @@ from ctypes import wintypes
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
 ICO_PATH = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
 APP_ID_STUDIO = "Jarvis.Agent.Studio.1"
+
+
+def _resolve_themed_icon() -> Path:
+    """Genera/obtiene el ícono mandala recoloreado según el acento activo en config.yaml."""
+    try:
+        import yaml
+        from jarvis.ui.logo_theme import ensure_themed_icon_file
+
+        cfg_path = PROJECT_ROOT / "config.yaml"
+        accent = "#f59e0b"
+        if cfg_path.exists():
+            data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+            accent = str((data.get("theme") or {}).get("accent") or "#f59e0b")
+        return ensure_themed_icon_file(accent, force=True)
+    except Exception:
+        return ICO_PATH
 
 
 def _get_real_desktop() -> Path:
@@ -74,7 +91,8 @@ def _stamp_shortcut_aumid(lnk_path: Path, app_id: str) -> bool:
 
 
 def _create_shortcut(lnk_path: Path, vbs_path: Path, description: str, app_id: str) -> None:
-    ico = str(ICO_PATH) if ICO_PATH.exists() else ""
+    themed_ico = _resolve_themed_icon()
+    ico = str(themed_ico) if themed_ico.exists() else ""
     ps_cmd = (
         f"$ws = New-Object -ComObject WScript.Shell; "
         f"$s = $ws.CreateShortcut('{lnk_path}'); "
