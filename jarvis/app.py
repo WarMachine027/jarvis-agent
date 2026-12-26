@@ -288,13 +288,15 @@ class JarvisApplication:
             assert self.wake is not None and self.stt is not None and self.tts is not None
 
             chime_vol = self.config.voice.wake_word.chime_volume
-            self.state.set_state(AgentState.LISTENING, "Esperando 'Jarvis'...")
-            logger.info("Jarvis listo y escuchando 24/7 (modelo: %s).", self.config.llm.model)
-            self.tts.speak("Jarvis listo. Di mi nombre cuando me necesites.")
+            assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
+            self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
+            logger.info("%s listo y escuchando 24/7 (modelo: %s).", assistant_name, self.config.llm.model)
+            self.tts.speak(f"{assistant_name} listo. Di mi nombre cuando me necesites.")
 
             while not self.state.should_stop:
+                assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
                 if not self.state.is_paused:
-                    self.state.set_state(AgentState.LISTENING, "Esperando 'Jarvis'...")
+                    self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
 
                 event = self.wake.wait_for_wake()
                 if self.state.should_stop or not event.triggered:
@@ -339,7 +341,7 @@ class JarvisApplication:
 
                 logger.info("Usuario dijo: %s", command_text)
                 reply = self.agent.run(command_text)
-                logger.info("Jarvis responde: %s", reply)
+                logger.info("%s responde: %s", assistant_name, reply)
 
                 if reply:
                     self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
