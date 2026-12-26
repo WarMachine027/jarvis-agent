@@ -229,6 +229,50 @@ _FAST_MEDIA_CTRL = {
 }
 
 
+_LEARN_FACT_RE = re.compile(
+    r"^\s*(?:recuerda\s+que|aprende\s+que|guarda\s+que|no\s+olvides\s+que|ten\s+en\s+cuenta\s+que|memoriza\s+que)\s+(.+)$",
+    re.IGNORECASE,
+)
+_LEARN_RULE_RE = re.compile(
+    r"^\s*(cuando\s+te\s+pida\s+.+|siempre\s+que\s+.+|cada\s+vez\s+que\s+.+)$",
+    re.IGNORECASE,
+)
+
+
+def _auto_learn_from_user_message(user_text: str, memory: Optional[MemoryManager]) -> Optional[str]:
+    """Guarda automáticamente reglas, hechos, rutas o enlaces que el usuario enseña explícitamente (incluso si el LLM olvida llamar remember_fact)."""
+    if memory is None:
+        return None
+    raw = (user_text or "").strip()
+    if len(raw) < 10:
+        return None
+    m_fact = _LEARN_FACT_RE.match(raw)
+    if m_fact:
+        fact = m_fact.group(1).strip()
+        cat = "enlace" if "http" in fact.lower() else ("ruta" if ("\\" in fact or ":/" in fact) else "aprendido")
+        memory.remember_fact(cat, fact)
+        logger.info("Auto-aprendizaje guardado (fact/%s): %s", cat, fact[:120])
+        return fact
+    m_rule = _LEARN_RULE_RE.match(raw)
+    if m_rule:
+        rule = m_rule.group(1).strip()
+        # Extraer posible app/tema de la regla
+        app_guess = "general"
+        for kw in ("whatsapp", "spotify", "edge", "solidworks", "chrome", "discord", "excel", "word", "correo", "gmail", "app"):
+            if kw in rule.lower():
+                app_guess = kw
+                break
+        memory.save_app_playbook(app_guess, rule[:60], rule)
+        logger.info("Auto-aprendizaje guardado (playbook/%s): %s", app_guess, rule[:120])
+        return rule
+    # Si el usuario pega un enlace junto con una etiqueta descriptiva ("mi playlist X es https://...")
+    if re.search(r"https?://\S+", raw) and any(k in raw.lower() for k in ("mi ", "es ", "usa ", "enlace", "link", "playlist", "pagina", "página")):
+        memory.remember_fact("enlace", raw)
+        logger.info("Auto-aprendizaje guardado (enlace): %s", raw[:120])
+        return raw
+    return None
+
+
 def _try_fast_direct_action(
     user_text: str,
     tools: ToolRegistry,
@@ -247,23 +291,33 @@ def _try_fast_direct_action(
     if routine is not None:
         return execute_routine(routine, tools, state, emit)
 
-    # 0.5. Enlace guardado en memoria para playlist/Spotify (evita alucinar archivos inexistentes)
-    if memory is not None and any(k in low for k in ("spotify", "playlist", "lista de reproduccion", "lista de reproducción", "pon mi lista", "abre mi lista")):
-        saved_url = memory.find_saved_spotify_url(raw)
-        if saved_url:
-            m_sv = _FAST_SPOTIFY_URL_RE.search(saved_url)
-            if m_sv:
-                kind = m_sv.group(2).lower()
-                sp_id = saved_url.split(f"/{kind}/", 1)[1].split("?", 1)[0]
-                sp_uri = f"spotify:{kind}:{sp_id}"
-                state.set_state(AgentState.EXECUTING, f"Abriendo {kind} guardada en Spotify")
-                emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
-                res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
-                if not res.ok:
-                    res = tools.execute("open_in_my_edge", {"url": saved_url})
-                emit("tool_result", {"name": "spotify_saved_playlist", "ok": res.ok, "preview": saved_url})
+    # 0.5. Enlace guardado en memoria (Spotify o cualquier web/enlace aprendido)
+    if memory is not None:
+        if any(k in low for k in ("spotify", "playlist", "lista de reproduccion", "lista de reproducción", "pon mi lista", "abre mi lista")):
+            saved_url = memory.find_saved_spotify_url(raw)
+            if saved_url:
+                m_sv = _FAST_SPOTIFY_URL_RE.search(saved_url)
+                if m_sv:
+                    kind = m_sv.group(2).lower()
+                    sp_id = saved_url.split(f"/{kind}/", 1)[1].split("?", 1)[0]
+                    sp_uri = f"spotify:{kind}:{sp_id}"
+                    state.set_state(AgentState.EXECUTING, f"Abriendo {kind} guardada en Spotify")
+                    emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
+                    res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
+                    if not res.ok:
+                        res = tools.execute("open_in_my_edge", {"url": saved_url})
+                    emit("tool_result", {"name": "spotify_saved_playlist", "ok": res.ok, "preview": saved_url})
+                    if res.ok:
+                        return f"Abriendo tu {kind} guardada en Spotify."
+        elif any(low.startswith(p) for p in ("abre ", "abrir ", "ir a ", "ve a ")):
+            saved_web = memory.find_saved_url_for_query(raw)
+            if saved_web and "open.spotify.com" not in saved_web.lower():
+                state.set_state(AgentState.EXECUTING, "Abriendo enlace recordado")
+                emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": saved_web}})
+                res = tools.execute("open_in_my_edge", {"url": saved_web})
+                emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": saved_web})
                 if res.ok:
-                    return f"Abriendo tu {kind} guardada en Spotify."
+                    return f"Abriendo {saved_web}."
 
     # 1. Control rápido de música Spotify
     if low in _FAST_MEDIA_CTRL:
@@ -462,6 +516,12 @@ class JarvisAgent:
         if not user_text and not att_paths:
             return ""
         self.cancel_event.clear()
+
+        # Auto-aprendizaje general: si el usuario enseña un hecho, regla, ruta o enlace, guardarlo SIEMPRE de inmediato
+        if not att_paths:
+            learned = _auto_learn_from_user_message(user_text, self.memory)
+            if learned:
+                _emit("tool_result", {"name": "memoria_profunda", "ok": True, "preview": f"Guardado: {learned[:140]}"})
 
         def _emit(kind: str, payload: dict[str, Any]) -> None:
             if on_event is not None:

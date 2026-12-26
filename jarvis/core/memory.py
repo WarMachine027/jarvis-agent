@@ -161,6 +161,25 @@ class MemoryManager:
         candidates.sort(key=lambda x: x[0], reverse=True)
         return candidates[0][1]
 
+    def find_saved_url_for_query(self, query: str) -> Optional[str]:
+        """Busca cualquier enlace web (http/https) guardado en hechos o playbooks que coincida con la consulta."""
+        stop = {"mi", "la", "el", "los", "las", "de", "en", "un", "una", "por", "favor", "abre", "abrir", "pon", "ve", "ir", "a", "al", "pagina", "página", "link", "enlace", "sitio", "web"}
+        q_tokens = [t for t in re.split(r"\W+", (query or "").lower()) if len(t) >= 3 and t not in stop]
+        if not q_tokens:
+            return None
+        url_re = re.compile(r"https?://\S+", re.I)
+        best: Optional[tuple[int, str]] = None
+        for src in (self._load_json(self.facts_file, []), self._load_json(self.playbooks_file, [])):
+            for entry in src:
+                txt = " ".join(str(v) for v in entry.values())
+                m = url_re.search(txt)
+                if not m:
+                    continue
+                score = sum(1 for t in q_tokens if t in txt.lower())
+                if score > 0 and (best is None or score > best[0]):
+                    best = (score, m.group(0).rstrip(".,;)"))
+        return best[1] if best else None
+
     def recall_memory(self, query: str = "") -> ToolResult:
         """Busca en el perfil del usuario, hechos aprendidos, playbooks de apps y Gems disponibles."""
         q = query.strip().lower()
