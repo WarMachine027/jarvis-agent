@@ -2571,9 +2571,25 @@ class JarvisChatWindow:
                 return
             self._switch_model_with_prompt(self._installed_models[sel[0]]["name"], close_parent=win)
 
+        def _uninstall_selected() -> None:
+            sel = m_list.curselection()
+            if not sel or sel[0] >= len(self._installed_models):
+                prog_lbl.config(text="⚠ Selecciona primero un modelo de la lista superior para desinstalar.", fg=ACCENT)
+                return
+            _uninstall_model_tag(self._installed_models[sel[0]]["name"])
+
         l_btns = tk.Frame(body, bg=BG_CANVAS)
         l_btns.pack(fill=tk.X, pady=(0, 8))
         self._make_primary_btn(l_btns, "Usar seleccionado", _use_selected).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(
+            l_btns,
+            "🗑 Desinstalar seleccionado",
+            _uninstall_selected,
+            bg=RED_SOFT,
+            fg="#fda4af",
+            hover_bg=RED_HOVER,
+            border_color="#5b1f2d",
+        ).pack(side=tk.LEFT, padx=(0, 6))
         self._make_soft_btn(
             l_btns, "⏻ Cerrar VRAM (0 MB)", lambda: (self._release_vram_async(), self._refresh_status_async())
         ).pack(side=tk.LEFT, padx=(0, 6))
@@ -2813,26 +2829,71 @@ class JarvisChatWindow:
         pull_btn.pack(side=tk.RIGHT)
 
         def _uninstall_model_tag(tag: str) -> None:
-            if tag == self.app.config.llm.model:
-                prog_lbl.config(text=f"⚠ Cambia primero a otro modelo antes de desinstalar '{tag}'.", fg=ACCENT)
+            m_info = next((m for m in self._installed_models if m.get("name") == tag), None)
+            size_gb = float(m_info.get("size_gb", 0) or 0) if m_info else 0.0
+            size_txt = f" (~{size_gb:.1f} GB)" if size_gb > 0 else ""
+
+            is_active = tag == self.app.config.llm.model
+            others = [m.get("name", "") for m in self._installed_models if m.get("name") and m.get("name") != tag]
+            if is_active and not others:
+                prog_lbl.config(
+                    text=f"⚠ '{tag}' es el único modelo instalado. Instala otro antes de eliminarlo.",
+                    fg=ACCENT,
+                )
                 return
+
+            extra_msg = (
+                f"\n\nNota: '{tag}' está activo; se cambiará automáticamente a '{others[0]}'."
+                if is_active
+                else ""
+            )
             if not self._ask_rounded_confirm(
                 "Desinstalar modelo de Ollama",
-                f"¿Eliminar el modelo local '{tag}' de tu disco para liberar espacio?",
+                f"¿Eliminar el modelo local '{tag}'{size_txt} de tu disco para liberar espacio?{extra_msg}",
                 parent=win,
-                yes_text="Sí, eliminar",
+                yes_text="Sí, desinstalar",
                 no_text="Cancelar",
             ):
                 return
-            if self.app.llm.delete_model(tag):
+
+            prog_lbl.config(text=f"⏳ Desinstalando '{tag}'...", fg=ACCENT_TEXT)
+
+            def _del_worker() -> None:
+                if is_active:
+                    try:
+                        self.app.llm.unload_vram(tag)
+                    except Exception:
+                        pass
+                ok = self.app.llm.delete_model(tag)
                 fresh = self.app.llm.list_models()
-                self._apply_models_list(fresh)
-                _fill_installed()
-                _render_catalog()
-                prog_lbl.config(text=f"✓ Modelo '{tag}' eliminado de Ollama.", fg=GREEN)
-                self._log_console(f"Modelo Ollama desinstalado: {tag}", "warn")
-            else:
-                prog_lbl.config(text=f"✗ No se pudo eliminar '{tag}'.", fg=RED)
+
+                def _del_done() -> None:
+                    if not win.winfo_exists():
+                        return
+                    if ok:
+                        if is_active and others:
+                            new_m = others[0]
+                            self.app.config.llm.model = new_m
+                            self.model_var.set(new_m)
+                            save_config(self.app.config, self.config_path)
+                            self._apply_window_identity()
+                            self.model_pill.config(text=f"⬡ {new_m}")
+                            self._refresh_capabilities_async(new_m)
+                        self._apply_models_list(fresh)
+                        _fill_installed()
+                        _render_catalog()
+                        self._refresh_status_async()
+                        prog_lbl.config(
+                            text=f"✓ Modelo '{tag}' desinstalado{size_txt}. Espacio liberado.",
+                            fg=GREEN,
+                        )
+                        self._log_console(f"Modelo Ollama desinstalado: {tag}{size_txt}", "warn")
+                    else:
+                        prog_lbl.config(text=f"✗ No se pudo eliminar '{tag}'.", fg=RED)
+
+                win.after(0, _del_done)
+
+            threading.Thread(target=_del_worker, name=f"OllamaDelete-{tag}", daemon=True).start()
 
         def _max_size_from_combo() -> Optional[float]:
             val = size_var.get()
