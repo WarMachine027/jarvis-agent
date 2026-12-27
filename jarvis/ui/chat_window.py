@@ -280,8 +280,10 @@ def _get_root_hwnd(window: tk.Misc) -> int:
     import ctypes
     from ctypes import wintypes
 
-    window.update_idletasks()
     wid = int(window.winfo_id())
+    if not wid:
+        window.update_idletasks()
+        wid = int(window.winfo_id())
     user32 = ctypes.windll.user32
     user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
     user32.GetAncestor.restype = wintypes.HWND
@@ -843,7 +845,6 @@ class _RoundedCard(tk.Canvas):
 
     def _on_body_cfg(self, _e: Any = None) -> None:
         if not self._expand_height:
-            self.body.update_idletasks()
             target_h = max(36, self.body.winfo_reqheight() + self._inset * 2)
             if abs(self.winfo_reqheight() - target_h) > 1 or abs(self.winfo_height() - target_h) > 2:
                 super().configure(height=target_h)
@@ -1373,13 +1374,19 @@ class JarvisChatWindow:
             ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
         if ico_path.exists():
             try:
+                self._current_ico_path = ico_path
                 disp = f"Asistente de IA Local ({self.assistant_name})"
                 self.root.iconbitmap(default=str(ico_path))
-                self.root.bind(
-                    "<Map>",
-                    lambda _e, p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d),
-                    add="+",
-                )
+                if not getattr(self, "_map_icon_bound", False):
+                    self._map_icon_bound = True
+
+                    def _on_root_map(e: tk.Event) -> None:
+                        if e.widget is self.root and getattr(self, "_current_ico_path", None) is not None:
+                            p = self._current_ico_path
+                            d = f"Asistente de IA Local ({self.assistant_name})"
+                            self.root.after(40, lambda p=p, d=d: _apply_windows_taskbar_icon(self.root, p, display_name=d))
+
+                    self.root.bind("<Map>", _on_root_map, add="+")
                 self.root.after(120, lambda p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d))
                 self.root.after(500, lambda p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d))
             except Exception:
@@ -2091,12 +2098,6 @@ class JarvisChatWindow:
         sb.config(command=canvas.yview)
         inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.bind("<Configure>", lambda e: canvas.itemconfig(win_id, width=max(160, e.width)))
-
-        def _on_wheel(e: tk.Event) -> None:
-            canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
-
-        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_wheel))
-        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
         return inner
 
     def _build_model_tab(self) -> None:
@@ -7065,15 +7066,24 @@ class JarvisChatWindow:
         self._log_console(f"Estilo de conversación actualizado: {val}", "ok")
 
     def _force_win32_redraw(self, widget: Optional[tk.Misc] = None) -> None:
-        """Fuerza a Windows DWM/GDI a invalidar, borrar fondo y repintar hijos síncronamente (elimina rastros al redimensionar)."""
+        """Invalida suavemente la región de Windows DWM/GDI con argtypes x64 seguros (sin RDW_ERASE ni update_idletasks re-entrante)."""
         try:
             import ctypes
+            from ctypes import wintypes
 
             target = widget or self.root
-            target.update_idletasks()
-            hwnd = target.winfo_id()
-            # RDW_INVALIDATE (0x1) | RDW_ERASE (0x4) | RDW_ALLCHILDREN (0x80) | RDW_UPDATENOW (0x100) | RDW_FRAME (0x400)
-            ctypes.windll.user32.RedrawWindow(hwnd, None, None, 0x0585)
+            if not target.winfo_exists() or not target.winfo_ismapped():
+                return
+            hwnd = int(target.winfo_id())
+            if not hwnd:
+                return
+            user32 = ctypes.windll.user32
+            if not getattr(user32.RedrawWindow, "_argtypes_set", False):
+                user32.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+                user32.RedrawWindow.restype = wintypes.BOOL
+                user32.RedrawWindow._argtypes_set = True  # type: ignore[attr-defined]
+            # RDW_INVALIDATE (0x0001) | RDW_ALLCHILDREN (0x0080): repinta sin borrar fondos ni provocar WM_PAINT re-entrante
+            user32.RedrawWindow(hwnd, None, None, 0x0081)
         except Exception:
             pass
 
@@ -7118,13 +7128,25 @@ class JarvisChatWindow:
         pane.bind("<ButtonRelease-1>", _on_release, add="+")
 
     def _on_notebook_tab_changed(self, _e: Any = None) -> None:
-        """Micro-paneo y repintado limpio al cambiar entre pestañas del panel lateral."""
+        """Refresca el scrollregion de la pestaña activa de forma asíncrona segura (cero llamadas GDI re-entrantes)."""
         try:
             cur_id = self.notebook.select()
             if not cur_id:
                 return
             tab_w = self.root.nametowidget(cur_id)
-            self._force_win32_redraw(tab_w)
+
+            def _post_map_refresh() -> None:
+                try:
+                    if not tab_w.winfo_exists():
+                        return
+                    for ch in tab_w.winfo_children():
+                        for sub in ch.winfo_children():
+                            if isinstance(sub, tk.Canvas) and sub.cget("yscrollcommand"):
+                                sub.configure(scrollregion=sub.bbox("all"))
+                except Exception:
+                    pass
+
+            self.root.after_idle(_post_map_refresh)
         except Exception:
             pass
 
@@ -7151,9 +7173,14 @@ class JarvisChatWindow:
         if not self.root.winfo_exists():
             return
         try:
-            # Pausar renderizado a 0% CPU cuando la ventana está minimizada o el modo es 'off'
-            is_minimized = self.root.state() == "iconic"
-            if not is_minimized and self._mandala is not None and self._mandala.mode != "off":
+            # Pausar renderizado a 0% CPU cuando la ventana está minimizada/oculta o el modo es 'off'
+            st = self.root.state()
+            if (
+                st not in ("iconic", "withdrawn")
+                and self.root.winfo_ismapped()
+                and self._mandala is not None
+                and self._mandala.mode != "off"
+            ):
                 self._render_mandala_once()
         except Exception:
             pass
