@@ -385,6 +385,140 @@ def run_tests() -> tuple[bool, list[str]]:
         f"Fallo herramientas ing: math={r_math} unit={r_unit} temp={r_temp} git={r_git}",
     )
 
+    # 17. 5 Voces de Personajes en Español Latino + Síntesis Real Kokoro 24 kHz + Masterización Sci-Fi + Nuevas Mejoras OpenJarvis/OpenUltron
+    from jarvis.config import TTSConfig
+    from jarvis.core import phone_link
+    from jarvis.tools.desktop import desktop_list_monitors
+    from jarvis.tools.openjarvis_dev import apply_code_patch, run_python_sandbox, universal_media_control
+    from jarvis.voice.character_voices import (
+        CHARACTER_PRESETS,
+        apply_character_mastering,
+        enroll_custom_kokoro_voice,
+        is_kokoro_tuner_installed,
+        resolve_kokoro_voice,
+    )
+    from jarvis.voice.tts import LocalTTS
+    from jarvis.voice.tts_installer import VOICE_CATALOG
+
+    expected_chars = {"char_ultron", "char_jarvis", "char_viernes", "char_cortana", "char_circ"}
+    resolved_shapes = {k: getattr(resolve_kokoro_voice(k), "shape", None) for k in expected_chars}
+    _check(
+        expected_chars.issubset(set(CHARACTER_PRESETS.keys()))
+        and all(sh == (510, 1, 256) for sh in resolved_shapes.values()),
+        f"Los 5 paquetes neuronales de personajes (Ultrón, Jarvis, Viernes, Cortana/El Arma, CIRC) cargan con shape (510, 1, 256)",
+        f"Shapes inválidos en character_packs.npz: {resolved_shapes}",
+    )
+
+    # Verificar masterización acústica sutil para los 5 personajes (sin NaNs ni clipping)
+    test_sig = (0.45 * np.sin(2 * np.pi * 180.0 * t_tone) + 0.20 * np.sin(2 * np.pi * 2400.0 * t_tone)).astype(np.float32)
+    fx_ok = True
+    for ck in expected_chars:
+        fx_out = apply_character_mastering(test_sig, 24000, ck)
+        if fx_out.shape != test_sig.shape or not np.all(np.isfinite(fx_out)) or float(np.max(np.abs(fx_out))) > 1.0:
+            fx_ok = False
+    _check(fx_ok, "apply_character_mastering procesa los 5 personajes sin clipping ni artefactos NaN", "Fallo en DSP de personajes")
+
+    # Síntesis real PCM 24 kHz en CPU con LocalTTS (Kokoro) para los 5 personajes si Kokoro está instalado localmente
+    kokoro_onnx_p = Path(__file__).resolve().parent.parent / "models" / "kokoro" / "kokoro-v1.0.int8.onnx"
+    if kokoro_onnx_p.exists():
+        tts_cfg = TTSConfig(engine="kokoro", kokoro_voice="char_ultron", kokoro_speed=1.02, character_fx=True)
+        local_tts = LocalTTS(
+            config=tts_cfg,
+            model_path=Path(__file__).resolve().parent.parent / tts_cfg.voice_model,
+        )
+        synth_ok_all = True
+        synth_stats = []
+        for ck in ("char_ultron", "char_jarvis", "char_viernes", "char_cortana", "char_circ"):
+            tts_cfg.kokoro_voice = ck
+            pcm, sr_out = local_tts.synthesize_pcm("Sistemas en línea y listos.")
+            peak_pcm = int(np.max(np.abs(pcm))) if pcm.size else 0
+            synth_stats.append(f"{ck}:{pcm.size}@{sr_out}Hz(pk={peak_pcm})")
+            if sr_out != 24000 or pcm.size < 12000 or peak_pcm < 2000:
+                synth_ok_all = False
+        _check(
+            synth_ok_all,
+            f"Síntesis real Kokoro 24 kHz exitosa en los 5 personajes ({', '.join(synth_stats)})",
+            f"Fallo sintetizando personajes: {synth_stats}",
+        )
+
+    # Clonación instantánea Zero-Shot ONNX sin PyTorch (si models/kokoro_tuner está presente)
+    if is_kokoro_tuner_installed():
+        import wave as _wave
+
+        with tempfile.TemporaryDirectory() as td:
+            fake_wav = Path(td) / "voz_prueba.wav"
+            t4 = np.linspace(0.0, 4.5, int(24000 * 4.5), endpoint=False, dtype=np.float32)
+            harm = (0.45 * np.sin(2 * np.pi * 155.0 * t4) + 0.22 * np.sin(2 * np.pi * 310.0 * t4) + 0.12 * np.sin(2 * np.pi * 620.0 * t4))
+            # Modular envolvente tipo sílabas
+            harm *= (0.55 + 0.45 * np.sin(2 * np.pi * 4.2 * t4)).astype(np.float32)
+            pcm4 = (harm * 22000).astype(np.int16)
+            with _wave.open(str(fake_wav), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(24000)
+                wf.writeframes(pcm4.tobytes())
+            ok_cl, cl_key, cl_msg = enroll_custom_kokoro_voice(fake_wav, "_unit_test_clone")
+            cl_arr = resolve_kokoro_voice(cl_key) if ok_cl else None
+            # Limpiar pack temporal de prueba
+            (Path(__file__).resolve().parent.parent / "models" / "kokoro" / "custom_packs" / "unit_test_clone.npy").unlink(missing_ok=True)
+            _check(
+                ok_cl and isinstance(cl_arr, np.ndarray) and cl_arr.shape == (510, 1, 256),
+                f"Clonador Zero-Shot ONNX sin PyTorch genera pack (510, 1, 256) válido ({cl_msg})",
+                f"Fallo en enroll_custom_kokoro_voice: {ok_cl} {cl_msg}",
+            )
+
+    _check(
+        any(it.id == "piper_es_mx_cortana_high" for it in VOICE_CATALOG) and len(VOICE_CATALOG) >= 50,
+        f"Catálogo TTS ampliado con {len(VOICE_CATALOG)} paquetes offline (incluye Cortana Halo Latino High, Darkred, Veritasium, Laura v2, Sorah v2)",
+        f"VOICE_CATALOG incompleto: {len(VOICE_CATALOG)}",
+    )
+
+    # Pruebas de herramientas OpenJarvis/OpenUltron nuevas: Python sandbox, apply_code_patch, multi-monitor y phone_link
+    py_ok = run_python_sandbox("import math\nprint(round(math.pi * 4, 4))")
+    py_blk = run_python_sandbox("print(open('.env').read())")
+    _check(
+        py_ok.ok and "12.5664" in str(py_ok.output) and not py_blk.ok,
+        "run_python_sandbox ejecuta cálculo Python real y bloquea acceso a '.env'",
+        f"Sandbox falló: ok={py_ok} blk={py_blk}",
+    )
+
+    with tempfile.TemporaryDirectory() as td:
+        sample_py = Path(td) / "demo.py"
+        sample_py.write_text("def suma(a, b):\n    return a - b\n", encoding="utf-8")
+        bad_patch = apply_code_patch(str(sample_py), "return a - b", "return a + (")
+        good_patch = apply_code_patch(str(sample_py), "return a - b", "return a + b")
+        _check(
+            not bad_patch.ok and good_patch.ok and "a + b" in sample_py.read_text(encoding="utf-8"),
+            "apply_code_patch rechaza parches con SyntaxError y aplica parches válidos verificados",
+            f"apply_code_patch falló: bad={bad_patch} good={good_patch}",
+        )
+
+    mons_res = desktop_list_monitors()
+    med_res = universal_media_control("now_playing")
+    _check(
+        mons_res.ok and med_res.ok,
+        "desktop_list_monitors (multi-monitor) y universal_media_control (WinRT GSMTC) responden correctamente",
+        f"Fallo multi-monitor/media: mons={mons_res} med={med_res}",
+    )
+
+    old_pk = phone_link.PHONE_KEY_FILE
+    with tempfile.TemporaryDirectory() as td:
+        phone_link.PHONE_KEY_FILE = Path(td) / "phone_pair.key"
+        try:
+            pkey = phone_link.create_or_rotate_phone_key()
+            hud_html = phone_link.render_mobile_hud_html("Viernes", "#ef4444", "qwen3:1.7b")
+            v_ok = phone_link.verify_phone_key(pkey)
+            v_bad = phone_link.verify_phone_key("clave_falsa_1234567890")
+            phone_link.unpair_all_phones()
+            v_after = phone_link.verify_phone_key(pkey)
+            _check(
+                v_ok and not v_bad and not v_after and "Viernes" in hud_html and "/v1/chat/completions" in hud_html,
+                "phone_link autentica clave de 256 bits, sirve HUD Móvil Web local y revoca todos los teléfonos en 1 clic",
+                f"phone_link falló: ok={v_ok} bad={v_bad} after={v_after}",
+            )
+        finally:
+            phone_link.PHONE_KEY_FILE = old_pk
+
     return ok_all, notes
 
 

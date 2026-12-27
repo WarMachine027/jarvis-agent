@@ -173,18 +173,46 @@ def desktop_inspect_window(title_or_app: str = "", max_controls: int = 55) -> To
         return ToolResult(ok=False, output=f"Error al inspeccionar ventana: {exc}")
 
 
-def desktop_screenshot(window_title: str = "", show_grid: bool = True) -> ToolResult:
-    """Captura la pantalla principal con cuadrícula de coordenadas exactas para Gemma 4."""
+def desktop_list_monitors() -> ToolResult:
+    """Lista los monitores conectados con su índice (1 = principal, 2 = segundo monitor, 0 = todos combinados) y resolución."""
+    try:
+        with mss.mss() as sct:
+            mons = []
+            for idx, m in enumerate(sct.monitors):
+                mons.append(
+                    {
+                        "monitor_index": idx,
+                        "role": "todos_combinados" if idx == 0 else ("principal" if idx == 1 else f"monitor_{idx}"),
+                        "left": m["left"],
+                        "top": m["top"],
+                        "width": m["width"],
+                        "height": m["height"],
+                    }
+                )
+        return ToolResult(ok=True, output={"count": max(0, len(mons) - 1), "monitors": mons})
+    except Exception as exc:
+        return ToolResult(ok=False, output=f"No se pudieron listar los monitores: {exc}")
+
+
+def desktop_screenshot(window_title: str = "", show_grid: bool = True, monitor: int = 1) -> ToolResult:
+    """Captura el monitor indicado (1 = principal, 2 = segundo monitor, 0 = todos) con cuadrícula de coordenadas exactas."""
     try:
         if window_title.strip():
             focus_window(window_title)
             time.sleep(0.35)
 
         img = None
+        mon_offset = (0, 0)
+        selected_mon_idx = int(monitor if monitor is not None else 1)
+        total_monitors = 1
         try:
             with mss.mss() as sct:
-                monitor = sct.monitors[1]
-                raw = sct.grab(monitor)
+                total_monitors = max(1, len(sct.monitors) - 1)
+                if selected_mon_idx < 0 or selected_mon_idx >= len(sct.monitors):
+                    selected_mon_idx = min(max(1, selected_mon_idx), len(sct.monitors) - 1)
+                mon_box = sct.monitors[selected_mon_idx]
+                mon_offset = (int(mon_box.get("left", 0)), int(mon_box.get("top", 0)))
+                raw = sct.grab(mon_box)
                 img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
         except Exception as mss_exc:
             try:
@@ -247,6 +275,9 @@ def desktop_screenshot(window_title: str = "", show_grid: bool = True) -> ToolRe
                     else "Captura de pantalla limpia lista para leer texto e interfaz."
                 ),
                 "active_window": active_title,
+                "monitor_index": selected_mon_idx,
+                "total_monitors": total_monitors,
+                "monitor_origin": {"left": mon_offset[0], "top": mon_offset[1]},
                 "privacy_redacted": bool(sens_reason),
                 "screen_resolution": {"width": orig_w, "height": orig_h},
                 "note": privacy_note
@@ -311,9 +342,9 @@ Write-Output ($lines -join "`n")
         return ""
 
 
-def desktop_read_screen_ocr(window_title: str = "") -> ToolResult:
-    """Lee TODO el texto visible en pantalla usando OCR nativo de Windows 11 + captura limpia sin cuadrícula."""
-    res = desktop_screenshot(window_title=window_title, show_grid=False)
+def desktop_read_screen_ocr(window_title: str = "", monitor: int = 1) -> ToolResult:
+    """Lee TODO el texto visible en el monitor indicado (1 = principal, 2 = segundo monitor) usando OCR nativo de Windows 11 + captura limpia."""
+    res = desktop_screenshot(window_title=window_title, show_grid=False, monitor=monitor)
     if not res.ok or not res.image_path:
         return res
     ocr_text = _run_windows_ocr(Path(res.image_path))
@@ -768,12 +799,21 @@ def register_desktop_tools(registry: ToolRegistry) -> None:
     )
     registry.register(
         ToolSpec(
+            name="desktop_list_monitors",
+            description="Lista todos los monitores conectados (1 = principal, 2 = segundo monitor, 0 = todos combinados) con su posición y resolución.",
+            parameters={"type": "object", "properties": {}, "required": []},
+            handler=desktop_list_monitors,
+        )
+    )
+    registry.register(
+        ToolSpec(
             name="desktop_screenshot",
-            description="Toma una captura de pantalla con cuadrícula de coordenadas reales (x, y) para ver visualmente qué hay en pantalla.",
+            description="Toma una captura de pantalla del monitor indicado (1 = principal, 2 = segundo monitor, 0 = todos) con cuadrícula de coordenadas reales (x, y).",
             parameters={
                 "type": "object",
                 "properties": {
-                    "window_title": {"type": "string", "description": "Opcional: enfocar esta ventana antes de capturar."}
+                    "window_title": {"type": "string", "description": "Opcional: enfocar esta ventana antes de capturar."},
+                    "monitor": {"type": "integer", "description": "Índice del monitor: 1 = principal (por defecto), 2 = segundo monitor, 0 = todos."},
                 },
                 "required": [],
             },
@@ -882,11 +922,12 @@ def register_desktop_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolSpec(
             name="desktop_read_screen_ocr",
-            description="Lee TODO el texto visible en la pantalla o ventana indicada usando OCR local nativo de Windows 11 + captura limpia (sin líneas de cuadrícula). Úsala SIEMPRE que el usuario pida leer, transcribir, resumir o revisar lo que aparece en pantalla.",
+            description="Lee TODO el texto visible en la pantalla, segundo monitor o ventana indicada usando OCR local nativo de Windows 11 + captura limpia. Pasa `monitor=2` si el usuario pregunta por su segundo monitor.",
             parameters={
                 "type": "object",
                 "properties": {
                     "window_title": {"type": "string", "description": "Título parcial de ventana a enfocar antes de leer (vacío = pantalla actual)."},
+                    "monitor": {"type": "integer", "description": "Monitor a leer: 1 = principal (por defecto), 2 = segundo monitor, 0 = todos."},
                 },
                 "required": [],
             },

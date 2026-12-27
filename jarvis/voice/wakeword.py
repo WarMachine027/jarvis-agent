@@ -233,8 +233,9 @@ class WakeWordDetector:
                 if len(oww_ring) > 22:  # ~1.76 s recientes para verificar Voice ID en openWakeWord
                     oww_ring.pop(0)
 
-                # 1. Evaluación ultraligera con openWakeWord ONNX (con suspensión en silencio prolongado para cuidar batería)
-                if self._oww_model is not None:
+                # 1. Evaluación ultraligera con openWakeWord ONNX (solo cuando 'jarvis' está entre las wake words activas)
+                jarvis_kw_active = any("jarvis" in (k or "").lower() for k in (self.cfg.keywords or []))
+                if self._oww_model is not None and jarvis_kw_active:
                     oww_gate = thresh * 0.50
                     if rms < oww_gate and not in_speech:
                         oww_idle_frames += 1

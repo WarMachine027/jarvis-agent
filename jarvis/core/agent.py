@@ -124,8 +124,8 @@ def _select_relevant_tool_schemas(
     if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escribe", "manda", "reenv", "responde", "dile", "contacto")):
         selected.update({"whatsapp_open_chat", "whatsapp_read_chat", "whatsapp_write_message", "desktop_read_screen_ocr"})
 
-    if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ")):
-        selected.update({"spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library"})
+    if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ", "youtube music", "sonando", "qué suena", "que suena")):
+        selected.update({"spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"})
 
     if any(k in q for k in ("edge", "navegador", "chrome", "web", "página", "pagina", "url", "http", "www", "google", "youtube", "correo", "gmail", "outlook", "email", "precio", "compra", "carrito", "amazon", "mercado libre", "busca", "buscar", "internet")):
         selected.update({
@@ -143,8 +143,9 @@ def _select_relevant_tool_schemas(
             "browser_screenshot",
         })
 
-    if has_attachments or any(k in q for k in ("pantalla", "lee", "leer", "mira", "ve ", "ver ", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "escribe en", "tecla", "atajo", "escríb", "scroll", "baja", "sube")):
+    if has_attachments or any(k in q for k in ("pantalla", "monitor", "segundo monitor", "lee", "leer", "mira", "ve ", "ver ", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "escribe en", "tecla", "atajo", "escríb", "scroll", "baja", "sube")):
         selected.update({
+            "desktop_list_monitors",
             "desktop_read_screen_ocr",
             "desktop_screenshot",
             "desktop_click",
@@ -158,7 +159,7 @@ def _select_relevant_tool_schemas(
             "desktop_wait",
         })
 
-    if any(k in q for k in ("archivo", "carpeta", "documento", "txt", "pdf", "word", "excel", "código", "codigo", "copia", "mueve", "borra", "elimina", "busca archivo", "reciente", "portapapeles", "clipboard", "crea", "edita", "escribe")):
+    if any(k in q for k in ("archivo", "carpeta", "documento", "txt", "pdf", "word", "excel", "código", "codigo", "parche", "patch", "copia", "mueve", "borra", "elimina", "busca archivo", "reciente", "portapapeles", "clipboard", "crea", "edita", "escribe")):
         selected.update({
             "list_recent_files",
             "search_files",
@@ -166,6 +167,7 @@ def _select_relevant_tool_schemas(
             "read_text_file",
             "write_text_file",
             "edit_text_file",
+            "apply_code_patch",
             "copy_or_move_file",
             "delete_file",
             "clipboard_get",
@@ -210,8 +212,8 @@ def _select_relevant_tool_schemas(
     if any(k in q for k in ("cámara", "camara", "webcam", "qué tengo en la mano", "que tengo en la mano", "mira por la cámara", "mira esto")):
         selected.update({"webcam_look"})
 
-    if any(k in q for k in ("calcula", "cuánto es", "cuanto es", "convierte", "unidades", "mpa", "psi", "pulgadas", "milímetros", "milimetros", "coseno", "seno", "raíz", "raiz", "git", "commits", "rama")):
-        selected.update({"calc_math", "convert_units", "git_repo_status"})
+    if any(k in q for k in ("calcula", "cuánto es", "cuanto es", "convierte", "unidades", "mpa", "psi", "pulgadas", "milímetros", "milimetros", "coseno", "seno", "raíz", "raiz", "git", "commits", "rama", "python", "ecuación", "ecuacion", "matriz", "estadística", "estadistica", "csv")):
+        selected.update({"calc_math", "convert_units", "git_repo_status", "run_python_sandbox"})
 
     if any(k in q for k in ("vram", "gpu", "memoria de video", "modo juego", "libera")):
         selected.update({"get_vram_status", "release_vram"})
@@ -563,6 +565,12 @@ class JarvisAgent:
                 user_profile_block=user_profile_block,
                 active_gem_block=active_gem_block,
             )
+        if getattr(getattr(self.config, "ui", None), "adhd_focus_mode", False):
+            sys_content += (
+                "\n\n[ACCESIBILIDAD — MODO ENFOQUE / UN PASO A LA VEZ ACTIVO]: "
+                "Empieza SIEMPRE tu respuesta con la acción o el siguiente paso inmediato en la primera frase. "
+                "Usa oraciones muy breves (máximo 2 o 3 líneas) y entrega un solo paso claro a la vez."
+            )
         system_msg = {"role": "system", "content": sys_content}
         trimmed = self.history[-(self._max_history_turns * 2) :]
         user_msg: dict[str, Any] = {"role": "user", "content": user_text}
@@ -679,10 +687,19 @@ class JarvisAgent:
         turn_ok = True
         loop_guard = LoopGuard(max_identical_calls=3, max_calls_per_tool=7, warn_before_block=True)
         orig_cfg_model = self.config.llm.model
+        orig_eng_mode = getattr(getattr(self.config, "engine", None), "mode", "local")
         max_chars_budget = max(8000, int(self.config.llm.num_ctx * 2.6))
 
-        # Enrutamiento inteligente opcional por complejidad de tarea (100% local, controlado por el usuario)
+        # Guardia de privacidad visual (estilo OpenUltron 1.1): si hay imágenes/capturas y el motor apunta fuera del PC, forzar Ollama local si hay respaldo
         eng_cfg = getattr(self.config, "engine", None)
+        if images_b64 and eng_cfg and eng_cfg.mode in ("hybrid", "openai_compat"):
+            from jarvis.core.engine import is_local_url
+
+            if eng_cfg.openai_base_url and not is_local_url(eng_cfg.openai_base_url) and eng_cfg.fallback_to_local:
+                logger.info("Guardia de privacidad visual: enrutando imagen adjunta a Ollama local en lugar de URL remota.")
+                eng_cfg.mode = "local"
+                if eng_cfg.vision_model:
+                    self.config.llm.model = eng_cfg.vision_model
         if eng_cfg and getattr(eng_cfg, "smart_routing", False):
             inst_set = {m.get("name", "") for m in self.llm.list_models() if m.get("name")}
             route = choose_routed_model(
@@ -887,6 +904,13 @@ class JarvisAgent:
                         except Exception:
                             logger.warning("No se pudo leer captura %s", p)
                     if b64_images:
+                        if eng_cfg and eng_cfg.mode in ("hybrid", "openai_compat"):
+                            from jarvis.core.engine import is_local_url
+
+                            if eng_cfg.openai_base_url and not is_local_url(eng_cfg.openai_base_url) and eng_cfg.fallback_to_local:
+                                eng_cfg.mode = "local"
+                                if eng_cfg.vision_model:
+                                    self.config.llm.model = eng_cfg.vision_model
                         messages.append(
                             {
                                 "role": "user",
@@ -906,6 +930,8 @@ class JarvisAgent:
                 )
         finally:
             self.config.llm.model = orig_cfg_model
+            if eng_cfg is not None:
+                eng_cfg.mode = orig_eng_mode
             if getattr(getattr(self.config, "telemetry", None), "enabled", True):
                 record_trace(
                     model=last_model_used,

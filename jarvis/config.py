@@ -45,6 +45,8 @@ class WakeWordConfig(BaseModel):
     chime_volume: float = 0.55
     thinking_heartbeat: bool = True
     heartbeat_volume: float = 0.65
+    continuous_followup: bool = True
+    followup_window_sec: float = 5.0
 
 
 class STTConfig(BaseModel):
@@ -55,17 +57,25 @@ class STTConfig(BaseModel):
 
 
 class TTSConfig(BaseModel):
-    engine: str = "kokoro"  # "kokoro" | "piper" | "sapi" | "edge" | "clone"
+    engine: str = "kokoro"  # "kokoro" | "piper" | "sapi" | "edge" | "clone" | "elevenlabs" | "openai_tts"
     kokoro_model: str = "models/kokoro/kokoro-v1.0.int8.onnx"
     kokoro_voices: str = "models/kokoro/voices-v1.0.bin"
-    kokoro_voice: str = "em_alex"
+    kokoro_voice: str = "char_jarvis"
     kokoro_speed: float = 1.03
+    character_fx: bool = True  # Masterización acústica sutil de personaje (Ultrón / Jarvis / Viernes / Cortana / CIRC)
     voice_model: str = "models/piper/es_MX-claude-high.onnx"
     voice_config: str = "models/piper/es_MX-claude-high.onnx.json"
     sapi_voice: str = ""  # Vacío = voz predeterminada de Windows
     edge_voice: str = "es-MX-JorgeNeural"
     clone_ref_wav: str = ""  # Ruta relativa a muestra WAV en models/voices_custom/
     clone_language: str = "es"
+    elevenlabs_voice_id: str = "JBFqnCBsd6RMkjVDRZzb"
+    elevenlabs_model_id: str = "eleven_multilingual_v2"
+    elevenlabs_api_key_env: str = "JARVIS_ELEVENLABS_API_KEY"
+    openai_tts_base_url: str = "https://api.openai.com/v1"
+    openai_tts_model: str = "gpt-4o-mini-tts"
+    openai_tts_voice: str = "onyx"
+    openai_tts_api_key_env: str = "JARVIS_OPENAI_API_KEY"
     length_scale: float = 0.96
     volume: float = 1.0
 
@@ -126,6 +136,7 @@ class APIServerConfig(BaseModel):
     host: str = "127.0.0.1"
     port: int = 8765
     api_key_env: str = "JARVIS_API_KEY"
+    phone_link_enabled: bool = False
 
 
 class SchedulerConfig(BaseModel):
@@ -233,6 +244,7 @@ class UIConfig(BaseModel):
     chat_bubbles_visible: bool = True
     keep_chat_hidden_on_send: bool = True
     smooth_animations: bool = True
+    adhd_focus_mode: bool = False
     first_run_hw_checked: bool = False
 
 

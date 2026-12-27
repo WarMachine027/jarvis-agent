@@ -254,8 +254,11 @@ def record_command(
     pre_roll_max = 6  # ~480 ms previos al inicio de la voz para no cortar la primera sílaba
 
     speech_started = False
+    speech_frames_count = 0
     silence_frames = 0
     silence_frames_needed = max(1, int(silence_duration_sec * 1000 / frame_ms))
+    # Fin temprano inteligente estilo OpenUltron: frases cortas y claras ("¿qué hora es?", "pausa") terminan tras ~1.05s de silencio en vez de esperar 2.2s completos
+    fast_end_frames = max(10, min(silence_frames_needed, int(1050 / frame_ms)))
     start_time = time.monotonic()
 
     with sd.InputStream(
@@ -288,15 +291,18 @@ def record_command(
                     pre_roll.pop(0)
                 if rms >= rms_threshold:
                     speech_started = True
+                    speech_frames_count = 1
                     collected.extend(pre_roll)
                     silence_frames = 0
             else:
                 collected.append(frame)
                 if rms < rms_threshold * 0.85:
                     silence_frames += 1
-                    if silence_frames >= silence_frames_needed:
+                    effective_needed = fast_end_frames if 4 <= speech_frames_count <= 32 else silence_frames_needed
+                    if silence_frames >= effective_needed:
                         break
                 else:
+                    speech_frames_count += 1
                     silence_frames = 0
 
     if not collected:

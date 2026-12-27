@@ -1,16 +1,21 @@
-"""Motor TTS (Texto a voz) multi-motor para Jarvis (0 MB VRAM).
+"""Motor TTS (Texto a voz) multi-motor para Asistente de IA Local (0 MB VRAM).
 
 Motores soportados desde config.yaml:
-- 'kokoro' (100% offline, CPU, 24 kHz): Kokoro-82M v1.0 ONNX ('em_alex', 'ef_dora', 'em_santa').
-- 'piper'  (100% offline, CPU, ligero): Piper TTS ONNX (cualquier voz .onnx en models/piper/).
-- 'sapi'   (100% offline, nativo Win11): Voces integradas de Windows (SAPI5, sin descargas).
-- 'edge'   (opcional, requiere internet): Microsoft Edge Neural TTS (es-CO-GonzaloNeural, es-MX-JorgeNeural, etc.).
+- 'kokoro'     (100% offline, CPU, 24 kHz, calidad rival de Edge): Kokoro-82M ONNX + 5 Voces Clonadas de Personajes
+               ('char_ultron', 'char_jarvis', 'char_viernes', 'char_cortana', 'char_circ'), clones ONNX propios y 54 voces base.
+- 'piper'      (100% offline, CPU, ligero): Piper TTS ONNX (Cortana Halo Latino 19669 épocas, Darkred, Veritasium, Claude, etc.).
+- 'sapi'       (100% offline, nativo Win11): Voces integradas de Windows (SAPI5, sin descargas).
+- 'edge'       (opcional, requiere internet): Microsoft Edge Neural TTS >= 7.4.3 con respaldo automático offline.
+- 'elevenlabs' (opcional opt-in vía variable JARVIS_ELEVENLABS_API_KEY, 0% telemetría, respaldo offline).
+- 'openai_tts' (opcional opt-in compatible con OpenAI TTS, Fish Audio proxy, Kokoro-FastAPI o AllTalk local).
+- 'clone'      (100% offline, GPU opcional): Coqui XTTS-v2 sobre muestras en models/voices_custom/.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import tempfile
 import threading
@@ -23,6 +28,11 @@ import sounddevice as sd
 
 from jarvis.config import PROJECT_ROOT, TTSConfig
 from jarvis.ui.audio_reactive import AUDIO_BUS
+from jarvis.voice.character_voices import (
+    apply_character_mastering,
+    infer_active_character_key,
+    resolve_kokoro_voice,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +43,6 @@ def _ensure_ascii_espeak_dir(src_dir: str | Path, tag: str = "espeak-ng-data") -
     s = str(src)
     if all(ord(c) < 128 for c in s):
         return s
-    import os
     import shutil
 
     public_base = Path(os.environ.get("PUBLIC", r"C:\Users\Public")) / ".jarvis_espeak"
@@ -65,11 +74,16 @@ def split_sentences(text: str) -> list[str]:
 
 
 def list_cloned_voices() -> list[str]:
-    """Lista las muestras de voz (.wav) guardadas localmente para clonación XTTS-v2."""
+    """Lista las muestras de voz (.wav/.mp3/.m4a/.ogg/.flac) guardadas localmente en models/voices_custom/."""
     custom_dir = PROJECT_ROOT / "models" / "voices_custom"
     if not custom_dir.exists():
         return []
-    return sorted(f"models/voices_custom/{p.name}" for p in custom_dir.glob("*.wav"))
+    exts = {".wav", ".mp3", ".m4a", ".ogg", ".flac"}
+    return sorted(
+        f"models/voices_custom/{p.name}"
+        for p in custom_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in exts
+    )
 
 
 def is_xtts_installed() -> bool:
@@ -86,8 +100,25 @@ def is_xtts_installed() -> bool:
         return False
 
 
+def _decode_compressed_audio_to_pcm24k(audio_file: str | Path) -> np.ndarray:
+    """Decodifica MP3/WAV/OGG a PCM float32 mono 24 kHz en [-1, 1] usando PyAV."""
+    import av
+
+    container = av.open(str(audio_file))
+    stream = container.streams.audio[0]
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
+    chunks = []
+    for frame in container.decode(stream):
+        for rf in resampler.resample(frame):
+            chunks.append(rf.to_ndarray().reshape(-1))
+    container.close()
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
 class LocalTTS:
-    """Sintetiza voz en español usando Kokoro, Piper, Windows SAPI5, Edge TTS o Clonación local (XTTS-v2)."""
+    """Sintetiza voz natural usando Kokoro (+ 5 Personajes), Piper, SAPI5, Edge Neural, ElevenLabs, OpenAI-TTS o XTTS-v2."""
 
     def __init__(
         self,
@@ -125,22 +156,28 @@ class LocalTTS:
         self._active_engine = None
         self._loaded_piper_path = None
 
+    def _apply_fx_and_gain(self, arr_f32: np.ndarray, sr: int, voice_hint: str = "") -> np.ndarray:
+        """Aplica masterización acústica de personaje (si está activa) y volumen final a int16."""
+        out = np.asarray(arr_f32, dtype=np.float32)
+        if getattr(self.config, "character_fx", True):
+            ckey = infer_active_character_key(voice_hint)
+            if ckey:
+                out = apply_character_mastering(out, sr, ckey)
+        out = np.clip(out * float(self.config.volume), -1.0, 1.0)
+        return (out * 32767.0).astype(np.int16)
+
     def load(self) -> None:
         desired = (self.config.engine or "kokoro").strip().lower()
 
-        if desired == "sapi":
-            self._active_engine = "sapi"
-            return
-
-        if desired == "edge":
-            self._active_engine = "edge"
+        if desired in ("sapi", "edge", "elevenlabs", "openai_tts"):
+            self._active_engine = desired
             return
 
         if desired == "clone":
             if not is_xtts_installed():
                 raise RuntimeError(
-                    "El motor de clonación local XTTS-v2 aún no está instalado. "
-                    "Ábrelo desde la pestaña Voz -> '🎙 Clonar / Importar mi voz...' para instalarlo en 1 clic."
+                    "Coqui XTTS-v2 requiere PyTorch + Torchaudio. Si usas un portátil CPU, usa la pestaña "
+                    "'⚡ Clonar en Kokoro ONNX (1 seg · Sin PyTorch)' dentro de '🎙 Clonar / Importar mi voz...'."
                 )
             ref_raw = (self.config.clone_ref_wav or "").strip()
             ref_path = (PROJECT_ROOT / ref_raw).resolve() if ref_raw and not Path(ref_raw).is_absolute() else Path(ref_raw)
@@ -201,7 +238,7 @@ class LocalTTS:
                 from kokoro_onnx import EspeakConfig, Kokoro
 
                 logger.info(
-                    "Cargando voz humana Kokoro ONNX (CPU): %s (voz=%s)",
+                    "Cargando motor neural Kokoro ONNX (CPU): %s (voz=%s)",
                     self.kokoro_model_path.name,
                     self.config.kokoro_voice,
                 )
@@ -249,32 +286,43 @@ class LocalTTS:
             return np.zeros(0, dtype=np.int16), 24000
 
         if self._active_engine == "kokoro" and self._kokoro is not None:
-            samples, sr = self._kokoro.create(
-                cleaned,
-                voice=self.config.kokoro_voice,
-                speed=float(self.config.kokoro_speed),
-                lang="es",
-            )
-            arr = np.asarray(samples, dtype=np.float32) * float(self.config.volume)
-            arr = np.clip(arr, -1.0, 1.0)
-            return (arr * 32767.0).astype(np.int16), int(sr)
+            resolved_voice = resolve_kokoro_voice(self.config.kokoro_voice)
+            try:
+                samples, sr = self._kokoro.create(
+                    cleaned,
+                    voice=resolved_voice,
+                    speed=float(self.config.kokoro_speed),
+                    lang="es",
+                )
+            except Exception as exc:
+                logger.warning("Voz Kokoro '%s' no disponible (%s); usando 'em_alex'.", self.config.kokoro_voice, exc)
+                samples, sr = self._kokoro.create(
+                    cleaned,
+                    voice="em_alex",
+                    speed=float(self.config.kokoro_speed),
+                    lang="es",
+                )
+            pcm = self._apply_fx_and_gain(np.asarray(samples, dtype=np.float32), int(sr), self.config.kokoro_voice)
+            return pcm, int(sr)
 
         if self._active_engine == "piper" and self._piper_voice is not None:
             from piper_tts import SynthesisConfig
 
             syn_cfg = SynthesisConfig(
                 length_scale=self.config.length_scale,
-                volume=self.config.volume,
+                volume=1.0,
             )
             chunks: list[np.ndarray] = []
             sample_rate = self._piper_voice.config.sample_rate
             for audio_chunk in self._piper_voice.synthesize(cleaned, syn_config=syn_cfg):
                 sample_rate = audio_chunk.sample_rate
-                pcm = np.frombuffer(audio_chunk.audio_int16_bytes, dtype=np.int16)
-                chunks.append(pcm)
+                pcm_chunk = np.frombuffer(audio_chunk.audio_int16_bytes, dtype=np.int16)
+                chunks.append(pcm_chunk)
             if not chunks:
                 return np.zeros(0, dtype=np.int16), sample_rate
-            return np.concatenate(chunks), sample_rate
+            raw_f32 = np.concatenate(chunks).astype(np.float32) / 32768.0
+            pcm = self._apply_fx_and_gain(raw_f32, int(sample_rate), self.config.voice_model)
+            return pcm, int(sample_rate)
 
         return np.zeros(0, dtype=np.int16), 24000
 
@@ -289,6 +337,14 @@ class LocalTTS:
             wf.setframerate(sr)
             wf.writeframes(pcm.tobytes())
         return out
+
+    def _play_pcm24k(self, pcm: np.ndarray, sr: int = 24000) -> None:
+        if not self._stop_flag.is_set() and pcm.size > 0:
+            AUDIO_BUS.schedule_playback_envelope(pcm, sr, source="tts")
+            try:
+                sd.play(pcm, samplerate=sr, device=self.output_device, blocking=True)
+            finally:
+                AUDIO_BUS.clear_playback()
 
     def _speak_sapi(self, text: str) -> None:
         import pythoncom
@@ -320,42 +376,31 @@ class LocalTTS:
             speaker_wav=str(ref_path),
             language=self.config.clone_language or "es",
         )
-        arr = np.asarray(wav, dtype=np.float32) * float(self.config.volume)
-        arr = np.clip(arr, -1.0, 1.0)
-        pcm = (arr * 32767.0).astype(np.int16)
-        if not self._stop_flag.is_set() and pcm.size > 0:
-            AUDIO_BUS.schedule_playback_envelope(pcm, 24000, source="tts")
-            sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
-            AUDIO_BUS.clear_playback()
+        pcm = self._apply_fx_and_gain(np.asarray(wav, dtype=np.float32), 24000, ref_path.stem)
+        self._play_pcm24k(pcm, 24000)
 
     def _speak_edge(self, text: str) -> None:
         import edge_tts
 
+        voice_id = (self.config.edge_voice or "es-MX-JorgeNeural").strip()
+        if " — " in voice_id:
+            voice_id = voice_id.split(" — ", 1)[0].strip()
+
+        rate_pct = int(round((float(self.config.kokoro_speed) - 1.0) * 100))
+        rate_str = f"{rate_pct:+d}%"
+
         async def _gen(out_path: str) -> None:
-            comm = edge_tts.Communicate(text, self.config.edge_voice or "es-MX-JorgeNeural")
+            comm = edge_tts.Communicate(text, voice_id, rate=rate_str)
             await comm.save(out_path)
 
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
             tmp_mp3 = tf.name
         try:
-            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=6.0))
-            # Reproducir con Windows Media (av) ya instalado en .venv
-            import av
-
-            container = av.open(tmp_mp3)
-            stream = container.streams.audio[0]
-            resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
-            chunks = []
-            for frame in container.decode(stream):
-                for rf in resampler.resample(frame):
-                    chunks.append(rf.to_ndarray().reshape(-1))
-            container.close()
-            if chunks and not self._stop_flag.is_set():
-                pcm = np.concatenate(chunks).astype(np.float32) * float(self.config.volume)
-                pcm = np.clip(pcm, -32768, 32767).astype(np.int16)
-                AUDIO_BUS.schedule_playback_envelope(pcm, 24000, source="tts")
-                sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
-                AUDIO_BUS.clear_playback()
+            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=7.0))
+            f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
+            if f32.size > 0 and not self._stop_flag.is_set():
+                pcm = self._apply_fx_and_gain(f32, 24000, voice_id)
+                self._play_pcm24k(pcm, 24000)
         except Exception as exc:
             logger.warning("Edge TTS falló (%s). Usando respaldo local offline (Kokoro/Piper/SAPI5)...", repr(exc))
             try:
@@ -368,8 +413,94 @@ class LocalTTS:
             except Exception:
                 pass
 
+    def _speak_elevenlabs(self, text: str) -> None:
+        """Síntesis opt-in con ElevenLabs Multilingual v2 (usa variable de entorno; cae a Kokoro local si no hay clave o internet)."""
+        import httpx
+
+        key_env = (getattr(self.config, "elevenlabs_api_key_env", "JARVIS_ELEVENLABS_API_KEY") or "JARVIS_ELEVENLABS_API_KEY").strip()
+        api_key = os.environ.get(key_env, "").strip()
+        voice_id = (getattr(self.config, "elevenlabs_voice_id", "") or "JBFqnCBsd6RMkjVDRZzb").strip()
+        model_id = (getattr(self.config, "elevenlabs_model_id", "") or "eleven_multilingual_v2").strip()
+        if not api_key:
+            logger.warning("ElevenLabs seleccionado pero la variable '%s' está vacía; usando voz local Kokoro.", key_env)
+            self._speak_offline_fallback(text)
+            return
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+            tmp_mp3 = tf.name
+        try:
+            url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}"
+            resp = httpx.post(
+                url,
+                headers={"xi-api-key": api_key, "Content-Type": "application/json", "Accept": "audio/mpeg"},
+                json={
+                    "text": text,
+                    "model_id": model_id,
+                    "voice_settings": {"stability": 0.48, "similarity_boost": 0.82},
+                },
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            Path(tmp_mp3).write_bytes(resp.content)
+            f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
+            if f32.size > 0 and not self._stop_flag.is_set():
+                pcm = self._apply_fx_and_gain(f32, 24000, voice_id)
+                self._play_pcm24k(pcm, 24000)
+        except Exception as exc:
+            logger.warning("ElevenLabs falló (%s); usando respaldo local Kokoro.", exc)
+            self._speak_offline_fallback(text)
+        finally:
+            try:
+                Path(tmp_mp3).unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    def _speak_openai_tts(self, text: str) -> None:
+        """Síntesis opt-in compatible con OpenAI /audio/speech (OpenAI, Fish Audio proxy, Kokoro-FastAPI o AllTalk local)."""
+        import httpx
+        from jarvis.core.engine import is_local_url
+
+        base_url = (getattr(self.config, "openai_tts_base_url", "") or "https://api.openai.com/v1").strip().rstrip("/")
+        model = (getattr(self.config, "openai_tts_model", "") or "gpt-4o-mini-tts").strip()
+        voice = (getattr(self.config, "openai_tts_voice", "") or "onyx").strip()
+        key_env = (getattr(self.config, "openai_tts_api_key_env", "") or "JARVIS_OPENAI_API_KEY").strip()
+        api_key = os.environ.get(key_env, "").strip()
+
+        if not api_key and not is_local_url(base_url):
+            logger.warning("OpenAI-TTS remoto sin variable '%s'; usando respaldo local Kokoro.", key_env)
+            self._speak_offline_fallback(text)
+            return
+
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+            tmp_mp3 = tf.name
+        try:
+            resp = httpx.post(
+                f"{base_url}/audio/speech",
+                headers=headers,
+                json={"model": model, "voice": voice, "input": text, "response_format": "mp3", "speed": float(self.config.kokoro_speed)},
+                timeout=10.0,
+            )
+            resp.raise_for_status()
+            Path(tmp_mp3).write_bytes(resp.content)
+            f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
+            if f32.size > 0 and not self._stop_flag.is_set():
+                pcm = self._apply_fx_and_gain(f32, 24000, voice)
+                self._play_pcm24k(pcm, 24000)
+        except Exception as exc:
+            logger.warning("OpenAI-TTS falló (%s); usando respaldo local Kokoro.", exc)
+            self._speak_offline_fallback(text)
+        finally:
+            try:
+                Path(tmp_mp3).unlink(missing_ok=True)
+            except Exception:
+                pass
+
     def _speak_offline_fallback(self, text: str) -> None:
-        """Respaldo inmediato sin internet cuando Edge TTS falla o da timeout (usa self.load(): Kokoro → Piper → SAPI5)."""
+        """Respaldo inmediato sin internet cuando un motor online falla (usa self.load(): Kokoro → Piper → SAPI5)."""
         prev_cfg_eng = self.config.engine
         prev_active = self._active_engine
         try:
@@ -389,11 +520,7 @@ class LocalTTS:
                     continue
                 if idx == 0:
                     pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
-                try:
-                    AUDIO_BUS.schedule_playback_envelope(pcm, sr, source="tts")
-                    sd.play(pcm, samplerate=sr, device=self.output_device, blocking=True)
-                finally:
-                    AUDIO_BUS.clear_playback()
+                self._play_pcm24k(pcm, sr)
         finally:
             self.config.engine = prev_cfg_eng
             self._active_engine = prev_active
@@ -421,6 +548,12 @@ class LocalTTS:
             if self._active_engine == "edge":
                 self._speak_edge(cleaned)
                 return
+            if self._active_engine == "elevenlabs":
+                self._speak_elevenlabs(cleaned)
+                return
+            if self._active_engine == "openai_tts":
+                self._speak_openai_tts(cleaned)
+                return
             if self._active_engine == "clone":
                 self._speak_clone(cleaned)
                 return
@@ -435,10 +568,7 @@ class LocalTTS:
                 if idx == 0:
                     pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
                 try:
-                    AUDIO_BUS.schedule_playback_envelope(pcm, sr, source="tts")
-                    sd.play(pcm, samplerate=sr, device=self.output_device, blocking=True)
+                    self._play_pcm24k(pcm, sr)
                 except Exception as exc:
                     logger.error("Error reproduciendo voz TTS: %s", exc)
                     break
-                finally:
-                    AUDIO_BUS.clear_playback()

@@ -70,7 +70,20 @@ from jarvis.ui.orb import FloatingOrbWidget
 from jarvis.ui.pilot_hud import PilotHudOverlay
 from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
 from jarvis.ui.win_dnd import Win32DropTarget
+from jarvis.core.phone_link import (
+    create_or_rotate_phone_key,
+    detect_lan_ips,
+    get_phone_pairing_key,
+    unpair_all_phones,
+)
 from jarvis.voice.audio import list_audio_devices, record_command
+from jarvis.voice.character_voices import (
+    CHARACTER_PRESETS,
+    enroll_custom_kokoro_voice,
+    infer_active_character_key,
+    is_kokoro_tuner_installed,
+    list_all_kokoro_voice_options,
+)
 from jarvis.voice.speaker_verify import clear_owner_voiceprint, enroll_owner_voiceprint, load_owner_voiceprint
 from jarvis.voice.tts import is_xtts_installed, list_cloned_voices
 from jarvis.voice.tts_installer import (
@@ -2359,20 +2372,55 @@ class JarvisChatWindow:
 
         self._make_soft_btn(c_id, "Aplicar nombre y wake words", self._apply_identity_settings).pack(fill=tk.X)
 
+        # Voces de Personajes Icónicos en Español Latino (1 Clic)
+        c_char = self._make_card(
+            f,
+            "Personajes icónicos · Español Latino (1 clic)",
+            info="Voces neuronales clonadas en 24 kHz (Kokoro ONNX 100% offline, calidad rival de Edge): Ultrón, Jarvis, Viernes/Friday, Cortana/Joyeuse/El Arma y CIRC.",
+        )
+        self._char_label_to_key = {p.display_name: k for k, p in CHARACTER_PRESETS.items()}
+        cur_ckey = infer_active_character_key(self.app.config.voice.tts.kokoro_voice, self.assistant_name) or "char_jarvis"
+        self.char_preset_var = tk.StringVar(value=CHARACTER_PRESETS[cur_ckey].display_name)
+        char_cb = ttk.Combobox(
+            c_char,
+            textvariable=self.char_preset_var,
+            values=[p.display_name for p in CHARACTER_PRESETS.values()],
+            state="readonly",
+        )
+        char_cb.pack(fill=tk.X, pady=(2, 5))
+        self.char_sync_id_var = tk.BooleanVar(value=False)
+        _ModernToggle(
+            c_char,
+            "Cambiar también nombre y wake words al personaje",
+            self.char_sync_id_var,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 5))
+        char_btn_row = tk.Frame(c_char, bg=BG_SURFACE)
+        char_btn_row.pack(fill=tk.X)
+        self._make_primary_btn(char_btn_row, "⚡ Activar personaje", self._apply_character_voice_preset, padx=8, pady=4).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
+        )
+        self._make_soft_btn(char_btn_row, "▶ Probar", self._test_selected_character_async, padx=10, pady=4).pack(
+            side=tk.RIGHT, padx=(3, 0)
+        )
+
         # Motor TTS
         c_tts = self._make_card(
             f,
-            "Motor de voz (TTS — 5 motores)",
-            info="Kokoro, Piper y Clonación XTTS-v2 son 100% locales offline; SAPI usa voces de Windows; Edge TTS requiere internet.",
+            "Motor de voz (TTS — 7 motores)",
+            info="kokoro (+ 5 personajes y clones ONNX) y piper son 100% offline en CPU; edge = neural Microsoft; elevenlabs / openai_tts = opt-in por variable de entorno con fallback local.",
         )
         self._make_label_with_info(
             c_tts,
             "Motor",
-            "kokoro = más natural offline | piper = ultraligero CPU | sapi = nativo Windows | edge = neural Microsoft.",
+            "kokoro = máxima calidad offline (personajes + 54 voces) | piper = ultraligero CPU | edge = neural Microsoft | elevenlabs / openai_tts = API opcional | sapi = Windows.",
         ).pack(anchor="w")
         self.tts_engine_var = tk.StringVar()
         eng_combo = ttk.Combobox(
-            c_tts, textvariable=self.tts_engine_var, values=["kokoro", "piper", "sapi", "edge", "clone"], state="readonly"
+            c_tts,
+            textvariable=self.tts_engine_var,
+            values=["kokoro", "piper", "edge", "sapi", "elevenlabs", "openai_tts", "clone"],
+            state="readonly",
         )
         eng_combo.pack(fill=tk.X, pady=(2, 5))
         eng_combo.bind("<<ComboboxSelected>>", self._on_tts_engine_changed)
@@ -2406,8 +2454,28 @@ class JarvisChatWindow:
         ).pack(anchor="w")
         self.tts_vol_var = tk.DoubleVar()
         _ModernSlider(c_tts, self.tts_vol_var, from_=0.1, to=1.5, resolution=0.05, fmt="{:.2f}", bg=BG_SURFACE).pack(
-            fill=tk.X, pady=(0, 6)
+            fill=tk.X, pady=(0, 5)
         )
+
+        self.char_fx_var = tk.BooleanVar(value=bool(getattr(self.app.config.voice.tts, "character_fx", True)))
+        self._make_toggle_with_info(
+            c_tts,
+            "Masterización sci-fi sutil del personaje",
+            self.char_fx_var,
+            "Añade el matiz acústico real de cada personaje (resonancia metálica sutil en Ultrón, intercomunicador en Jarvis/Viernes, brillo holográfico Halo en Cortana/CIRC).",
+            command=self._save_voice_toggles_quick,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 3))
+
+        self.cont_follow_var = tk.BooleanVar(value=bool(getattr(self.app.config.voice.wake_word, "continuous_followup", True)))
+        self._make_toggle_with_info(
+            c_tts,
+            "Conversación continua en repreguntas",
+            self.cont_follow_var,
+            "Cuando el asistente termina su respuesta por voz haciéndote una pregunta ('?'), mantiene el micrófono atento 5 s para tu respuesta sin obligarte a repetir la wake word.",
+            command=self._save_voice_toggles_quick,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 6))
 
         self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X, pady=(0, 3))
         self._make_btn(c_tts, "🎙 Clonar / Importar mi voz...", self._open_voice_clone_dialog).pack(fill=tk.X)
@@ -2775,6 +2843,16 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
         ).pack(anchor="w", pady=(4, 0))
 
+        self.adhd_var = tk.BooleanVar(value=bool(getattr(self.app.config.ui, "adhd_focus_mode", False)))
+        self._make_toggle_with_info(
+            c_stat,
+            "Modo Enfoque / TDAH (Un paso a la vez)",
+            self.adhd_var,
+            "Accesibilidad estilo OpenUltron: responde siempre con el siguiente paso inmediato primero, en frases cortas y un paso a la vez.",
+            command=self._toggle_adhd_focus_ui,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(4, 0))
+
         c_hk = self._make_card(
             f,
             "Atajos globales de teclado",
@@ -2839,6 +2917,9 @@ class JarvisChatWindow:
             command=self._toggle_api_server_ui,
             bg=BG_SURFACE,
         ).pack(anchor="w")
+        self._make_soft_btn(
+            c_api, "📱 Vincular mi teléfono (HUD Móvil con clave)...", self._open_phone_link_dialog
+        ).pack(fill=tk.X, pady=(6, 0))
 
         c_acts = self._make_card(f, "Acciones rápidas")
         self._make_primary_btn(
@@ -4010,19 +4091,67 @@ class JarvisChatWindow:
         def _import_wav() -> None:
             path = filedialog.askopenfilename(
                 parent=win,
-                title="Seleccionar muestra de voz (.wav)",
-                filetypes=[("Audio WAV", "*.wav"), ("Todos", "*.*")],
+                title="Seleccionar muestra de voz (.wav / .mp3 / .m4a)",
+                filetypes=[("Audio de voz", "*.wav *.mp3 *.m4a *.ogg *.flac"), ("Todos", "*.*")],
             )
             if not path:
                 return
             src = Path(path)
             raw_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", cname_var.get().strip().lower()).strip("_") or src.stem
-            dest = custom_dir / f"{raw_name}.wav"
+            dest = custom_dir / f"{raw_name}{src.suffix.lower() or '.wav'}"
             shutil.copy2(src, dest)
             saved_txt = _save_optional_transcript(dest, "import")
             extra = " + transcripción .txt" if saved_txt else ""
-            clone_log_lbl.config(text=f"✓ Importada: {dest.name}{extra}", fg=GREEN)
+            clone_log_lbl.config(
+                text=f"✓ Importada: {dest.name}{extra}. Pulsa '⚡ Clonar en Kokoro ONNX' abajo para activarla en 1 seg.",
+                fg=GREEN,
+            )
             _refresh_cloned_list()
+
+        def _clone_into_kokoro_onnx() -> None:
+            raw_name = re.sub(r"[^a-zA-Z0-9_-]+", "_", cname_var.get().strip().lower()).strip("_") or "mi_voz"
+            items = sorted(p for p in custom_dir.iterdir() if p.suffix.lower() in (".wav", ".mp3", ".m4a", ".ogg", ".flac"))
+            sel = c_list.curselection()
+            if sel and sel[0] < len(items):
+                src_audio = items[sel[0]]
+            elif (custom_dir / f"{raw_name}.wav").exists():
+                src_audio = custom_dir / f"{raw_name}.wav"
+            elif items:
+                src_audio = items[0]
+            else:
+                clone_log_lbl.config(text="⚠ Primero graba 12–15 s o importa un archivo de audio arriba.", fg=ACCENT_TEXT)
+                return
+
+            kokoro_clone_btn.config(state=tk.DISABLED, text="Clonando en ONNX...")
+            clone_log_lbl.config(text=f"⚡ Clonando '{src_audio.name}' en Kokoro-82M ONNX (sin PyTorch)...", fg=BLUE_INFO)
+
+            def _w() -> None:
+                ok_c, pack_key, msg_c = enroll_custom_kokoro_voice(
+                    src_audio,
+                    raw_name,
+                    progress_cb=lambda m: win.winfo_exists() and win.after(0, lambda: clone_log_lbl.config(text=m, fg=BLUE_INFO)),
+                )
+
+                def _done() -> None:
+                    if not win.winfo_exists():
+                        return
+                    kokoro_clone_btn.config(state=tk.NORMAL, text="⚡ Clonar en Kokoro ONNX (1 s · Sin PyTorch)")
+                    clone_log_lbl.config(text=msg_c, fg=GREEN if ok_c else RED)
+                    if ok_c:
+                        self.tts_engine_var.set("kokoro")
+                        self.app.config.voice.tts.engine = "kokoro"
+                        self.app.config.voice.tts.kokoro_voice = pack_key
+                        self._refresh_voice_key_options()
+                        self.voice_key_var.set(pack_key)
+                        if self.app.tts is not None:
+                            self.app.tts.config = self.app.config.voice.tts
+                            self.app.tts.reset_engine()
+                        save_config(self.app.config, self.config_path)
+                        self._log_console(msg_c, "ok")
+
+                win.after(0, _done)
+
+            threading.Thread(target=_w, daemon=True).start()
 
         def _use_selected_clone() -> None:
             items = list_cloned_voices()
@@ -4053,8 +4182,19 @@ class JarvisChatWindow:
         rec_guided_btn.pack(side=tk.LEFT, padx=(0, 4))
         rec_tr_btn = self._make_btn(act_row, "📝 + Transcripción (15 s)", lambda: _record_sample(15, "con texto"), padx=8, pady=4)
         rec_tr_btn.pack(side=tk.LEFT, padx=(0, 4))
-        self._make_btn(act_row, "📂 .wav", _import_wav, padx=8, pady=4).pack(side=tk.LEFT, padx=(0, 4))
-        self._make_soft_btn(act_row, "✓ Usar", _use_selected_clone, padx=9, pady=4).pack(side=tk.RIGHT)
+        self._make_btn(act_row, "📂 Audio", _import_wav, padx=8, pady=4).pack(side=tk.LEFT, padx=(0, 4))
+        self._make_soft_btn(act_row, "✓ Usar XTTS", _use_selected_clone, padx=8, pady=4).pack(side=tk.RIGHT)
+
+        kokoro_bar = tk.Frame(form, bg=BG_SURFACE)
+        kokoro_bar.pack(fill=tk.X, padx=12, pady=(0, 8))
+        kokoro_clone_btn = self._make_primary_btn(
+            kokoro_bar,
+            "⚡ Clonar en Kokoro ONNX (1 s · Sin PyTorch · Recomendado CPU y GPU)",
+            _clone_into_kokoro_onnx,
+            padx=10,
+            pady=5,
+        )
+        kokoro_clone_btn.pack(fill=tk.X)
         _refresh_cloned_list()
 
         # ---------------- TAB 2: Voz propia Piper (.onnx + .json) ----------------
@@ -4174,7 +4314,7 @@ class JarvisChatWindow:
         status_var = tk.StringVar(value="Todas")
 
         for lbl, var, vals, wd in (
-            ("REGIÓN / IDIOMA", region_var, ("Todas", "Kokoro", "México", "España", "Argentina", "Inglés", "Portugués", "Francés", "Italiano", "Alemán"), 14),
+            ("REGIÓN / IDIOMA", region_var, ("Todas", "Personajes", "Kokoro", "México", "España", "Argentina", "Inglés", "Portugués", "Francés", "Italiano", "Alemán"), 14),
             ("ESTADO", status_var, ("Todas", "Instaladas", "No instaladas"), 14),
         ):
             grp = tk.Frame(vbar, bg=BG_CANVAS)
@@ -7876,9 +8016,16 @@ class JarvisChatWindow:
         eng = (self.tts_engine_var.get() or "kokoro").strip().lower()
         t = self.app.config.voice.tts
         if eng == "kokoro":
-            self.voice_sel_lbl.config(text="Voz Kokoro (español)")
-            self.voice_key_combo["values"] = ["em_alex", "ef_dora", "em_santa", "af_heart", "am_michael"]
-            self.voice_key_var.set(t.kokoro_voice)
+            self.voice_sel_lbl.config(text="Voz Kokoro (5 personajes + clones ONNX + español)")
+            raw_keys = list_all_kokoro_voice_options()
+            formatted = [
+                f"{k} — {CHARACTER_PRESETS[k].display_name}" if k in CHARACTER_PRESETS else k
+                for k in raw_keys
+            ]
+            self.voice_key_combo["values"] = formatted
+            cur = (t.kokoro_voice or "char_jarvis").split(" — ", 1)[0].strip()
+            disp = f"{cur} — {CHARACTER_PRESETS[cur].display_name}" if cur in CHARACTER_PRESETS else cur
+            self.voice_key_var.set(disp)
         elif eng == "piper":
             self.voice_sel_lbl.config(text="Voz Piper (.onnx local)")
             installed = list_installed_piper_voices() or [t.voice_model]
@@ -7893,8 +8040,22 @@ class JarvisChatWindow:
             self.voice_sel_lbl.config(text="Voz Edge Neural (requiere internet)")
             self.voice_key_combo["values"] = EDGE_SPANISH_VOICES
             self.voice_key_var.set(t.edge_voice)
+        elif eng == "elevenlabs":
+            self.voice_sel_lbl.config(text=f"ElevenLabs Voice ID (usa {t.elevenlabs_api_key_env})")
+            self.voice_key_combo["values"] = [
+                "JBFqnCBsd6RMkjVDRZzb",
+                "pNInz6obpgDQGcFmaJgB",
+                "EXAVITQu4vr4xnSDxMaL",
+                "21m00Tcm4TlvDq8ikWAM",
+                "ErXwobaYiN019PkySvjV",
+            ]
+            self.voice_key_var.set(t.elevenlabs_voice_id or "JBFqnCBsd6RMkjVDRZzb")
+        elif eng == "openai_tts":
+            self.voice_sel_lbl.config(text=f"Voz OpenAI / Fish / Kokoro-FastAPI ({t.openai_tts_base_url})")
+            self.voice_key_combo["values"] = ["onyx", "alloy", "nova", "shimmer", "echo", "fable", "coral", "sage"]
+            self.voice_key_var.set(t.openai_tts_voice or "onyx")
         elif eng == "clone":
-            self.voice_sel_lbl.config(text="Voz clonada (.wav en models/voices_custom/)")
+            self.voice_sel_lbl.config(text="Voz clonada XTTS-v2 (.wav en models/voices_custom/)")
             cloned = list_cloned_voices() or ["(Sin muestras — pulsa Clonar / Importar)"]
             self.voice_key_combo["values"] = cloned
             self.voice_key_var.set(t.clone_ref_wav if t.clone_ref_wav in cloned else cloned[0])
@@ -8076,6 +8237,167 @@ class JarvisChatWindow:
         except Exception as exc:
             messagebox.showerror("Error en configuración", str(exc), parent=self.root)
 
+    def _save_voice_toggles_quick(self) -> None:
+        self.app.config.voice.tts.character_fx = bool(self.char_fx_var.get())
+        self.app.config.voice.wake_word.continuous_followup = bool(self.cont_follow_var.get())
+        if self.app.tts is not None:
+            self.app.tts.config = self.app.config.voice.tts
+        save_config(self.app.config, self.config_path)
+        self._log_console(
+            f"✓ Ajustes de voz guardados: masterización_personaje={self.app.config.voice.tts.character_fx} | "
+            f"conversación_continua={self.app.config.voice.wake_word.continuous_followup}",
+            "ok",
+        )
+
+    def _apply_character_voice_preset(self) -> None:
+        lbl = self.char_preset_var.get()
+        ckey = self._char_label_to_key.get(lbl, "char_jarvis")
+        preset = CHARACTER_PRESETS[ckey]
+        v = self.app.config.voice
+        v.tts.engine = "kokoro"
+        v.tts.kokoro_voice = preset.key
+        v.tts.kokoro_speed = preset.default_speed
+        v.tts.edge_voice = preset.edge_voice
+        self.tts_engine_var.set("kokoro")
+        self.kokoro_speed_var.set(preset.default_speed)
+        self._refresh_voice_key_options()
+
+        if self.char_sync_id_var.get():
+            self.name_var.set(preset.character_name)
+            self.wake_words_var.set(", ".join(preset.wake_words))
+            self._apply_identity_settings()
+
+        if self.app.tts is not None:
+            self.app.tts.config = v.tts
+            self.app.tts.reset_engine()
+        save_config(self.app.config, self.config_path)
+        self._log_console(f"★ Voz de personaje activada: {preset.display_name} (100% offline 24 kHz).", "ok")
+
+    def _test_selected_character_async(self) -> None:
+        self._apply_character_voice_preset()
+        lbl = self.char_preset_var.get()
+        ckey = self._char_label_to_key.get(lbl, "char_jarvis")
+        preset = CHARACTER_PRESETS[ckey]
+        self._log_console(f"▶ Probando personaje: {preset.display_name}...", "info")
+        threading.Thread(
+            target=lambda: self._speak_text_worker(preset.sample_quote),
+            daemon=True,
+        ).start()
+
+    def _toggle_adhd_focus_ui(self) -> None:
+        on = bool(self.adhd_var.get())
+        self.app.config.ui.adhd_focus_mode = on
+        save_config(self.app.config, self.config_path)
+        self._log_console(
+            f"✓ Modo Enfoque / TDAH (Un paso a la vez): {'ACTIVADO' if on else 'desactivado'}.",
+            "ok",
+        )
+
+    def _open_phone_link_dialog(self) -> None:
+        """Vinculación criptográfica de teléfono + HUD Móvil local en Wi-Fi / Tailscale (estilo OpenUltron phone_link)."""
+        win = _DarkModal(self.root, f"Vincular Mi Teléfono — HUD Móvil Local ({self.assistant_name})", width=680, height=470)
+        hdr_rc = _RoundedCard(win, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        hdr_rc.pack(side=tk.TOP, fill=tk.X, padx=16, pady=(12, 0))
+        hdr = hdr_rc.body
+        tk.Label(hdr, text="📱 Vincular Teléfono — HUD Móvil Web 100% Privado", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=14, pady=(8, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Controla tu asistente por voz o chat desde tu móvil en la misma red Wi-Fi o Tailscale. Cero nube: exige clave criptográfica de 256 bits.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=14, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "Cerrar", win.close_animated).pack(side=tk.RIGHT)
+
+        body_rc = _RoundedCard(win, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=4, expand_height=True)
+        body_rc.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        body = body_rc.body
+
+        pl_var = tk.BooleanVar(value=bool(getattr(self.app.config.api_server, "phone_link_enabled", False)))
+        url_wrap, url_box = self._make_scrollable_text(body, bg=BG_INPUT, fg=ACCENT_TEXT, font=("Consolas", 9), padx=10, pady=8, height=8)
+
+        def _refresh_links() -> str:
+            key = get_phone_pairing_key()
+            port = int(self.app.config.api_server.port or 8765)
+            ips = detect_lan_ips()
+            lines = []
+            if not pl_var.get() or not key:
+                lines.append("Estado: Vinculación móvil DESACTIVADA (servidor restringido a 127.0.0.1 loopback).")
+                lines.append("\nPulsa '🔑 Generar clave y activar HUD Móvil' para obtener tu enlace privado.")
+            else:
+                lines.append(f"Estado: ACTIVO en puerto {port} (protegido con data/phone_pair.key)\n")
+                lines.append("Abre cualquiera de estos enlaces en el navegador de tu teléfono (misma Wi-Fi / Tailscale):")
+                for ip in (ips or ["<IP_LOCAL_DE_TU_PC>"]):
+                    lines.append(f"  http://{ip}:{port}/hud?key={key}")
+                lines.append(f"\nPrueba local en este PC:\n  http://127.0.0.1:{port}/hud?key={key}")
+            txt = "\n".join(lines)
+            url_box.config(state=tk.NORMAL)
+            url_box.delete("1.0", tk.END)
+            url_box.insert("1.0", txt)
+            url_box.config(state=tk.DISABLED)
+            return txt
+
+        def _pair_now() -> None:
+            key = create_or_rotate_phone_key()
+            pl_var.set(True)
+            cfg = self.app.config.api_server
+            cfg.enabled = True
+            cfg.phone_link_enabled = True
+            self.api_toggle_var.set(True)
+            save_config(self.app.config, self.config_path)
+            self.app.stop_api_server()
+            ok, msg = self.app.start_api_server()
+            self.api_status_lbl.config(text=f"ON+Móvil :{cfg.port}" if ok else "Error", fg=GREEN if ok else RED)
+            _refresh_links()
+            ips = detect_lan_ips()
+            if ips:
+                first_url = f"http://{ips[0]}:{cfg.port}/hud?key={key}"
+                self.root.clipboard_clear()
+                self.root.clipboard_append(first_url)
+                st_lbl.config(text="✓ Clave creada y enlace copiado al portapapeles.", fg=GREEN)
+            else:
+                st_lbl.config(text=f"✓ HUD Móvil activo ({msg}).", fg=GREEN)
+
+        def _unpair_all() -> None:
+            unpair_all_phones()
+            pl_var.set(False)
+            cfg = self.app.config.api_server
+            cfg.phone_link_enabled = False
+            cfg.host = "127.0.0.1"
+            save_config(self.app.config, self.config_path)
+            self.app.stop_api_server()
+            if cfg.enabled:
+                ok, _ = self.app.start_api_server()
+                self.api_status_lbl.config(text=f"ON :{cfg.port}" if ok else "Inactivo", fg=GREEN if ok else FG_MUTED)
+            _refresh_links()
+            st_lbl.config(text="🔒 Todos los teléfonos desvinculados (clave revocada).", fg=ACCENT_TEXT)
+
+        top_btns = tk.Frame(body, bg=BG_SURFACE)
+        top_btns.pack(fill=tk.X, padx=10, pady=(10, 8))
+        self._make_primary_btn(top_btns, "🔑 Generar clave y activar HUD Móvil", _pair_now, padx=10, pady=5).pack(
+            side=tk.LEFT, padx=(0, 6)
+        )
+        self._make_btn(
+            top_btns,
+            "🔒 Desvincular todos los teléfonos",
+            _unpair_all,
+            bg=RED_SOFT,
+            fg="#fda4af",
+            hover_bg=RED_HOVER,
+            border_color="#5b1f2d",
+            padx=10,
+            pady=5,
+        ).pack(side=tk.RIGHT)
+        url_wrap.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 10))
+        _refresh_links()
+
     def _apply_voice_settings(self) -> None:
         try:
             v = self.app.config.voice
@@ -8083,7 +8405,8 @@ class JarvisChatWindow:
             v.tts.engine = eng
             key = self.voice_key_var.get().strip()
             if eng == "kokoro":
-                v.tts.kokoro_voice = key or "em_alex"
+                clean_k = key.split(" — ", 1)[0].strip() if " — " in key else (key or "char_jarvis")
+                v.tts.kokoro_voice = clean_k
                 if not self.app.config.resolve_path(v.tts.kokoro_model).exists():
                     self._open_voice_manager_dialog()
                     return
@@ -8098,6 +8421,10 @@ class JarvisChatWindow:
                 v.tts.sapi_voice = "" if key.startswith("(") else key
             elif eng == "edge":
                 v.tts.edge_voice = key or "es-MX-JorgeNeural"
+            elif eng == "elevenlabs":
+                v.tts.elevenlabs_voice_id = key or "JBFqnCBsd6RMkjVDRZzb"
+            elif eng == "openai_tts":
+                v.tts.openai_tts_voice = key or "onyx"
             elif eng == "clone":
                 if not key or key.startswith("(") or not self.app.config.resolve_path(key).exists():
                     self._open_voice_clone_dialog()
@@ -8106,6 +8433,8 @@ class JarvisChatWindow:
 
             v.tts.kokoro_speed = float(self.kokoro_speed_var.get())
             v.tts.volume = float(self.tts_vol_var.get())
+            v.tts.character_fx = bool(self.char_fx_var.get())
+            v.wake_word.continuous_followup = bool(self.cont_follow_var.get())
 
             mic_sel = self.mic_combo_var.get()
             v.input_device = None if not mic_sel or mic_sel.startswith("Predeterminado") else int(mic_sel.split("]", 1)[0].lstrip("["))
@@ -8119,7 +8448,7 @@ class JarvisChatWindow:
 
             save_config(self.app.config, self.config_path)
             self._log_console(
-                f"Voz guardada: motor={eng}, voz={key}, vel={v.tts.kokoro_speed:.2f}, vol={v.tts.volume:.2f}",
+                f"Voz guardada: motor={eng}, voz={key.split(' — ', 1)[0]}, vel={v.tts.kokoro_speed:.2f}, vol={v.tts.volume:.2f}",
                 "ok",
             )
         except Exception as exc:
@@ -8129,8 +8458,13 @@ class JarvisChatWindow:
         self._apply_voice_settings()
         self._log_console("Probando voz actual...", "info")
         name = self.assistant_name
+        ckey = infer_active_character_key(
+            self.app.config.voice.tts.kokoro_voice if self.app.config.voice.tts.engine == "kokoro" else self.app.config.voice.tts.voice_model,
+            name,
+        )
+        sample = CHARACTER_PRESETS[ckey].sample_quote if ckey in CHARACTER_PRESETS else f"Hola, soy {name}. La voz está configurada y lista."
         threading.Thread(
-            target=lambda: self._speak_text_worker(f"Hola, soy {name}. La voz está configurada y lista."),
+            target=lambda: self._speak_text_worker(sample),
             daemon=True,
         ).start()
 

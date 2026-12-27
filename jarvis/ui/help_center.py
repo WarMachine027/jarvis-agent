@@ -153,23 +153,40 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- VOZ Y CLONACIÓN ---
     QAEntry(
         category="Voz y Clonación",
-        question="¿Cuáles voces funcionan 100% sin internet y suenan más humanas?",
+        question="¿Cómo activo las 5 voces icónicas en Español Latino (Ultrón, Jarvis, Viernes, Cortana / El Arma y CIRC)?",
         answer=(
-            "• `kokoro` (Kokoro-82M ONNX): la calidad más natural y expresiva 100% offline (`ef_dora`, `em_alex`, `em_santa`).\n"
-            "• `piper`: voces neuronales ultraligeras ideales para portátiles CPU (`es_MX-claude-high`, `es_AR-daniela-high`, `es_ES-davefx-medium`, `es_MX-ald-x_low`).\n"
-            "• `sapi`: voces integradas de Windows 11 (cero consumo extra).\n"
-            "• `edge`: voces neuronales de Microsoft en la nube; suenan excelente pero requieren internet porque se sintetizan en servidores de Microsoft."
+            "En la pestaña «Voz → Personajes icónicos · Español Latino (1 clic)» vienen incluidas de fábrica y funcionan **100% sin internet** en calidad 24 kHz rival de Edge:\n"
+            "• ★ Ultrón (Moisés Palacios · Español Latino)\n"
+            "• ★ Jarvis (Clásico Iron Man · Español Latino)\n"
+            "• ★ Viernes / Friday (MCU · Español Latino)\n"
+            "• ★ Cortana / Joyeuse / El Arma (Halo 4 + Halo Infinite Español Latino)\n"
+            "• ★ CIRC (Halo Infinite · Español Latino)\n"
+            "Elige cualquiera en el desplegable, marca opcionalmente «Cambiar también nombre y wake words al personaje» y pulsa «⚡ Activar personaje» o «▶ Probar»."
+        ),
+        action_key="tab_voice",
+        action_label="Elegir voz de personaje →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
+        question="¿Cuáles motores de voz incluye el proyecto (7 motores) y cuáles funcionan sin internet?",
+        answer=(
+            "• `kokoro` (Kokoro-82M ONNX 24 kHz, 100% offline): calidad humana rival de Edge con los 5 personajes clonados, tus propios clones ONNX y 54 voces base.\n"
+            "• `piper` (100% offline, ultraligero CPU): incluye voces entrenadas dedicadas como Cortana Halo Infinite Latino (19,669 épocas High), Darkred, Veritasium Latino, Laura v2, Sorah v2 y Claude High.\n"
+            "• `edge` (Microsoft Edge Neural `>=7.4.3`, requiere internet): 50+ voces neuronales de toda Hispanoamérica con caída automática a Kokoro si se va el internet.\n"
+            "• `elevenlabs` y `openai_tts` (opcionales *opt-in* por variable de entorno `JARVIS_ELEVENLABS_API_KEY` / `JARVIS_OPENAI_API_KEY`, compatibles también con Fish Audio y Kokoro-FastAPI local).\n"
+            "• `sapi` (voces nativas de Windows 11) y `clone` (Coqui XTTS-v2 opcional para GPU)."
         ),
         action_key="open_voices",
         action_label="Instalar / Probar Voces →",
     ),
     QAEntry(
         category="Voz y Clonación",
-        question="¿Cómo clono mi propia voz o importo una voz personalizada con buenos resultados?",
+        question="¿Cómo clono mi propia voz en 1 segundo en un portátil sin PyTorch ni GPU?",
         answer=(
             "En la pestaña «Voz» pulsa «🎙 Clonar / Importar mi voz...»:\n"
-            "• Consejo clave para clonar: graba de 12 a 20 segundos en una habitación silenciosa, a ~15 cm del micrófono, leyendo el texto fonético sugerido con entonación natural y escribiendo la transcripción exacta.\n"
-            "• Si usas un portátil sin GPU NVIDIA, elige importar una voz `.onnx` de Piper (pesa ~60 MB y habla al instante sin requerir PyTorch)."
+            "1. Graba 12–15 segundos con «📖 Texto guiado (15 s)» o importa cualquier audio (`.wav`, `.mp3`, `.m4a`).\n"
+            "2. Pulsa el botón principal «⚡ Clonar en Kokoro ONNX (1 s · Sin PyTorch)».\n"
+            "El adaptador ONNX local analiza tu timbre, tono F0 y cadencia y genera tu voz `custom_<nombre>` de 24 kHz al instante sin instalar gigabytes de PyTorch."
         ),
         action_key="open_clone",
         action_label="Abrir Clonador de Voz →",
@@ -386,13 +403,14 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Ingeniería, Código y API Local",
-        question="¿Cómo conecto VS Code, Continue o mis propios scripts Python al Servidor API Local del asistente?",
+        question="¿Cómo vinculo mi teléfono para usar el HUD Móvil privado en mi Wi-Fi o Tailscale?",
         answer=(
-            "En la pestaña «Sistema → Servidor API Local (OpenAI-compatible)» activa el servidor (escucha exclusivamente en `http://127.0.0.1:8765` por seguridad, nunca expuesto a tu red Wi-Fi).\n"
-            "Expone `/health`, `/v1/models` y `/v1/chat/completions` (con streaming SSE) para usar a tu asistente con todas sus herramientas desde cualquier cliente compatible con OpenAI."
+            "En la pestaña «Sistema → Servidor API local» pulsa «📱 Vincular mi teléfono (HUD Móvil con clave)...» → «🔑 Generar clave y activar HUD Móvil».\n"
+            "• Crea una clave criptográfica local de 256 bits (`data/phone_pair.key`) y copia un enlace privado `http://<TU_IP>:8765/hud?key=...` para abrirlo en el navegador de tu teléfono sin instalar APKs ni pasar por servidores en la nube.\n"
+            "• Pulsa «🔒 Desvincular todos los teléfonos» cuando quieras revocar el acceso al instante."
         ),
         action_key="tab_sys",
-        action_label="Configurar Servidor API Local →",
+        action_label="Vincular teléfono →",
     ),
 
     # --- SOLUCIÓN DE ERRORES ---

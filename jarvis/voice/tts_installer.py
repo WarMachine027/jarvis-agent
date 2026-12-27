@@ -30,6 +30,35 @@ class VoiceCatalogItem:
 
 
 _HF_PIPER = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
+_HF_HIRCOIR_MODELS = "https://huggingface.co/HirCoir/tts.hircoir.eu.org.models/resolve/main"
+_HF_HIRCOIR_SPACE = "https://huggingface.co/spaces/HirCoir/Piper-TTS-Spanish/resolve/main"
+
+
+def _custom_piper_item(
+    item_id: str,
+    label: str,
+    lang: str,
+    region: str,
+    quality: str,
+    size_mb: str,
+    base_url_no_ext: str,
+    local_name: str,
+) -> VoiceCatalogItem:
+    return VoiceCatalogItem(
+        id=item_id,
+        engine="piper",
+        label=label,
+        lang=lang,
+        size_mb=size_mb,
+        offline=True,
+        files=[
+            (f"{base_url_no_ext}.onnx?download=true", f"models/piper/{local_name}.onnx"),
+            (f"{base_url_no_ext}.onnx.json?download=true", f"models/piper/{local_name}.onnx.json"),
+        ],
+        voice_key=f"models/piper/{local_name}.onnx",
+        region=region,
+        quality=quality,
+    )
 
 
 def _piper_item(
@@ -60,11 +89,11 @@ def _piper_item(
 
 
 VOICE_CATALOG: list[VoiceCatalogItem] = [
-    # --- Kokoro-82M v1.0 (multivoz en un solo paquete) ---
+    # --- Kokoro-82M v1.0 + 5 Personajes Icónicos en Español Latino ---
     VoiceCatalogItem(
         id="kokoro_base",
         engine="kokoro",
-        label="Kokoro-82M v1.0 (multivoz: em_alex, ef_dora, em_santa, af_heart, am_michael)",
+        label="★ Kokoro-82M v1.0 + 5 Personajes Español Latino (Ultrón, Jarvis, Viernes, Cortana/El Arma, CIRC + 54 voces)",
         lang="es / en",
         size_mb="~120 MB",
         offline=True,
@@ -78,9 +107,122 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
                 "models/kokoro/voices-v1.0.bin",
             ),
         ],
-        voice_key="em_alex",
-        region="Kokoro",
-        quality="Muy alta",
+        voice_key="char_jarvis",
+        region="Personajes",
+        quality="Rival de Edge (24 kHz)",
+    ),
+    VoiceCatalogItem(
+        id="kokoro_tuner_onnx",
+        engine="kokoro",
+        label="⚡ Clonador Instantáneo ONNX para Kokoro (clona tu voz en 1 s en CPU · Sin PyTorch)",
+        lang="es / multi",
+        size_mb="55 MB",
+        offline=True,
+        files=[
+            (
+                "https://huggingface.co/remsky/kokoro-inno-clone-tuner/resolve/v0.2.0-onnx/model.safetensors",
+                "models/kokoro_tuner/model.safetensors",
+            ),
+            (
+                "https://huggingface.co/remsky/kokoro-inno-clone-tuner/resolve/v0.2.0-onnx/model.onnx",
+                "models/kokoro_tuner/model.onnx",
+            ),
+        ],
+        voice_key="char_jarvis",
+        region="Personajes",
+        quality="Clonación Zero-Shot",
+    ),
+    # --- Piper · Personajes Entrenados y Voces Neurales Latinoamericanas ---
+    _custom_piper_item(
+        "piper_es_mx_cortana_high",
+        "Piper · ★ Cortana / Joyeuse / El Arma (Halo Infinite Español Latino · 19,669 épocas High)",
+        "es_MX", "Personajes", "Muy alta", "60 MB",
+        f"{_HF_HIRCOIR_SPACE}/es_MX-cortana-19669-epoch-high",
+        "es_MX-cortana-19669-epoch-high",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_cortana_ce",
+        "Piper · ★ Cortana Clásica CE (Halo Español Latino)",
+        "es_MX", "Personajes", "Alta", "60 MB",
+        "https://huggingface.co/HirCoir/piper-voice-es_MX-Cortana-CE-Legacy/resolve/main/es_MX-Cortana-CE-Legacy",
+        "es_MX-Cortana-CE-Legacy",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_darkred",
+        "Piper · ★ Darkred Grave (Español Latino profundo · estilo Ultrón en Piper)",
+        "es_MX", "Personajes", "Alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-Darkred",
+        "es_MX-Darkred",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_veritasium_high",
+        "Piper · ★ Veritasium Latino High (Español Latino cálido · estilo Jarvis en Piper)",
+        "es_MX", "Personajes", "Muy alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-Veritasium-high",
+        "es_MX-Veritasium-high",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_laura_v2",
+        "Piper · ★ Laura v2 High (Español Latino femenina natural · estilo Viernes en Piper)",
+        "es_MX", "Personajes", "Muy alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-laura_v2",
+        "es_MX-laura_v2",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_sorah_v2",
+        "Piper · ★ Sorah v2 High (Español Latino femenina brillante · estilo CIRC en Piper)",
+        "es_MX", "Personajes", "Muy alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-Sorah_V2",
+        "es_MX-Sorah_V2",
+    ),
+    _custom_piper_item(
+        "piper_en_us_jarvis_ucm",
+        "Piper · ★ Jarvis MCU High (Inglés UCM original Iron Man)",
+        "en_US", "Personajes", "Muy alta", "108 MB",
+        f"{_HF_HIRCOIR_SPACE}/en_us-jarvis_ucm-high",
+        "en_us-jarvis_ucm-high",
+    ),
+    _custom_piper_item(
+        "piper_en_gb_jarvis_high",
+        "Piper · ★ Jarvis Británico High (Inglés UK clásico)",
+        "en_GB", "Personajes", "Alta", "63 MB",
+        "https://huggingface.co/vishalrao8/piper-jarvis-high/resolve/main/en_GB-jarvis-high",
+        "en_GB-jarvis-high",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_doctops",
+        "Piper · DocTops (Español Latino, narrador grave de misterio)",
+        "es_MX", "México", "Alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-DocTops",
+        "es_MX-DocTops",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_emma_high",
+        "Piper · Emma High (Español Latino, femenina cálida y natural)",
+        "es_MX", "México", "Alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-emma-high",
+        "es_MX-emma-high",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_hircoir",
+        "Piper · HirCoir (Español México, masculina clara)",
+        "es_MX", "México", "Alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-HirCoir",
+        "es_MX-HirCoir",
+    ),
+    _custom_piper_item(
+        "piper_es_mx_nate",
+        "Piper · Nate (Español México, masculina dinámica)",
+        "es_MX", "México", "Alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_MX-Nate",
+        "es_MX-Nate",
+    ),
+    _custom_piper_item(
+        "piper_es_ar_elena",
+        "Piper · Elena Latino (Español Argentina, femenina nítida)",
+        "es_AR", "Argentina", "Alta", "60 MB",
+        f"{_HF_HIRCOIR_MODELS}/es_ARG-Elena",
+        "es_ARG-Elena",
     ),
     # --- Piper · Español México ---
     _piper_item(
@@ -381,6 +523,12 @@ def list_sapi_voices() -> list[str]:
 EDGE_SPANISH_VOICES = [
     "es-MX-JorgeNeural",
     "es-MX-DaliaNeural",
+    "es-MX-GerardoNeural",
+    "es-MX-CarlotaNeural",
+    "es-MX-LucianoNeural",
+    "es-MX-MarinaNeural",
+    "es-MX-RenataNeural",
+    "es-MX-YagoNeural",
     "es-CO-GonzaloNeural",
     "es-CO-SalomeNeural",
     "es-ES-AlvaroNeural",

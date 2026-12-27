@@ -31,6 +31,7 @@ from jarvis.tools.desktop import register_desktop_tools
 from jarvis.tools.engineering_utils import register_engineering_tools
 from jarvis.tools.files import register_file_tools
 from jarvis.tools.mcp_bridge import MCPBridge, register_mcp_meta_tools
+from jarvis.tools.openjarvis_dev import register_openjarvis_dev_tools
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.spotify import register_spotify_tools
 from jarvis.tools.system_power import register_system_power_tools
@@ -120,6 +121,7 @@ class JarvisApplication:
         register_browser_tools(self.registry, self.browser)
         register_file_tools(self.registry)
         register_engineering_tools(self.registry)
+        register_openjarvis_dev_tools(self.registry)
         register_web_and_search_tools(self.registry)
         register_system_power_tools(self.registry)
         register_memory_tools(self.registry, self.memory)
@@ -270,9 +272,9 @@ class JarvisApplication:
         caps = getattr(self.config, "capabilities", None)
         if caps is None:
             return True, ""
-        if tool_name == "run_powershell" and not caps.allow_powershell:
-            return False, "Permiso desactivado por el usuario: PowerShell (`allow_powershell=false`)."
-        if tool_name in ("write_text_file", "edit_text_file", "copy_or_move_file", "delete_file") and not caps.allow_file_write:
+        if tool_name in ("run_powershell", "run_python_sandbox") and not caps.allow_powershell:
+            return False, "Permiso desactivado por el usuario: PowerShell / Sandbox Python (`allow_powershell=false`)."
+        if tool_name in ("write_text_file", "edit_text_file", "apply_code_patch", "copy_or_move_file", "delete_file") and not caps.allow_file_write:
             return False, "Permiso desactivado por el usuario: escritura/borrado de archivos (`allow_file_write=false`)."
         if tool_name.startswith("desktop_") and not caps.allow_desktop_pilot:
             return False, "Permiso desactivado por el usuario: Modo Piloto de escritorio (`allow_desktop_pilot=false`)."
@@ -368,6 +370,7 @@ class JarvisApplication:
             host=cfg.host,
             port=cfg.port,
             api_key_env=cfg.api_key_env,
+            phone_link_enabled=bool(getattr(cfg, "phone_link_enabled", False)),
         )
         return self.api_server.start()
 
@@ -569,6 +572,40 @@ class JarvisApplication:
                 if self._pending_vram_unload:
                     self._pending_vram_unload = False
                     self.llm.unload_vram()
+
+                # Modo conversación continua / repregunta (OpenJarvis/OpenUltron): si terminó con '?' y está activo, escuchar respuesta directa sin repetir wake word
+                if (
+                    reply
+                    and "?" in reply[-90:]
+                    and getattr(self.config.voice.wake_word, "continuous_followup", True)
+                    and not getattr(self.config.ui, "silent_mode", False)
+                    and not self.state.should_stop
+                    and not self.state.is_paused
+                ):
+                    fw_sec = max(2.5, min(10.0, float(getattr(self.config.voice.wake_word, "followup_window_sec", 5.0))))
+                    self.state.set_state(AgentState.RECORDING, "Escuchando tu respuesta (conversación continua)...")
+                    time.sleep(0.14)
+                    follow_audio = record_command(
+                        sample_rate=self.config.voice.sample_rate,
+                        input_device=self.config.voice.input_device,
+                        rms_threshold=self.wake.current_rms_threshold,
+                        silence_duration_sec=min(1.4, self.config.voice.wake_word.silence_duration_sec),
+                        max_duration_sec=self.config.voice.wake_word.max_command_sec,
+                        initial_wait_sec=fw_sec,
+                    )
+                    if follow_audio.size > 0:
+                        follow_txt = self.stt.transcribe_pcm(follow_audio, sample_rate=self.config.voice.sample_rate)
+                        if follow_txt and len(follow_txt.strip()) >= 2 and not self.echo_filter.is_own_echo(follow_txt):
+                            logger.info("Seguimiento conversacional escuchado: %s", follow_txt)
+                            try:
+                                follow_reply = self.agent.run(follow_txt)
+                            finally:
+                                self.pilot_monitor.end_desktop_run()
+                            if follow_reply:
+                                self.echo_filter.remember_said(follow_reply)
+                                if not getattr(self.config.ui, "silent_mode", False):
+                                    self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
+                                    self.tts.speak(follow_reply)
 
         except Exception:
             logger.exception("Error fatal en el bucle de voz de Jarvis")

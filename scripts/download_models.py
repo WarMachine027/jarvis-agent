@@ -33,10 +33,17 @@ def main() -> None:
     for d in (kokoro_dir, piper_dir, oww_dir, whisper_dir):
         d.mkdir(parents=True, exist_ok=True)
 
-    # 1. Voz humana Kokoro-82M v1.0 ONNX (español em_alex / ef_dora, 24 kHz en CPU)
+    # 1. Voz humana Kokoro-82M v1.0 ONNX (+ 5 personajes clonados en jarvis/voice/presets/character_packs.npz, 24 kHz en CPU)
     kokoro_base = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
     download_file(f"{kokoro_base}/kokoro-v1.0.int8.onnx", kokoro_dir / "kokoro-v1.0.int8.onnx")
     download_file(f"{kokoro_base}/voices-v1.0.bin", kokoro_dir / "voices-v1.0.bin")
+
+    # 1b. Adaptador ONNX ligero de clonación Zero-Shot para Kokoro (~55 MB, sin PyTorch)
+    tuner_dir = MODELS_DIR / "kokoro_tuner"
+    tuner_dir.mkdir(parents=True, exist_ok=True)
+    tuner_base = "https://huggingface.co/remsky/kokoro-inno-clone-tuner/resolve/v0.2.0-onnx"
+    download_file(f"{tuner_base}/model.safetensors", tuner_dir / "model.safetensors")
+    download_file(f"{tuner_base}/model.onnx", tuner_dir / "model.onnx")
 
     # 2. Voz Piper TTS en español (respaldo ultraligero)
     base_piper = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high"

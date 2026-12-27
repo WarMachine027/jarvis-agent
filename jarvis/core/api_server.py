@@ -20,7 +20,10 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any, Optional
 
+from urllib.parse import parse_qs, urlparse
+
 from jarvis.core.engine import is_local_url
+from jarvis.core.phone_link import render_mobile_hud_html, verify_phone_key
 from jarvis.core.redact import redact_secrets
 from jarvis.core.telemetry import get_telemetry_summary
 
@@ -40,12 +43,14 @@ class LocalOpenAIAPIServer:
         port: int = 8765,
         api_key_env: str = "JARVIS_API_KEY",
         allow_remote: bool = False,
+        phone_link_enabled: bool = False,
     ) -> None:
         self.app = app
-        self.host = (host or "127.0.0.1").strip()
+        self.phone_link_enabled = bool(phone_link_enabled)
+        self.host = "0.0.0.0" if self.phone_link_enabled else (host or "127.0.0.1").strip()
         self.port = int(port or 8765)
         self.api_key_env = (api_key_env or "JARVIS_API_KEY").strip()
-        self.allow_remote = bool(allow_remote)
+        self.allow_remote = bool(allow_remote or self.phone_link_enabled)
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
 
@@ -57,14 +62,26 @@ class LocalOpenAIAPIServer:
     def base_url(self) -> str:
         return f"http://{self.host}:{self.port}"
 
-    def _is_authorized(self, auth_header: str) -> bool:
+    def _is_authorized(self, auth_header: str, client_ip: str = "127.0.0.1", query_key: str = "") -> bool:
+        is_loopback = client_ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+        supplied = ""
+        if auth_header.lower().startswith("bearer "):
+            supplied = auth_header[7:].strip()
+        elif query_key:
+            supplied = query_key.strip()
+
+        # Petición desde otro dispositivo (móvil en Wi-Fi / Tailscale): exige SIEMPRE phone_pair.key válida
+        if not is_loopback:
+            if not self.phone_link_enabled:
+                return False
+            return verify_phone_key(supplied)
+
         expected = os.environ.get(self.api_key_env, "").strip()
         if not expected:
             return True
-        if not auth_header.lower().startswith("bearer "):
+        if not supplied:
             return False
-        supplied = auth_header[7:].strip()
-        return hmac.compare_digest(supplied, expected)
+        return hmac.compare_digest(supplied, expected) or verify_phone_key(supplied)
 
     def start(self) -> tuple[bool, str]:
         if self.is_running:
@@ -95,15 +112,50 @@ class LocalOpenAIAPIServer:
                 self.end_headers()
                 self.wfile.write(raw)
 
+            def _send_html(self, code: int, html_doc: str) -> None:
+                raw = html_doc.encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _client_ip(self) -> str:
+                return str(self.client_address[0]) if self.client_address else "127.0.0.1"
+
+            def _query_key(self) -> str:
+                qs = parse_qs(urlparse(self.path).query)
+                vals = qs.get("key") or []
+                return vals[0] if vals else ""
+
             def _check_auth(self) -> bool:
-                if not parent._is_authorized(self.headers.get("Authorization", "")):
-                    self._send_json(401, {"error": {"message": "Unauthorized (Bearer token inválido).", "type": "auth_error"}})
+                hdr = self.headers.get("Authorization", "") or (
+                    f"Bearer {self.headers.get('X-Phone-Key', '')}" if self.headers.get("X-Phone-Key") else ""
+                )
+                if not parent._is_authorized(hdr, client_ip=self._client_ip(), query_key=self._query_key()):
+                    self._send_json(
+                        401,
+                        {"error": {"message": "No autorizado (clave de vinculación o Bearer token inválido).", "type": "auth_error"}},
+                    )
                     return False
                 return True
 
             def do_GET(self) -> None:  # noqa: N802
                 path = self.path.split("?", 1)[0].rstrip("/") or "/"
+                if path in ("/hud", "/mobile"):
+                    if not self._check_auth():
+                        return
+                    html_doc = render_mobile_hud_html(
+                        assistant_name=parent.app.config.identity.name,
+                        accent_hex=parent.app.config.theme.accent,
+                        model_name=parent.app.config.llm.model,
+                    )
+                    self._send_html(200, html_doc)
+                    return
                 if path == "/health":
+                    if self._client_ip() not in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and not self._check_auth():
+                        return
                     self._send_json(
                         200,
                         {
@@ -111,6 +163,7 @@ class LocalOpenAIAPIServer:
                             "assistant": parent.app.config.identity.name,
                             "model": parent.app.config.llm.model,
                             "engine_mode": getattr(getattr(parent.app.config, "engine", None), "mode", "local"),
+                            "phone_link_enabled": parent.phone_link_enabled,
                             "telemetry": get_telemetry_summary(),
                         },
                     )
