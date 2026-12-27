@@ -156,6 +156,7 @@ class LocalTTS:
         self._piper_voice = None
         self._donor_piper_cache: dict[str, object] = {}
         self._xtts_model = None
+        self.last_fallback_reason: Optional[str] = None
         self._lock = threading.Lock()
         self._stop_flag = threading.Event()
 
@@ -577,12 +578,15 @@ class LocalTTS:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
             tmp_mp3 = tf.name
         try:
-            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=7.0))
+            edge_timeout = max(18.0, float(getattr(self.config, "online_timeout_sec", 30.0) or 30.0))
+            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=edge_timeout))
             f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
             if f32.size > 0 and not self._stop_flag.is_set():
+                self.last_fallback_reason = None
                 pcm = self._apply_fx_and_gain(f32, 24000, voice_id)
                 self._play_pcm24k(pcm, 24000)
         except Exception as exc:
+            self.last_fallback_reason = f"Edge TTS falló o superó {edge_timeout:.0f}s ({type(exc).__name__}). Se usó la voz local de respaldo."
             logger.warning("Edge TTS falló (%s). Usando respaldo local offline (Kokoro/Piper/SAPI5)...", repr(exc))
             try:
                 self._speak_offline_fallback(text)
@@ -595,15 +599,21 @@ class LocalTTS:
                 pass
 
     def _speak_elevenlabs(self, text: str) -> None:
-        """Síntesis opt-in con ElevenLabs Multilingual v2 (usa variable de entorno; cae a Kokoro local si no hay clave o internet)."""
+        """Síntesis opt-in con ElevenLabs Multilingual v2 (usa variable de entorno; cae a voz local si no hay clave o red)."""
         import httpx
 
         key_env = (getattr(self.config, "elevenlabs_api_key_env", "JARVIS_ELEVENLABS_API_KEY") or "JARVIS_ELEVENLABS_API_KEY").strip()
         api_key = os.environ.get(key_env, "").strip()
         voice_id = (getattr(self.config, "elevenlabs_voice_id", "") or "JBFqnCBsd6RMkjVDRZzb").strip()
         model_id = (getattr(self.config, "elevenlabs_model_id", "") or "eleven_multilingual_v2").strip()
+        timeout_s = max(15.0, float(getattr(self.config, "online_timeout_sec", 30.0) or 30.0))
         if not api_key:
-            logger.warning("ElevenLabs seleccionado pero la variable '%s' está vacía; usando voz local Kokoro.", key_env)
+            self.last_fallback_reason = (
+                f"ElevenLabs requiere la variable de entorno '{key_env}' (actualmente vacía). "
+                f"Configúrala en PowerShell con: setx {key_env} \"TU_CLAVE\" y reinicia el asistente. "
+                "Se usó la voz local de respaldo."
+            )
+            logger.warning("%s", self.last_fallback_reason)
             self._speak_offline_fallback(text)
             return
 
@@ -619,16 +629,18 @@ class LocalTTS:
                     "model_id": model_id,
                     "voice_settings": {"stability": 0.48, "similarity_boost": 0.82},
                 },
-                timeout=10.0,
+                timeout=timeout_s,
             )
             resp.raise_for_status()
             Path(tmp_mp3).write_bytes(resp.content)
             f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
             if f32.size > 0 and not self._stop_flag.is_set():
+                self.last_fallback_reason = None
                 pcm = self._apply_fx_and_gain(f32, 24000, voice_id)
                 self._play_pcm24k(pcm, 24000)
         except Exception as exc:
-            logger.warning("ElevenLabs falló (%s); usando respaldo local Kokoro.", exc)
+            self.last_fallback_reason = f"ElevenLabs falló o superó {timeout_s:.0f}s ({exc}). Se usó la voz local de respaldo."
+            logger.warning("ElevenLabs falló (%s); usando respaldo local.", exc)
             self._speak_offline_fallback(text)
         finally:
             try:
@@ -646,9 +658,15 @@ class LocalTTS:
         voice = (getattr(self.config, "openai_tts_voice", "") or "onyx").strip()
         key_env = (getattr(self.config, "openai_tts_api_key_env", "") or "JARVIS_OPENAI_API_KEY").strip()
         api_key = os.environ.get(key_env, "").strip()
+        timeout_s = max(15.0, float(getattr(self.config, "online_timeout_sec", 30.0) or 30.0))
 
         if not api_key and not is_local_url(base_url):
-            logger.warning("OpenAI-TTS remoto sin variable '%s'; usando respaldo local Kokoro.", key_env)
+            self.last_fallback_reason = (
+                f"openai_tts remoto ({base_url}) requiere la variable de entorno '{key_env}' (actualmente vacía). "
+                f"Configúrala con: setx {key_env} \"TU_CLAVE\" y reinicia (o usa un servidor local como Kokoro-FastAPI en http://127.0.0.1:8880/v1). "
+                "Se usó la voz local de respaldo."
+            )
+            logger.warning("%s", self.last_fallback_reason)
             self._speak_offline_fallback(text)
             return
 
@@ -663,16 +681,18 @@ class LocalTTS:
                 f"{base_url}/audio/speech",
                 headers=headers,
                 json={"model": model, "voice": voice, "input": text, "response_format": "mp3", "speed": float(self.config.kokoro_speed)},
-                timeout=10.0,
+                timeout=timeout_s,
             )
             resp.raise_for_status()
             Path(tmp_mp3).write_bytes(resp.content)
             f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
             if f32.size > 0 and not self._stop_flag.is_set():
+                self.last_fallback_reason = None
                 pcm = self._apply_fx_and_gain(f32, 24000, voice)
                 self._play_pcm24k(pcm, 24000)
         except Exception as exc:
-            logger.warning("OpenAI-TTS falló (%s); usando respaldo local Kokoro.", exc)
+            self.last_fallback_reason = f"openai_tts falló o superó {timeout_s:.0f}s ({exc}). Se usó la voz local de respaldo."
+            logger.warning("OpenAI-TTS falló (%s); usando respaldo local.", exc)
             self._speak_offline_fallback(text)
         finally:
             try:
@@ -723,6 +743,7 @@ class LocalTTS:
 
         with self._lock:
             self._stop_flag.clear()
+            self.last_fallback_reason = None
             if self._active_engine == "sapi":
                 self._speak_sapi(cleaned)
                 return

@@ -69,6 +69,23 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- MODELOS E INFERENCIA ---
     QAEntry(
         category="Modelos e Inferencia",
+        question="¿Para qué sirve el Motor de Inferencia y qué hace cada ajuste (num_ctx, temperature, num_predict, keep_alive)?",
+        answer=(
+            "El Motor de Inferencia es el «cerebro» que ejecuta el modelo de lenguaje (LLM) para entenderte, razonar y decidir qué herramientas usar (abrir apps, leer archivos, buscar en web, etc.).\n"
+            "• `local`: ejecuta el modelo en TU PC con Ollama (privacidad total, 0% internet, 0% costo).\n"
+            "• `hybrid`: intenta usar un servidor OpenAI-compatible (LM Studio, llama.cpp, vLLM, NVIDIA NIM u OpenRouter) y si falla el internet o se agota la cuota, cae automáticamente a Ollama local.\n"
+            "• `openai_compat`: usa siempre el servidor OpenAI-compatible que pongas en URL OAI.\n"
+            "Ajustes clave:\n"
+            "• `num_ctx` (contexto): cuánta conversación/documentos recuerda a la vez (`4096` en portátil CPU, `12288+` en RTX 5070).\n"
+            "• `temperature` (creatividad): `0.15` = preciso y obediente con herramientas; `0.7` = más creativo.\n"
+            "• `num_predict` (largo máx.): cuántos tokens puede escribir por respuesta.\n"
+            "• `keep_alive`: cuánto tiempo deja el modelo en memoria tras usarlo (`25m` en portátil RAM para no recargarlo; `90s` en GPU para liberar VRAM rápido)."
+        ),
+        action_key="tab_model",
+        action_label="Abrir Motor de Inferencia →",
+    ),
+    QAEntry(
+        category="Modelos e Inferencia",
         question="¿Qué diferencia hay entre el modo 'local', 'hybrid' y 'openai_compat' en Motor de Inferencia?",
         answer=(
             "• `local` (Recomendado por privacidad): usa 100% Ollama en tu propio PC sin internet ni claves API.\n"
@@ -403,6 +420,21 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
+        question="¿Por qué cuando elijo `elevenlabs`, `openai_tts` o `edge` se escucha la voz anterior (respaldo local)?",
+        answer=(
+            "Si un motor de voz online no responde o le falta su clave de acceso, el asistente cae automáticamente a tu voz local para no dejarte en silencio (ahora muestra el aviso exacto en la consola inferior).\n"
+            "• **`elevenlabs` / `openai_tts`:** requieren que configures tu clave API en Windows (no se guarda en `config.yaml` por seguridad):\n"
+            "  - `setx JARVIS_ELEVENLABS_API_KEY \"tu_clave\"` (para ElevenLabs)\n"
+            "  - `setx JARVIS_OPENAI_API_KEY \"tu_clave\"` (para OpenAI-TTS)\n"
+            "  Luego reinicia el asistente para que Windows cargue la variable.\n"
+            "• **Alternativa local gratis sin clave para `openai_tts`:** apunta `openai_tts_base_url` en `config.yaml` a un servidor local compatible con `/audio/speech` (ej. Kokoro-FastAPI `http://127.0.0.1:8880/v1`, AllTalk o Fish Audio local).\n"
+            "• **Tiempo de espera (`online_timeout_sec`):** se amplió a `30 s` para ElevenLabs / OpenAI-TTS y mínimo `18 s` para Edge Neural."
+        ),
+        action_key="tab_voice",
+        action_label="Configurar Voces →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
         question="¿Cómo funcionan las voces RVC v2 de los actores reales (Ultrón, Jarvis, Viernes, Cortana, CIRC) y cómo importo otras?",
         answer=(
             "El motor `rvc` (100% local en PyTorch + ONNX Runtime + FAISS) genera la prosodia nativa en español latino con Piper (`es_MX`) "
@@ -412,6 +444,23 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         ),
         action_key="tab_voice",
         action_label="Abrir Voces RVC v2 →",
+    ),
+    QAEntry(
+        category="Ingeniería, Código y API Local",
+        question="¿Para qué sirve conectar el teléfono al asistente y cómo se usa en el día a día?",
+        answer=(
+            "Conectar tu teléfono convierte el navegador de tu celular en un **HUD Móvil privado** para controlar tu PC desde la cama, otra habitación o fuera de casa — sin instalar APKs ni pasar por la nube:\n"
+            "• Hablar o escribirle órdenes al asistente (ej. abrir apps, poner música, revisar archivos, preguntarle sobre tus PDFs).\n"
+            "• Ver sus respuestas en tiempo real y escucharlas por tu teléfono.\n"
+            "• Cambiar entre distintas instancias o PCs (ej. Portátil vs Escritorio RTX 5070) desde el botón `⇄ Instancias`.\n"
+            "Pasos rápidos:\n"
+            "1. En tu PC ve a «Sistema → 📱 Vincular mi teléfono (HUD Móvil con clave)...» → «🔑 Generar clave y activar HUD Móvil».\n"
+            "2. Abre el enlace `http://<IP>:8765/hud?key=...` en Chrome (Android) o Safari (iOS) en la misma red Wi-Fi (o con **Tailscale** si estás fuera de casa).\n"
+            "3. (Opcional) Toca Menú / Compartir → «Añadir a pantalla de inicio» para dejarlo como una app.\n"
+            "4. Para revocar el acceso en 1 clic pulsa «🔒 Desvincular todos los teléfonos»."
+        ),
+        action_key="tab_sys",
+        action_label="Abrir Vincular Teléfono →",
     ),
     QAEntry(
         category="Ingeniería, Código y API Local",

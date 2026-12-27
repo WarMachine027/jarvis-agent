@@ -80,6 +80,7 @@ class TTSConfig(BaseModel):
     openai_tts_model: str = "gpt-4o-mini-tts"
     openai_tts_voice: str = "onyx"
     openai_tts_api_key_env: str = "JARVIS_OPENAI_API_KEY"
+    online_timeout_sec: float = 30.0
     length_scale: float = 0.96
     volume: float = 1.0
 

@@ -7322,6 +7322,9 @@ class JarvisChatWindow:
             tts.config = self.app.config.voice.tts
             tts.output_device = self.app.config.voice.output_device
             tts.speak(text)
+            fb_reason = getattr(tts, "last_fallback_reason", None)
+            if fb_reason:
+                self._enqueue("console", ("warn", fb_reason))
         except Exception as exc:
             self._enqueue("console", ("warn", f"TTS no disponible: {exc}"))
 
@@ -8536,8 +8539,25 @@ class JarvisChatWindow:
                 v.tts.edge_voice = key or "es-MX-JorgeNeural"
             elif eng == "elevenlabs":
                 v.tts.elevenlabs_voice_id = key or "JBFqnCBsd6RMkjVDRZzb"
+                el_env = getattr(v.tts, "elevenlabs_api_key_env", "JARVIS_ELEVENLABS_API_KEY") or "JARVIS_ELEVENLABS_API_KEY"
+                if not os.environ.get(el_env, "").strip():
+                    self._log_console(
+                        f"⚠ ElevenLabs requiere la variable de entorno '{el_env}' (vacía). "
+                        f"Mientras tanto usará tu voz local de respaldo. En PowerShell: setx {el_env} \"TU_CLAVE\"",
+                        "warn",
+                    )
             elif eng == "openai_tts":
                 v.tts.openai_tts_voice = key or "onyx"
+                from jarvis.core.engine import is_local_url
+
+                oa_url = (getattr(v.tts, "openai_tts_base_url", "") or "https://api.openai.com/v1").strip()
+                oa_env = getattr(v.tts, "openai_tts_api_key_env", "JARVIS_OPENAI_API_KEY") or "JARVIS_OPENAI_API_KEY"
+                if not is_local_url(oa_url) and not os.environ.get(oa_env, "").strip():
+                    self._log_console(
+                        f"⚠ openai_tts ({oa_url}) requiere la variable '{oa_env}' (vacía). "
+                        f"Mientras tanto usará tu voz local de respaldo. En PowerShell: setx {oa_env} \"TU_CLAVE\"",
+                        "warn",
+                    )
             elif eng == "clone":
                 if not key or key.startswith("(") or not self.app.config.resolve_path(key).exists():
                     self._open_voice_clone_dialog()
