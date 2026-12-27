@@ -1,7 +1,8 @@
 """Centro interactivo de Ayuda y Preguntas Frecuentes (Q&A) para usuarios de todos los niveles.
 
 Responde de forma clara y cotidiana dudas reales sobre motores de inferencia, modelos para portátil CPU
-vs RTX 5070, voces offline vs Edge, clonación, Mandala/Caleidoscopio, Modo Piloto, RAG local, rutinas y privacidad.
+vs RTX 5070, voces offline vs Edge, clonación, 12 modelos matemáticos de fondo, modo solo fondo,
+Modo Piloto, archivos adjuntos, Spotify/Edge/WhatsApp, Gems/Skills, RAG local, rutinas, ingeniería y privacidad.
 """
 
 from __future__ import annotations
@@ -20,13 +21,14 @@ class QAEntry:
 
 
 QA_CATALOG: tuple[QAEntry, ...] = (
+    # --- PRIMEROS PASOS ---
     QAEntry(
         category="Primeros pasos",
         question="¿Cómo hablo con el asistente por voz en cualquier momento (24/7)?",
         answer=(
             "Tienes 3 formas instantáneas:\n"
             "1. Por palabra de activación: di su nombre (por defecto «Jarvis», o el nombre que le pongas en la pestaña Voz, ej. «Viernes, abre Spotify»).\n"
-            "2. Por atajo global desde cualquier programa: pulsa Ctrl+Espacio (personalizable en Sistema → Atajos globales).\n"
+            "2. Por atajo global desde cualquier programa o juego: pulsa `Ctrl+Espacio` (personalizable en Sistema → Atajos globales).\n"
             "3. Desde el chat Studio: pulsa el botón «🎤 Dictar» abajo a la derecha o haz clic sobre el Orbe flotante."
         ),
         action_key="tab_voice",
@@ -38,18 +40,40 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         answer=(
             "Ve a la pestaña «Voz» en el panel derecho → escribe el nuevo nombre en «Nombre del asistente» y pon sus variantes "
             "en «Wake words» (ej. `viernes, oye viernes, hey viernes`) → pulsa «Aplicar nombre y wake words».\n"
-            "El asistente actualiza al instante su identidad, ventana, ícono de bandeja y autoconciencia."
+            "El asistente actualiza al instante su identidad, título, ícono de bandeja y autoconciencia."
         ),
         action_key="tab_voice",
         action_label="Cambiar nombre ahora →",
     ),
+    QAEntry(
+        category="Primeros pasos",
+        question="¿Puedo cerrar la ventana de chat y seguir hablándole por micrófono?",
+        answer=(
+            "¡Sí! Cuando abres el acceso directo del Escritorio se inician dos procesos coordinados: la ventana gráfica Studio y el servicio de voz 24/7 en la bandeja del sistema (junto al reloj de Windows).\n"
+            "Si cierras la ventana del chat, el ícono de la bandeja sigue escuchando tu palabra de activación y el atajo `Ctrl+Espacio`. Para apagar todo por completo, haz clic derecho en el ícono de la bandeja → «Salir»."
+        ),
+        action_key="tab_sys",
+        action_label="Ver opciones de Sistema →",
+    ),
+    QAEntry(
+        category="Primeros pasos",
+        question="¿Cómo actualizo el asistente cuando sale una nueva mejora en GitHub?",
+        answer=(
+            "Pulsa el botón «⟳ Actualizar» arriba en la barra superior → «⬇ Actualizar y reiniciar ahora».\n"
+            "Descarga los cambios de GitHub, conserva intactos tu `config.yaml`, tus recuerdos (`data/memory`), tus voces y sesiones web, regenera el acceso directo único del Escritorio y se reinicia solo."
+        ),
+        action_key="open_updater",
+        action_label="Buscar actualizaciones →",
+    ),
+
+    # --- MODELOS E INFERENCIA ---
     QAEntry(
         category="Modelos e Inferencia",
         question="¿Qué diferencia hay entre el modo 'local', 'hybrid' y 'openai_compat' en Motor de Inferencia?",
         answer=(
             "• `local` (Recomendado por privacidad): usa 100% Ollama en tu propio PC sin internet ni claves API.\n"
             "• `hybrid`: conecta un servidor compatible con OpenAI (como LM Studio, llama.cpp, vLLM, o APIs gratuitas como NVIDIA NIM / OpenRouter) "
-            "y si falla el internet o se acaba la cuota gratuita, cae AUTOMÁTICAMENTE a tu modelo local de Ollama sin interrumpirte.\n"
+            "y si falla el internet o se acaba la cuota, cae AUTOMÁTICAMENTE a tu modelo local de Ollama sin interrumpirte.\n"
             "• `openai_compat`: usa directamente el servidor OpenAI-compatible configurado.\n"
             "Nota de seguridad: jamás guardamos tu API key en `config.yaml`; solo indicas el NOMBRE de la variable de entorno (ej. `JARVIS_OPENAI_API_KEY`)."
         ),
@@ -58,16 +82,39 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Modelos e Inferencia",
+        question="¿Cómo descargo nuevos modelos de IA o desinstalo los que ya no uso para liberar disco?",
+        answer=(
+            "En la pestaña «Modelo» pulsa «＋ Añadir / Cambiar modelo...».\n"
+            "• Verás un catálogo de 58 modelos filtrables por creador (Google Gemma 4, Qwen 3, DeepSeek, Llama, Mistral), capacidad (Visión, Tools, Código) y límite de VRAM.\n"
+            "• Pulsa «Descargar» para ver la barra de progreso en vivo, o selecciona cualquiera de tu lista superior y pulsa «🗑 Desinstalar seleccionado» para liberar GB al instante."
+        ),
+        action_key="open_models",
+        action_label="Abrir Gestor de Modelos →",
+    ),
+    QAEntry(
+        category="Modelos e Inferencia",
         question="¿Para qué sirve el 'Smart Router local (rápido / pesado / visión)'?",
         answer=(
-            " Si tienes varios modelos instalados en Ollama, el Smart Router elige automáticamente el ideal para cada mensaje:\n"
+            "Si tienes varios modelos instalados en Ollama, el Smart Router elige automáticamente el ideal para cada mensaje:\n"
             "• Modelo Rápido (ej. `qwen3:1.7b` o `gemma4:e2b`): responde al instante saludos y órdenes cortas.\n"
-            "• Modelo Pesado (ej. `gemma4:e4b` o `gemma4:12b`): se activa cuando pides código complejo, ingeniería o investigación profunda.\n"
-            "• Modelo Visión (ej. `qwen3-vl:4b` o `gemma4:e4b`): se activa cuando adjuntas imágenes, lees la pantalla o usas la cámara web."
+            "• Modelo Pesado (ej. `gemma4:e4b` o `gemma4:12b`): se activa cuando pides código complejo, ingeniería o análisis profundo.\n"
+            "• Modelo Visión (ej. `qwen3-vl:4b` o `gemma4:e4b`): se activa cuando adjuntas fotos, lees la pantalla o usas la cámara web."
         ),
         action_key="tab_model",
         action_label="Ver Smart Router →",
     ),
+    QAEntry(
+        category="Modelos e Inferencia",
+        question="¿Debo activar o desactivar el modo 'Pensamiento profundo (think)'?",
+        answer=(
+            "• Desactivado (`OFF`, recomendado para uso diario y portátiles CPU): el asistente responde y ejecuta herramientas hasta 3 veces más rápido sin gastar segundos redactando monólogos internos.\n"
+            "• Activado (`ON`, ideal en GPU para matemáticas complejas, depuración de código o arquitectura): el modelo razona paso a paso antes de contestar. Puedes ver ese pensamiento activando «Mostrar pensamiento» debajo del chat."
+        ),
+        action_key="tab_model",
+        action_label="Ajustar parámetros del modelo →",
+    ),
+
+    # --- PORTÁTIL VS RTX 5070 ---
     QAEntry(
         category="Portátil vs RTX 5070",
         question="¿Qué configuración debo usar en un portátil solo con CPU vs un PC con GPU (ej. RTX 5070)?",
@@ -84,7 +131,7 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Portátil vs RTX 5070",
-        question="¿Cómo libero toda la memoria de video (0 MB VRAM) cuando voy a jugar?",
+        question="¿Cómo libero toda la memoria de video (0 MB VRAM) cuando voy a jugar o usar SolidWorks pesado?",
         answer=(
             "Pulsa el botón «⏻ VRAM» arriba en la barra superior, o simplemente dile por voz: «Modo juego» / «Voy a jugar» / «Libera la VRAM».\n"
             "Descarga de inmediato todos los modelos de la tarjeta gráfica dejando 0 MB ocupados sin cerrar el asistente."
@@ -93,51 +140,187 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         action_label="Gestionar VRAM →",
     ),
     QAEntry(
+        category="Portátil vs RTX 5070",
+        question="¿Cómo mido cuántos tokens por segundo y cuánta energía (Wh) consume cada modelo en mi PC?",
+        answer=(
+            "En la pestaña «Modelo» pulsa «⚡ Benchmark local y Minero de Rutinas».\n"
+            "Ejecuta pruebas reales sobre tus modelos instalados midiendo tiempo al primer token (`TTFT`), velocidad (`tok/s`), energía en `Wh` (leyendo `nvidia-smi` en GPUs RTX o TDP en CPU) y eficiencia `tok/Wh`."
+        ),
+        action_key="open_benchmark",
+        action_label="Abrir Benchmark Local →",
+    ),
+
+    # --- VOZ Y CLONACIÓN ---
+    QAEntry(
         category="Voz y Clonación",
         question="¿Cuáles voces funcionan 100% sin internet y suenan más humanas?",
         answer=(
             "• `kokoro` (Kokoro-82M ONNX): la calidad más natural y expresiva 100% offline (`ef_dora`, `em_alex`, `em_santa`).\n"
-            "• `piper`: voces neuronales ultraligeras ideales para CPU (`es_MX-claude-high`, `es_AR-daniela-high`, `es_ES-davefx-medium`, `es_MX-ald-medium`).\n"
-            "• `sapi`: voces integradas de Windows 11 (cero peso extra).\n"
-            "• `edge`: voces neuronales de Microsoft en la nube; suenan excelente pero requieren conexión a internet porque Microsoft las procesa en sus servidores."
+            "• `piper`: voces neuronales ultraligeras ideales para portátiles CPU (`es_MX-claude-high`, `es_AR-daniela-high`, `es_ES-davefx-medium`, `es_MX-ald-x_low`).\n"
+            "• `sapi`: voces integradas de Windows 11 (cero consumo extra).\n"
+            "• `edge`: voces neuronales de Microsoft en la nube; suenan excelente pero requieren internet porque se sintetizan en servidores de Microsoft."
         ),
         action_key="open_voices",
         action_label="Instalar / Probar Voces →",
     ),
     QAEntry(
         category="Voz y Clonación",
-        question="¿Cómo clono mi propia voz o importo una voz personalizada?",
+        question="¿Cómo clono mi propia voz o importo una voz personalizada con buenos resultados?",
         answer=(
-            "En la pestaña «Voz» pulsa «🎙 Clonar / Importar mi voz...». Tienes dos caminos:\n"
-            "1. Importar un modelo Piper `.onnx` + `.onnx.json` (ultraligero, funciona en cualquier portátil CPU).\n"
-            "2. Clonar con Coqui XTTS-v2 grabando de 12 a 20 segundos de voz limpia sin ruido de fondo (recomendado en PCs con GPU NVIDIA por el peso de PyTorch)."
+            "En la pestaña «Voz» pulsa «🎙 Clonar / Importar mi voz...»:\n"
+            "• Consejo clave para clonar: graba de 12 a 20 segundos en una habitación silenciosa, a ~15 cm del micrófono, leyendo el texto fonético sugerido con entonación natural y escribiendo la transcripción exacta.\n"
+            "• Si usas un portátil sin GPU NVIDIA, elige importar una voz `.onnx` de Piper (pesa ~60 MB y habla al instante sin requerir PyTorch)."
         ),
         action_key="open_clone",
         action_label="Abrir Clonador de Voz →",
     ),
     QAEntry(
-        category="Visualizador y Diseño",
-        question="¿Cómo funciona el Mandala / Caleidoscopio de fondo y cómo oculto el chat para verlo mejor?",
+        category="Voz y Clonación",
+        question="¿Cómo hago para que solo obedezca a MI voz y no a otras personas o videos (Voice ID)?",
         answer=(
-            "El fondo del chat renderiza en tiempo real un modelo matemático inspirado en la matriz neural de Jarvis y Ultron en "
-            "Avengers: Age of Ultron y en visualizadores circulares de audio:\n"
-            "• Cambia automáticamente sus colores según tu paleta activa en la pestaña «Tema».\n"
-            "• Respira suavemente en reposo, aumenta de tamaño cuando el asistente piensa y vibra al ritmo exacto de la voz y los sonidos.\n"
-            "• Pulsa el botón «👁 Chat» en la barra sobre el cuadro de texto para ocultar o mostrar las burbujas con animación fluida de paneo y difuminado.\n"
-            "• En la pestaña «Tema» puedes cambiar entre Mandala Jarvis/Ultron, Caleidoscopio, Núcleo de Partículas o Desactivado."
+            "En la pestaña «Voz» baja hasta la tarjeta «Verificación de hablante (Voice ID local)»:\n"
+            "1. Pulsa «🎙 Registrar mi huella de voz (5 s)» y habla con normalidad.\n"
+            "2. Activa el interruptor «Exigir mi huella de voz».\n"
+            "Utiliza análisis espectral NumPy/SciPy 100% local (0 MB de descarga y cero envío de audio a internet)."
+        ),
+        action_key="tab_voice",
+        action_label="Configurar Voice ID →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
+        question="¿Cómo silencio todos los sonidos rápidamente si estoy en clase o en una reunión?",
+        answer=(
+            "Pulsa el botón «🔔 Audio» en la barra superior para pasarlo a «🔇 Silencio», o desactiva «Leer respuestas en voz alta» debajo del chat.\n"
+            "En Modo Silencio el asistente sigue respondiendo por texto y ejecutando tus órdenes sin emitir voz, tonos ni latido de pensamiento."
+        ),
+        action_key=None,
+        action_label=None,
+    ),
+
+    # --- VISUALIZADOR Y DISEÑO ---
+    QAEntry(
+        category="Visualizador y Diseño",
+        question="¿Qué modelos matemáticos incluye el fondo animado y cómo los cambio?",
+        answer=(
+            "En la pestaña «Tema → Fondo Neural Animado» dispones de 12 modos que adoptan automáticamente tu paleta de colores, respiran al pensar y bailan con las 24 bandas FFT del audio:\n"
+            "1. Matriz Neural Jarvis / Ultron (Avengers · Nuevo Logo)\n"
+            "2. Mandala Estrella Clásico (Logo Original de 12 puntas)\n"
+            "3. Caleidoscopio Sagrado D10 (Espejos)\n"
+            "4. Núcleo de Partículas 3D (OpenUltron)\n"
+            "5. Atractor Caótico de Lorenz 3D\n"
+            "6. Armonógrafo Cuántico de Lissajous\n"
+            "7. Epiciclos de Fourier y Espirógrafo\n"
+            "8. Toroide Hiperbólico 4D (Clifford)\n"
+            "9. Espiral Áurea de Fibonacci (Phi)\n"
+            "10. Cimática Resonante y Ondas de Chladni\n"
+            "11. Merkaba 3D y Flor de la Vida\n"
+            "12. Desactivado (0% CPU).\n"
+            "También puedes cambiarlos escribiendo: `modo mandala`, `modo clásico`, `modo lorenz`, `modo toroide`, `modo fibonacci`, `modo merkaba`, etc."
         ),
         action_key="tab_theme",
-        action_label="Personalizar Mandala y Tema →",
+        action_label="Elegir modelo matemático →",
     ),
+    QAEntry(
+        category="Visualizador y Diseño",
+        question="¿Cómo dejo SOLO el fondo animado sin que salten las burbujas de texto cuando escribo o hablo?",
+        answer=(
+            "1. Pulsa «👁 Ocultar chat» en la barra sobre el cuadro de texto para desvanecer la conversación.\n"
+            "2. En la pestaña «Tema → Fondo Neural Animado» deja activado el interruptor «Mantener solo el fondo al escribir o hablar».\n"
+            "Así podrás seguir escribiendo o conversando por voz viendo únicamente el Mandala reaccionar a tu voz y a la respuesta, mientras el historial se guarda silenciosamente para cuando pulses «✦ Mostrar chat»."
+        ),
+        action_key="tab_theme",
+        action_label="Ajustar Modo Solo Fondo →",
+    ),
+    QAEntry(
+        category="Visualizador y Diseño",
+        question="¿Cómo cambio los colores del asistente, del logo Jarvis/Ultron y la posición de las burbujas?",
+        answer=(
+            "En la pestaña «Tema»:\n"
+            "• Elige un preset en «Paleta rápida» (Ámbar Jarvis, Carmesí Ultron, Azul Cobalto, Esmeralda, Violeta, Cian) o haz clic en cualquier cuadro de color para elegir un color HEX personalizado → pulsa «Aplicar y guardar tema».\n"
+            "• El nuevo logo Matriz Neural Jarvis/Ultron de la barra superior, modales, bandeja del sistema, acceso directo y fondo matemático cambiará automáticamente a tu paleta.\n"
+            "• En «Estilo de conversación» elige si prefieres mensajes apilados, tú a la derecha o la IA a la derecha."
+        ),
+        action_key="tab_theme",
+        action_label="Personalizar Colores y Burbujas →",
+    ),
+
+    # --- ARCHIVOS, SPOTIFY, WEB Y APPS ---
+    QAEntry(
+        category="Archivos, Spotify, Web y Apps",
+        question="¿Cómo envío capturas de pantalla, fotos, PDFs, Word, Excel o código al chat?",
+        answer=(
+            "Tienes 3 métodos directos:\n"
+            "1. Pegar con `Ctrl+V`: toma un recorte en Windows (`Win+Shift+S`) y pulsa `Ctrl+V` directamente en la caja de texto.\n"
+            "2. Arrastrar y soltar (*Drag & Drop*): arrastra cualquier imagen, PDF, `.docx`, `.xlsx`, `.py` o carpeta desde el Explorador de Windows hacia la ventana.\n"
+            "3. Botones «🖼 Foto» (requiere modelo con visión como `qwen3-vl:4b` o `gemma4:e4b`) y «📎 Archivo»."
+        ),
+        action_key=None,
+        action_label=None,
+    ),
+    QAEntry(
+        category="Archivos, Spotify, Web y Apps",
+        question="¿Cómo hago que controle Spotify, mis páginas web con sesión iniciada en Edge o WhatsApp?",
+        answer=(
+            "• Spotify: dile «Pon música en Spotify», «Siguiente canción», «Pausa la música» o enséñale tu playlist una vez diciendo «Recuerda que mi playlist de estudio en Spotify es https://open.spotify.com/playlist/...».\n"
+            "• Microsoft Edge con tus cuentas: pulsa «🌐 Abrir Edge rápido (CDP)» en la pestaña «Sistema» (o desde el ícono de bandeja) e inicia sesión una sola vez en tu correo, campus o tiendas; el perfil persiste en `data/browser_profile`.\n"
+            "• Programas de escritorio: dile «Abre SolidWorks», «Abre Calculadora», «Sube el volumen al 60%» o « Pon el brillo al 80%»."
+        ),
+        action_key="tab_sys",
+        action_label="Ver herramientas de Sistema →",
+    ),
+    QAEntry(
+        category="Archivos, Spotify, Web y Apps",
+        question="¿Cómo uso la cámara web de forma privada o pido el Resumen Matutino (clima + noticias + agenda)?",
+        answer=(
+            "• Cámara web 100% local: si tienes un modelo con visión activo, dile «Mira por mi cámara web y dime qué tengo en la mano». La captura se procesa en RAM local y se borra al instante.\n"
+            "• Resumen Matutino sin API keys: abre «📋 Recetas» arriba → «☀ Resumen Matutino Local», o pregúntale directamente «¿Qué clima hace hoy en Bogotá?» / «Dame los titulares de tecnología»."
+        ),
+        action_key="open_recipes",
+        action_label="Abrir Recetas en 1 Clic →",
+    ),
+
+    # --- GEMS, SKILLS Y AUTOMATIZACIÓN ---
+    QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Qué son las 'Gems' y cómo creo personalidades o expertos a mi medida?",
+        answer=(
+            "Las Gems cambian el rol especializado del asistente (por ejemplo: *Tutor de Ingeniería Mecánica*, *Revisor de Código Python*, *Traductor Técnico* o *Asistente Conciso*).\n"
+            "En la pestaña «Skills → Gem / Personalidad activa» puedes elegir una al vuelo o pulsar «✦ Gestionar Gems (Crear / Editar / Borrar)» para diseñar las tuyas."
+        ),
+        action_key="open_gems",
+        action_label="Gestionar mis Gems →",
+    ),
+    QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Qué son las 'Skills' (SKILL.md) y cómo verifico que una Skill descargada sea segura?",
+        answer=(
+            "Las Skills son guías modulares (`SKILL.md`) en `data/skills/` que enseñan procedimientos expertos al asistente sin inflar su memoria base.\n"
+            "En la pestaña «Skills» puedes activarlas con doble clic, importar nuevas o pulsar «🛡 Auditar» para que el escáner de seguridad local detecte intentos de descarga remota, robo de `.env` o inyección de prompts."
+        ),
+        action_key="tab_skills",
+        action_label="Ir a pestaña Skills →",
+    ),
+    QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Cómo programo tareas automáticas 24/7 (ej. todos los días a las 7:30 AM o cada 30 min) y recordatorios?",
+        answer=(
+            "• Recordatorios rápidos por voz o chat: dile «Recuérdame en 20 minutos revisar el horno» o «Recuérdame a las 16:30 enviar el informe».\n"
+            "• Tareas recurrentes Cron 24/7: en la pestaña «Sistema» abre «⏰ Tareas Programadas 24/7 (Cron)» y usa horarios como `daily:07:30` o `interval:45m`."
+        ),
+        action_key="open_scheduler",
+        action_label="Programar Tareas 24/7 →",
+    ),
+
+    # --- MODO PILOTO Y SEGURIDAD ---
     QAEntry(
         category="Modo Piloto y Seguridad",
         question="¿Cómo detengo al asistente al instante si está moviendo el ratón o hablando?",
         answer=(
             "Tienes 4 frenos de emergencia inmediatos:\n"
             "1. Pulsa la tecla `Esc` dos veces seguidas (`Esc×2`) durante el Modo Piloto.\n"
-            "2. Mueve físicamente tu ratón para retomar el control.\n"
+            "2. Mueve físicamente tu ratón hacia cualquier esquina para retomar el control.\n"
             "3. Pulsa el botón rojo «■ Cancelar» en el chat (o desde el ícono de la bandeja del sistema).\n"
-            "4. Usa el atajo global de cancelación (por defecto `Ctrl+Alt+C`, configurable en «Sistema»)."
+            "4. Usa el atajo global de cancelación (configurable en «Sistema → Atajos globales»)."
         ),
         action_key="open_privacy",
         action_label="Permisos de Modo Piloto →",
@@ -148,15 +331,18 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         answer=(
             "NO. Tiene 0% de telemetría externa garantizada en código (`EXTERNAL_TELEMETRY_ENABLED = False`).\n"
             "• Tus trazas, historial, voz, huella vocal (Voice ID) y documentos quedan únicamente en la carpeta `data/` de tu PC.\n"
-            "• Si tienes abierta una ventana de banco o gestor de contraseñas (Bitwarden, 1Password, KeePass), oculta automáticamente las capturas y bloquea el tecleo.\n"
+            "• Redacta automáticamente contraseñas, tokens API, tarjetas (algoritmo de Luhn) y códigos OTP antes de guardar logs.\n"
+            "• Si tienes abierta una ventana de banco o gestor de contraseñas (Bitwarden, 1Password, KeePass), bloquea capturas y tecleo.\n"
             "• Desde «🔒 Privacidad, Permisos y Conectores» tú decides con interruptores ON/OFF qué herramientas puede usar."
         ),
         action_key="open_privacy",
         action_label="Abrir Centro de Privacidad →",
     ),
+
+    # --- MEMORIA, RAG Y RUTINAS ---
     QAEntry(
         category="Memoria, RAG y Rutinas",
-        question="¿Cómo hago que lea y recuerde mis PDFs, Word, tesis o carpetas de código (RAG Local)?",
+        question="¿Cómo hago que lea y recuerde mis PDFs, Word, libros o carpetas de código (RAG Local)?",
         answer=(
             "Abre «📚 Base de Conocimiento Local (RAG FTS5)» en la pestaña «Skills» o «Sistema».\n"
             "Pulsa «＋ Indexar archivo(s)» o «📁 Indexar carpeta». Todo se indexa localmente en `data/knowledge.db` con SQLite FTS5 "
@@ -170,16 +356,16 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         question="¿Cómo creo Rutinas rápidas con varias frases o Macros sin esperar al modelo?",
         answer=(
             "Abre «⚡ Gestionar Rutinas por Voz» en la pestaña «Skills»:\n"
-            "• Escribe todas las frases equivalentes que quieras (una por línea, ej. `modo estudio`, `voy a estudiar`, `hora de diseñar`).\n"
+            "• Escribe todas las frases equivalentes que quieras (una por línea, ej. `modo diseño`, `abre trabajo`, `activa la mark 3`).\n"
             "• Añade pasos instantáneos (`open_app:SolidWorks`, `open_url:https://...`, `wait:1.5`, `hotkey:ctrl+t`, `type:texto`, `release_vram`).\n"
-            "Se ejecutan en menos de 0.5 segundos sin gastar CPU/GPU en el modelo."
+            "Se ejecutan en menos de 0.5 segundos sin consumir CPU/GPU en el modelo."
         ),
         action_key="open_routines",
         action_label="Abrir Gestor de Rutinas →",
     ),
     QAEntry(
         category="Memoria, RAG y Rutinas",
-        question="¿Cómo le enseño gustos, enlaces o corrijo datos viejos en su memoria?",
+        question="¿Cómo le enseño gustos, enlaces o corrijo datos viejos en su memoria permanente?",
         answer=(
             "Solo díselo naturalmente en el chat o por voz:\n"
             "• «Recuerda que mi playlist favorita es https://open.spotify.com/...»\n"
@@ -189,16 +375,52 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         action_key="open_memory",
         action_label="Abrir Memoria y Playbooks →",
     ),
+
+    # --- INGENIERÍA, CÓDIGO Y API LOCAL ---
+    QAEntry(
+        category="Ingeniería, Código y API Local",
+        question="¿Puede hacer cálculos exactos de ingeniería, convertir unidades (psi a MPa, in a mm) y revisar Git?",
+        answer=(
+            "¡Sí! Cuenta con herramientas deterministas exactas (sin errores aritméticos del LLM):\n"
+            "• Calculadora científica AST (`calc_math`): soporta `sin`, `cos`, `sind`, `cosd`, `sqrt`, `cbrt`, `log`, `pi`, `g0`, potencias (ej. «Calcula 245 * sind(35) + sqrt(18.4^2 + 9.2^2)»).\n"
+            "• Conversor físico (`convert_units`): convierte presión (`psi`, `MPa`, `bar`, `kPa`), longitud (`mm`, `in`, `ft`), par/fuerza (`N`, `lbf`), potencia (`kW`, `hp`) y temperatura (`°C`, `°F`, `K`).\n"
+            "• Git local (`git_repo_status`): consulta rama, cambios y últimos commits de tus proyectos."
+        ),
+        action_key=None,
+        action_label=None,
+    ),
+    QAEntry(
+        category="Ingeniería, Código y API Local",
+        question="¿Cómo conecto VS Code, Continue o mis propios scripts Python al Servidor API Local del asistente?",
+        answer=(
+            "En la pestaña «Sistema → Servidor API Local (OpenAI-compatible)» activa el servidor (escucha exclusivamente en `http://127.0.0.1:8765` por seguridad, nunca expuesto a tu red Wi-Fi).\n"
+            "Expone `/health`, `/v1/models` y `/v1/chat/completions` (con streaming SSE) para usar a tu asistente con todas sus herramientas desde cualquier cliente compatible con OpenAI."
+        ),
+        action_key="tab_sys",
+        action_label="Configurar Servidor API Local →",
+    ),
+
+    # --- SOLUCIÓN DE ERRORES ---
     QAEntry(
         category="Solución de Errores",
         question="Aparece 'Ollama OFF' o el asistente tarda mucho en responder, ¿qué hago?",
         answer=(
-            "1. Abre «🩺 Diagnóstico del sistema (Doctor)» en la pestaña «Sistema» para ver en 2 segundos qué falla.\n"
-            "2. Si estás en un portátil sin GPU NVIDIA, aplica el perfil «💻 Portátil CPU» en la pestaña «Modelo» y usa `qwen3:1.7b` o `gemma4:e2b`.\n"
-            "3. Puedes comparar la velocidad real (tokens/segundo y consumo en Wh) de tus modelos instalados en «⚡ Benchmark local»."
+            "1. Abre «🩺 Diagnóstico del sistema (Doctor)» en la pestaña «Sistema» para ver en 2 segundos qué componente falla.\n"
+            "2. Si estás en un portátil sin GPU NVIDIA, aplica el perfil «💻 Portátil CPU» en la pestaña «Modelo», verifica que `think` esté apagado y usa `qwen3:1.7b` o `gemma4:e2b`.\n"
+            "3. Compara la velocidad real de tus modelos en «⚡ Benchmark local»."
         ),
         action_key="open_doctor",
         action_label="Ejecutar Diagnóstico (Doctor) →",
+    ),
+    QAEntry(
+        category="Solución de Errores",
+        question="El micrófono no me escucha bien o un atajo global dice 'en uso por otra app', ¿cómo lo arreglo?",
+        answer=(
+            "• Micrófono: ve a la pestaña «Voz → Dispositivos de audio», selecciona explícitamente tu micrófono en vez de 'Predeterminado' y pulsa «Aplicar y guardar voz».\n"
+            "• Atajo ocupado: si otra app de Windows ya registró `Ctrl+Alt+C` o `Ctrl+Espacio`, ve a «Sistema → Atajos globales de teclado», cámbialo por ejemplo a `ctrl+shift+space` o `alt+x` y pulsa «Guardar atajos»."
+        ),
+        action_key="tab_sys",
+        action_label="Ajustar Atajos y Sistema →",
     ),
 )
 
@@ -209,7 +431,10 @@ QA_CATEGORIES: tuple[str, ...] = (
     "Portátil vs RTX 5070",
     "Voz y Clonación",
     "Visualizador y Diseño",
+    "Archivos, Spotify, Web y Apps",
+    "Gems, Skills y Automatización",
     "Modo Piloto y Seguridad",
     "Memoria, RAG y Rutinas",
+    "Ingeniería, Código y API Local",
     "Solución de Errores",
 )

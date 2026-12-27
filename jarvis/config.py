@@ -227,9 +227,10 @@ class UIConfig(BaseModel):
     show_orb: bool = False
     pilot_hud_enabled: bool = True
     remember_session_summaries: bool = False
-    mandala_mode: str = "jarvis_ultron"  # "jarvis_ultron" | "kaleidoscope" | "neural_orb" | "off"
+    mandala_mode: str = "jarvis_ultron"  # Ver MANDALA_MODES en jarvis/ui/neural_mandala.py
     mandala_intensity: float = 0.60
     chat_bubbles_visible: bool = True
+    keep_chat_hidden_on_send: bool = True
     smooth_animations: bool = True
     first_run_hw_checked: bool = False
 

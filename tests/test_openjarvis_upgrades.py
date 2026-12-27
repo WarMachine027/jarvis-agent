@@ -295,9 +295,10 @@ def run_tests() -> tuple[bool, list[str]]:
     denied = reg_cap.execute("webcam_look", {})
     _check(not denied.ok and "Desactivado" in str(denied.output), "Matriz de permisos del usuario bloquea herramientas desactivadas", f"Permiso no respetado: {denied}")
 
-    # 16. Mandala Neural / Caleidoscopio Reactivo al Audio + Centro Q&A + Herramientas de Ingeniería
+    # 16. 12 Modelos Matemáticos Audio-Reactivos + Nuevo Logo Dinámico Jarvis/Ultron + Centro Q&A Ampliado + Ingeniería
     from jarvis.ui.audio_reactive import AUDIO_BUS, compute_spectrum_24
-    from jarvis.ui.neural_mandala import NeuralMandalaVisualizer, blend_hex, derive_harmonic_palette
+    from jarvis.ui.logo_theme import recolor_logo_image, render_jarvis_ultron_emblem
+    from jarvis.ui.neural_mandala import MANDALA_MODES, NeuralMandalaVisualizer, blend_hex, derive_harmonic_palette
     from jarvis.ui.help_center import QA_CATALOG, QA_CATEGORIES
     from jarvis.tools.engineering_utils import calc_math, convert_units, git_repo_status
     import tkinter as tk
@@ -320,10 +321,18 @@ def run_tests() -> tuple[bool, list[str]]:
     )
 
     pal = derive_harmonic_palette("#ef4444")
+    emb_red = render_jarvis_ultron_emblem("#ef4444", size=128)
+    emb_blue = recolor_logo_image("#3b82f6", size=128)
+    arr_r = np.asarray(emb_red)
+    arr_b = np.asarray(emb_blue)
     _check(
-        blend_hex("#000000", "#ffffff", 0.5) in ("#7f7f7f", "#808080") and "secondary" in pal and "deep" in pal,
-        f"derive_harmonic_palette genera armónicos cromáticos para la paleta del usuario ({pal['secondary']} / {pal['deep']})",
-        f"Paleta falló: {pal}",
+        blend_hex("#000000", "#ffffff", 0.5) in ("#7f7f7f", "#808080")
+        and "secondary" in pal and "deep" in pal
+        and emb_red.size == (128, 128) and emb_blue is not None
+        and float(np.mean(arr_r[..., 0])) > float(np.mean(arr_r[..., 2]))
+        and float(np.mean(arr_b[..., 2])) > float(np.mean(arr_b[..., 0])),
+        "Nuevo logo Matriz Neural Jarvis/Ultron cambia dinámicamente de color según la paleta del usuario",
+        "Fallo en recoloración dinámica del nuevo logo Jarvis/Ultron",
     )
 
     tk_root = tk.Tk()
@@ -332,10 +341,10 @@ def run_tests() -> tuple[bool, list[str]]:
         cv = tk.Canvas(tk_root, width=640, height=420, bg="#090a0f", highlightthickness=0)
         viz = NeuralMandalaVisualizer(cv, bg_hex="#090a0f", accent_hex="#ef4444", mode="jarvis_ultron", intensity=0.85)
         counts_by_mode = {}
-        for m_name, st_name in (("jarvis_ultron", "thinking"), ("kaleidoscope", "speaking"), ("neural_orb", "executing"), ("off", "listening")):
+        for m_name in MANDALA_MODES:
             viz.set_theme(bg_hex="#090a0f", accent_hex="#ef4444")
             viz.mode = m_name
-            viz.agent_state = st_name
+            viz.agent_state = "thinking" if m_name != "off" else "listening"
             viz.render_frame(
                 viewport_w=640,
                 viewport_h=420,
@@ -345,18 +354,21 @@ def run_tests() -> tuple[bool, list[str]]:
                 audio_source="tts",
             )
             counts_by_mode[m_name] = len(cv.find_withtag(viz.TAG))
+        active_modes = [k for k in MANDALA_MODES if k != "off"]
         _check(
-            counts_by_mode["jarvis_ultron"] > 40 and counts_by_mode["kaleidoscope"] > 30 and counts_by_mode["neural_orb"] > 25 and counts_by_mode["off"] == 0,
-            f"NeuralMandalaVisualizer renderiza los 4 modos correctamente ({counts_by_mode})",
-            f"Conteo de vectores inesperado: {counts_by_mode}",
+            len(MANDALA_MODES) == 12
+            and all(counts_by_mode[m] >= 15 for m in active_modes)
+            and counts_by_mode["off"] == 0,
+            f"NeuralMandalaVisualizer renderiza los 12 modos matemáticos incluido Mandala Clásico ({len(active_modes)} activos + off)",
+            f"Conteo inesperado en modos: {counts_by_mode}",
         )
     finally:
         tk_root.destroy()
 
     _check(
-        len(QA_CATALOG) >= 12 and len(QA_CATEGORIES) >= 6 and all(q.question and q.answer for q in QA_CATALOG),
-        f"Centro de Ayuda y Q&A contiene {len(QA_CATALOG)} guías cotidianas en {len(QA_CATEGORIES)} categorías",
-        "Catálogo Q&A incompleto",
+        len(QA_CATALOG) >= 28 and len(QA_CATEGORIES) >= 10 and all(q.question and q.answer for q in QA_CATALOG),
+        f"Centro de Ayuda y Q&A ampliado contiene {len(QA_CATALOG)} guías cotidianas en {len(QA_CATEGORIES)} categorías",
+        f"Catálogo Q&A insuficiente: {len(QA_CATALOG)}",
     )
 
     r_math = calc_math("sqrt(3**2 + 4**2) + sin(pi/2)")

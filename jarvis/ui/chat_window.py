@@ -60,7 +60,12 @@ from jarvis.ui.audio_reactive import AUDIO_BUS
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.ui.help_center import QA_CATALOG, QA_CATEGORIES
 from jarvis.ui.hotkeys import GlobalHotkeyManager
-from jarvis.ui.neural_mandala import NeuralMandalaVisualizer, blend_hex
+from jarvis.ui.neural_mandala import (
+    MANDALA_LABEL_TO_MODE,
+    MANDALA_MODES,
+    NeuralMandalaVisualizer,
+    blend_hex,
+)
 from jarvis.ui.orb import FloatingOrbWidget
 from jarvis.ui.pilot_hud import PilotHudOverlay
 from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
@@ -1247,6 +1252,12 @@ class JarvisChatWindow:
         self._entry_anim_job: Optional[str] = None
         self._panel_animating: bool = False
         self._console_animating: bool = False
+        self._saved_panel_w: int = 404
+        self._last_panel_snap: Optional[Any] = None
+        self._panel_veil_photo: Optional[Any] = None
+        self._saved_console_h: int = 138
+        self._last_console_snap: Optional[Any] = None
+        self._console_veil_photo: Optional[Any] = None
         self._mandala: Optional[NeuralMandalaVisualizer] = None
         self._mandala_job: Optional[str] = None
         self._content_bottom_y: int = 80
@@ -1830,6 +1841,7 @@ class JarvisChatWindow:
 
         # --- Mitad superior: Chat en burbujas reales (compositor y barra anclados ABAJO para que la consola nunca los tape) ---
         chat_top = tk.Frame(self.v_pane, bg=BG_CANVAS)
+        self.chat_top_frame = chat_top
 
         self.composer_card = _RoundedCard(chat_top, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=3)
         self.composer_card.pack(side=tk.BOTTOM, fill=tk.X, pady=(0, 3))
@@ -2011,7 +2023,9 @@ class JarvisChatWindow:
             self.v_pane, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
         )
         c_body = self.console_frame.body
-        c_hdr = tk.Frame(c_body, bg=BG_SURFACE, height=26)
+        self.console_inner = tk.Frame(c_body, bg=BG_SURFACE)
+        self.console_inner.pack(fill=tk.BOTH, expand=True)
+        c_hdr = tk.Frame(self.console_inner, bg=BG_SURFACE, height=26)
         c_hdr.pack(fill=tk.X)
         c_hdr.pack_propagate(False)
         tk.Label(
@@ -2026,7 +2040,7 @@ class JarvisChatWindow:
         )
 
         con_wrap, self.console_text = self._make_scrollable_text(
-            c_body, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=10, pady=6, height=6
+            self.console_inner, bg=BG_INPUT, fg=FG_SECONDARY, font=("Consolas", 8), padx=10, pady=6, height=6
         )
         con_wrap.pack(fill=tk.BOTH, expand=True)
         self.console_text.tag_configure("info", foreground=FG_MUTED)
@@ -2037,6 +2051,7 @@ class JarvisChatWindow:
         self.console_text.tag_configure("think", foreground=VIOLET, font=("Consolas", 8, "italic"))
 
         self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=138)
+        self.root.after(450, self._prime_panel_console_snapshots)
 
     def _build_statusbar(self) -> None:
         sb = tk.Frame(self.root, bg=BG_SURFACE, height=24, highlightthickness=1, highlightbackground=BORDER)
@@ -2529,24 +2544,18 @@ class JarvisChatWindow:
 
         c_mand = self._make_card(
             f,
-            "Fondo Neural Animado (Jarvis / Ultron)",
-            info="Mandala / Caleidoscopio matemático en el fondo del chat que respira al pensar y vibra al ritmo de la voz y los sonidos.",
+            "Fondo Neural Animado (12 Modelos Matemáticos)",
+            info="Elige entre 11 modelos matemáticos audio-reactivos (Matriz Jarvis/Ultron, Mandala Estrella Clásico, Lorenz 3D, Lissajous, Fourier, Toroide 4D, Fibonacci, Cimática, Merkaba, etc.) o apágalo.",
         )
-        _mandala_labels = {
-            "jarvis_ultron": "Mandala Neural Jarvis / Ultron (Avengers)",
-            "kaleidoscope": "Caleidoscopio Audio-Reactivo (Espejos)",
-            "neural_orb": "Núcleo de Partículas 3D (OpenUltron)",
-            "off": "Desactivado (Fondo limpio 0% CPU)",
-        }
         cur_m_mode = str(getattr(self.app.config.ui, "mandala_mode", "jarvis_ultron") or "jarvis_ultron")
-        self.mandala_mode_var = tk.StringVar(value=_mandala_labels.get(cur_m_mode, _mandala_labels["jarvis_ultron"]))
-        m_combo = ttk.Combobox(c_mand, textvariable=self.mandala_mode_var, values=list(_mandala_labels.values()), state="readonly")
+        self.mandala_mode_var = tk.StringVar(value=MANDALA_MODES.get(cur_m_mode, MANDALA_MODES["jarvis_ultron"]))
+        m_combo = ttk.Combobox(c_mand, textvariable=self.mandala_mode_var, values=list(MANDALA_MODES.values()), state="readonly")
         m_combo.pack(fill=tk.X, pady=(2, 6))
         m_combo.bind("<<ComboboxSelected>>", self._on_mandala_settings_changed)
 
         self._make_label_with_info(
             c_mand,
-            "Intensidad / Brillo del Mandala",
+            "Intensidad / Brillo del Fondo",
             "Controla qué tan visible luce el modelo matemático detrás de la conversación (al ocultar el chat brilla al 100%).",
         ).pack(anchor="w")
         self.mandala_intensity_var = tk.DoubleVar(value=float(getattr(self.app.config.ui, "mandala_intensity", 0.60) or 0.60))
@@ -2560,6 +2569,19 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
         ).pack(fill=tk.X, pady=(0, 5))
         self.mandala_intensity_var.trace_add("write", lambda *_: self._on_mandala_settings_changed())
+
+        self.keep_hidden_var = tk.BooleanVar(
+            value=bool(getattr(self.app.config.ui, "keep_chat_hidden_on_send", True))
+        )
+        self._make_toggle_with_info(
+            c_mand,
+            "Mantener solo el fondo al escribir o hablar",
+            self.keep_hidden_var,
+            "Si está activado y ocultaste el chat ('👁 Ocultar chat'), puedes seguir escribiendo o hablando sin que las burbujas de texto salten en pantalla.\n"
+            "Toda la conversación se sigue guardando en segundo plano para cuando pulses '✦ Mostrar chat'.",
+            command=self._on_mandala_settings_changed,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 6))
 
         self._make_soft_btn(
             c_mand,
@@ -5275,21 +5297,28 @@ class JarvisChatWindow:
         _step(0)
 
     def _push_bubble(self, role: str, header: str, text: str) -> None:
-        # Si el usuario envía/recibe algo con el chat oculto, volver a mostrarlo con suavidad
-        if not self._chat_bubbles_visible and role in ("user", "bot", "err"):
-            self._toggle_chat_bubbles_animated(force_visible=True)
         entry = {"role": role, "header": header, "text": text}
         self._chat_messages.append(entry)
+        # Si el chat está oculto, respetar la preferencia del usuario ('Mantener solo el fondo al escribir o hablar')
+        if not self._chat_bubbles_visible:
+            keep_only_bg = bool(getattr(self.app.config.ui, "keep_chat_hidden_on_send", True))
+            if keep_only_bg:
+                self._render_mandala_once()
+                return
+            if role in ("user", "bot", "err"):
+                self._toggle_chat_bubbles_animated(force_visible=True)
         self._animate_last_bubble_entry()
         self._scroll_chat_bottom()
 
     def _start_streaming_bubble(self) -> None:
         if self._streaming_active:
             return
-        if not self._chat_bubbles_visible:
-            self._toggle_chat_bubbles_animated(force_visible=True)
         self._streaming_active = True
         self._streaming_text = ""
+        if not self._chat_bubbles_visible:
+            if bool(getattr(self.app.config.ui, "keep_chat_hidden_on_send", True)):
+                return
+            self._toggle_chat_bubbles_animated(force_visible=True)
         self._layout_canvas_bubbles()
         self._scroll_chat_bottom()
 
@@ -5297,6 +5326,8 @@ class JarvisChatWindow:
         if not self._streaming_active:
             self._start_streaming_bubble()
         self._streaming_text += delta
+        if not self._chat_bubbles_visible and bool(getattr(self.app.config.ui, "keep_chat_hidden_on_send", True)):
+            return
         self._layout_canvas_bubbles()
         self._scroll_chat_bottom()
 
@@ -5546,24 +5577,48 @@ class JarvisChatWindow:
         self._pending_attachments.clear()
         self._render_attachments_bar()
 
-        # Comandos visuales instantáneos (<0.05s, estilo OpenUltron "Two looks")
+        # Comandos visuales instantáneos (<0.05s, cambio inmediato entre los 12 modelos matemáticos)
         if not att_list:
             low_cmd = text.lower().strip(" .,!?¡¿")
             _mode_cmds = {
-                "modo mandala": ("jarvis_ultron", "Mandala Neural Jarvis / Ultron (Avengers)"),
-                "modo caleidoscopio": ("kaleidoscope", "Caleidoscopio Audio-Reactivo (Espejos)"),
-                "modo nucleo": ("neural_orb", "Núcleo de Partículas 3D (OpenUltron)"),
-                "modo núcleo": ("neural_orb", "Núcleo de Partículas 3D (OpenUltron)"),
-                "desactiva el fondo": ("off", "Desactivado (Fondo limpio 0% CPU)"),
+                "modo mandala": "jarvis_ultron",
+                "modo ultron": "jarvis_ultron",
+                "modo jarvis": "jarvis_ultron",
+                "modo clasico": "classic_logo",
+                "modo clásico": "classic_logo",
+                "modo logo": "classic_logo",
+                "mandala clasico": "classic_logo",
+                "mandala clásico": "classic_logo",
+                "modo caleidoscopio": "kaleidoscope",
+                "modo nucleo": "neural_orb",
+                "modo núcleo": "neural_orb",
+                "modo lorenz": "lorenz_attractor",
+                "atractor de lorenz": "lorenz_attractor",
+                "modo lissajous": "lissajous",
+                "modo fourier": "fourier_spirograph",
+                "modo espirografo": "fourier_spirograph",
+                "modo espirógrafo": "fourier_spirograph",
+                "modo toroide": "clifford_torus",
+                "modo clifford": "clifford_torus",
+                "modo fibonacci": "fibonacci_spiral",
+                "modo espiral": "fibonacci_spiral",
+                "modo cimatica": "chladni_cymatics",
+                "modo cimática": "chladni_cymatics",
+                "modo chladni": "chladni_cymatics",
+                "modo merkaba": "sacred_merkaba",
+                "flor de la vida": "sacred_merkaba",
+                "desactiva el fondo": "off",
             }
             if low_cmd in _mode_cmds:
-                m_key, m_lbl = _mode_cmds[low_cmd]
+                m_key = _mode_cmds[low_cmd]
+                m_lbl = MANDALA_MODES[m_key]
                 self._append_user(text)
                 self.mandala_mode_var.set(m_lbl)
                 self._on_mandala_settings_changed()
-                self._push_bubble("bot", self.assistant_name.upper(), f"Visualizador cambiado a: {m_lbl}.")
+                self._push_bubble("bot", self.assistant_name.upper(), f"Modelo matemático cambiado a: {m_lbl}.")
+                self._log_console(f"Fondo animado cambiado a: {m_lbl}", "ok")
                 return
-            if low_cmd in ("oculta el chat", "ocultar chat", "modo visualizador"):
+            if low_cmd in ("oculta el chat", "ocultar chat", "modo visualizador", "solo fondo"):
                 self._toggle_chat_bubbles_animated(force_visible=False)
                 return
             if low_cmd in ("muestra el chat", "mostrar chat"):
@@ -7092,17 +7147,12 @@ class JarvisChatWindow:
 
     def _on_mandala_settings_changed(self, _e: Any = None) -> None:
         lbl = self.mandala_mode_var.get()
-        if "Caleidoscopio" in lbl:
-            mode = "kaleidoscope"
-        elif "Núcleo" in lbl:
-            mode = "neural_orb"
-        elif "Desactivado" in lbl:
-            mode = "off"
-        else:
-            mode = "jarvis_ultron"
+        mode = MANDALA_LABEL_TO_MODE.get(lbl, "jarvis_ultron")
         val = max(0.15, min(1.0, float(self.mandala_intensity_var.get())))
+        keep_hidden = bool(self.keep_hidden_var.get()) if hasattr(self, "keep_hidden_var") else True
         self.app.config.ui.mandala_mode = mode
         self.app.config.ui.mandala_intensity = round(val, 2)
+        self.app.config.ui.keep_chat_hidden_on_send = keep_hidden
         if self._mandala is not None:
             self._mandala.mode = mode
             self._mandala.intensity = val
@@ -7141,26 +7191,67 @@ class JarvisChatWindow:
         end_a = 1.0 if target_vis else 0.0
         start_y = self._chat_pan_y
         end_y = 0.0 if target_vis else 28.0
-        steps = 14
+        t0 = time.monotonic()
+        dur = 0.22
 
-        def _step_fade(i: int) -> None:
+        def _step_fade() -> None:
             self._chat_fade_job = None
             if not self.root.winfo_exists():
                 return
-            t = min(1.0, (i + 1) / float(steps))
-            # Ease-in-out cúbico suave
+            t = min(1.0, (time.monotonic() - t0) / dur)
             ease = 4 * t * t * t if t < 0.5 else 1.0 - ((-2 * t + 2) ** 3) / 2.0
             self._chat_alpha = start_a + (end_a - start_a) * ease
             self._chat_pan_y = start_y + (end_y - start_y) * ease
             self._layout_canvas_bubbles()
-            self._render_mandala_once()
-            if i + 1 < steps:
-                self._chat_fade_job = self.root.after(16, lambda: _step_fade(i + 1))
+            if t < 1.0:
+                self._chat_fade_job = self.root.after(14, _step_fade)
+            else:
+                self._render_mandala_once()
 
-        _step_fade(0)
+        _step_fade()
+
+    def _capture_widget_snapshot(self, widget: tk.Widget) -> Optional[Any]:
+        """Captura en ~2ms los píxeles reales de un panel para animar su paneo completo + difuminado alpha sin contraer hijos."""
+        try:
+            if not widget.winfo_exists() or not widget.winfo_ismapped():
+                return None
+            from PIL import ImageGrab
+
+            widget.update_idletasks()
+            w = widget.winfo_width()
+            h = widget.winfo_height()
+            if w < 24 or h < 24:
+                return None
+            rx = widget.winfo_rootx()
+            ry = widget.winfo_rooty()
+            return ImageGrab.grab(bbox=(rx, ry, rx + w, ry + h), all_screens=True).convert("RGB")
+        except Exception:
+            return None
+
+    def _prime_panel_console_snapshots(self) -> None:
+        """Pre-cachea instantáneas iniciales tras mapear la ventana para transiciones de difuminado inmediatas."""
+        try:
+            if not self.root.winfo_exists() or not self.root.winfo_ismapped():
+                return
+            if self._panel_visible and self._last_panel_snap is None:
+                self._last_panel_snap = self._capture_widget_snapshot(self.side_panel_card)
+            if self._console_visible and self._last_console_snap is None:
+                self._last_console_snap = self._capture_widget_snapshot(self.console_frame)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _hex_rgb_tuple(hex_color: str) -> tuple[int, int, int]:
+        s = (hex_color or "").strip().lstrip("#")
+        if len(s) == 6:
+            try:
+                return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+            except ValueError:
+                pass
+        return (14, 17, 24)
 
     def _toggle_panel(self) -> None:
-        """Desliza suavemente el panel lateral hacia afuera/adentro con animación ease-in-out y cero rastros."""
+        """Paneo horizontal 100% completo + difuminado alpha del panel lateral (cero contracción de contenido)."""
         if self._panel_animating:
             return
         total_w = self.h_pane.winfo_width()
@@ -7173,66 +7264,151 @@ class JarvisChatWindow:
                 self._panel_visible = True
             return
 
-        self._panel_animating = True
-        steps = 10
-        if self._panel_visible:
-            try:
-                start_x = self.h_pane.sash_coord(0)[0]
-            except Exception:
-                start_x = total_w - 404
-            end_x = total_w - 6
+        from PIL import Image, ImageTk
 
-            def _slide_out(i: int) -> None:
+        self._panel_animating = True
+        dur = 0.22
+        bg_rgb = self._hex_rgb_tuple(BG_CANVAS)
+
+        if self._panel_visible:
+            cur_w = max(260, self.side_panel_card.winfo_width())
+            cur_h = max(180, self.side_panel_card.winfo_height())
+            self._saved_panel_w = cur_w
+            snap = self._capture_widget_snapshot(self.side_panel_card)
+            if snap is not None:
+                self._last_panel_snap = snap
+
+            # Liberar minsize durante el deslizamiento para permitir recorrido del 100% hasta 0px
+            try:
+                self.h_pane.paneconfigure(self.side_panel_card, minsize=1)
+                self.h_pane.paneconfigure(self.left_area, minsize=120)
+            except Exception:
+                pass
+
+            # Fijar ancho interno del Notebook para que las tarjetas jamás se encojan mientras el borde hace paneo
+            self.notebook.pack_forget()
+            self.notebook.place(x=2, y=2, width=max(200, cur_w - 8), height=max(120, cur_h - 8))
+
+            veil: Optional[tk.Label] = None
+            bg_solid: Optional[Image.Image] = None
+            if snap is not None:
+                if snap.size != (cur_w, cur_h):
+                    snap = snap.resize((cur_w, cur_h), Image.Resampling.BILINEAR)
+                bg_solid = Image.new("RGB", (cur_w, cur_h), bg_rgb)
+                veil = tk.Label(self.side_panel_card, bg=BG_CANVAS, bd=0, highlightthickness=0)
+                veil.place(x=0, y=0, width=cur_w, height=cur_h)
+                veil.lift()
+
+            t0 = time.monotonic()
+
+            def _slide_out() -> None:
                 if not self.root.winfo_exists():
                     self._panel_animating = False
                     return
-                t = (i + 1) / float(steps)
-                ease = t * t * (3.0 - 2.0 * t)
-                nx = round(start_x + (end_x - start_x) * ease)
+                t = min(1.0, (time.monotonic() - t0) / dur)
+                ease = 4 * t * t * t if t < 0.5 else 1.0 - ((-2 * t + 2) ** 3) / 2.0
+                vis_w = max(1, round(cur_w * (1.0 - ease)))
+                nx = max(120, total_w - vis_w)
                 try:
+                    if veil is not None and snap is not None and bg_solid is not None and veil.winfo_exists():
+                        alpha = max(0.0, (1.0 - ease) ** 1.18)
+                        blended = Image.blend(bg_solid, snap, alpha)
+                        self._panel_veil_photo = ImageTk.PhotoImage(blended)
+                        veil.configure(image=self._panel_veil_photo)
                     self.h_pane.sash_place(0, nx, 0)
                     self._force_win32_redraw(self.h_pane)
                 except Exception:
                     pass
-                if i + 1 < steps:
-                    self.root.after(15, lambda: _slide_out(i + 1))
+
+                if t < 1.0:
+                    self.root.after(12, _slide_out)
                 else:
+                    if veil is not None and veil.winfo_exists():
+                        veil.destroy()
+                    self._panel_veil_photo = None
+                    self.notebook.place_forget()
+                    self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
                     self.h_pane.forget(self.side_panel_card)
+                    try:
+                        self.h_pane.paneconfigure(self.left_area, minsize=460)
+                    except Exception:
+                        pass
                     self._panel_visible = False
                     self._panel_animating = False
                     self._update_bubble_wraplengths()
+                    self._render_mandala_once()
                     self._force_win32_redraw(self.body)
 
-            _slide_out(0)
+            _slide_out()
         else:
-            self.h_pane.add(self.side_panel_card, stretch="never", minsize=356, width=20)
+            target_w = max(356, min(getattr(self, "_saved_panel_w", 404), max(356, total_w - 460)))
+            cur_h = max(180, self.h_pane.winfo_height())
+            try:
+                self.h_pane.paneconfigure(self.left_area, minsize=120)
+            except Exception:
+                pass
+            self.h_pane.add(self.side_panel_card, stretch="never", minsize=1, width=2)
             self._panel_visible = True
-            start_x = total_w - 16
-            end_x = max(460, total_w - 404)
 
-            def _slide_in(i: int) -> None:
+            # Mantener Notebook a su ancho completo mientras entra deslizándose desde el borde derecho
+            self.notebook.pack_forget()
+            self.notebook.place(x=2, y=2, width=max(200, target_w - 8), height=max(120, cur_h - 8))
+
+            snap = self._last_panel_snap
+            veil = None
+            bg_solid = None
+            if snap is not None:
+                if snap.size != (target_w, cur_h):
+                    snap = snap.resize((target_w, cur_h), Image.Resampling.BILINEAR)
+                bg_solid = Image.new("RGB", (target_w, cur_h), bg_rgb)
+                veil = tk.Label(self.side_panel_card, bg=BG_CANVAS, bd=0, highlightthickness=0)
+                veil.place(x=0, y=0, width=target_w, height=cur_h)
+                veil.lift()
+
+            t0 = time.monotonic()
+
+            def _slide_in() -> None:
                 if not self.root.winfo_exists():
                     self._panel_animating = False
                     return
-                t = (i + 1) / float(steps)
+                t = min(1.0, (time.monotonic() - t0) / dur)
                 ease = 1.0 - (1.0 - t) ** 3
-                nx = round(start_x + (end_x - start_x) * ease)
+                vis_w = max(2, round(target_w * ease))
+                nx = max(120, total_w - vis_w)
                 try:
+                    if veil is not None and snap is not None and bg_solid is not None and veil.winfo_exists():
+                        alpha = min(1.0, ease ** 0.90)
+                        blended = Image.blend(bg_solid, snap, alpha)
+                        self._panel_veil_photo = ImageTk.PhotoImage(blended)
+                        veil.configure(image=self._panel_veil_photo)
                     self.h_pane.sash_place(0, nx, 0)
                     self._force_win32_redraw(self.h_pane)
                 except Exception:
                     pass
-                if i + 1 < steps:
-                    self.root.after(15, lambda: _slide_in(i + 1))
+
+                if t < 1.0:
+                    self.root.after(12, _slide_in)
                 else:
+                    if veil is not None and veil.winfo_exists():
+                        veil.destroy()
+                    self._panel_veil_photo = None
+                    self.notebook.place_forget()
+                    self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+                    try:
+                        self.h_pane.paneconfigure(self.side_panel_card, minsize=356)
+                        self.h_pane.paneconfigure(self.left_area, minsize=460)
+                    except Exception:
+                        pass
                     self._panel_animating = False
                     self._update_bubble_wraplengths()
+                    self._render_mandala_once()
                     self._force_win32_redraw(self.body)
+                    self.root.after(60, lambda: setattr(self, "_last_panel_snap", self._capture_widget_snapshot(self.side_panel_card)))
 
-            _slide_in(0)
+            _slide_in()
 
     def _toggle_console(self) -> None:
-        """Desliza suavemente la consola inferior hacia abajo/arriba con easing fluido."""
+        """Paneo vertical 100% completo + difuminado alpha de la consola inferior (cero contracción vertical)."""
         if self._console_animating:
             return
         total_h = self.v_pane.winfo_height()
@@ -7245,61 +7421,143 @@ class JarvisChatWindow:
                 self._console_visible = True
             return
 
-        self._console_animating = True
-        steps = 9
-        if self._console_visible:
-            try:
-                start_y = self.v_pane.sash_coord(0)[1]
-            except Exception:
-                start_y = total_h - 138
-            end_y = total_h - 4
+        from PIL import Image, ImageTk
 
-            def _collapse(i: int) -> None:
+        self._console_animating = True
+        dur = 0.21
+        bg_rgb = self._hex_rgb_tuple(BG_CANVAS)
+
+        if self._console_visible:
+            cur_w = max(240, self.console_frame.winfo_width())
+            cur_h = max(95, self.console_frame.winfo_height())
+            self._saved_console_h = cur_h
+            snap = self._capture_widget_snapshot(self.console_frame)
+            if snap is not None:
+                self._last_console_snap = snap
+
+            try:
+                self.v_pane.paneconfigure(self.console_frame, minsize=1)
+                self.v_pane.paneconfigure(self.chat_top_frame, minsize=80)
+            except Exception:
+                pass
+
+            self.console_inner.pack_forget()
+            self.console_inner.place(x=0, y=0, width=max(180, cur_w - 6), height=max(60, cur_h - 6))
+
+            veil: Optional[tk.Label] = None
+            bg_solid: Optional[Image.Image] = None
+            if snap is not None:
+                if snap.size != (cur_w, cur_h):
+                    snap = snap.resize((cur_w, cur_h), Image.Resampling.BILINEAR)
+                bg_solid = Image.new("RGB", (cur_w, cur_h), bg_rgb)
+                veil = tk.Label(self.console_frame, bg=BG_CANVAS, bd=0, highlightthickness=0)
+                veil.place(x=0, y=0, width=cur_w, height=cur_h)
+                veil.lift()
+
+            t0 = time.monotonic()
+
+            def _collapse() -> None:
                 if not self.root.winfo_exists():
                     self._console_animating = False
                     return
-                t = (i + 1) / float(steps)
-                ease = t * t * (3.0 - 2.0 * t)
-                ny = round(start_y + (end_y - start_y) * ease)
+                t = min(1.0, (time.monotonic() - t0) / dur)
+                ease = 4 * t * t * t if t < 0.5 else 1.0 - ((-2 * t + 2) ** 3) / 2.0
+                vis_h = max(1, round(cur_h * (1.0 - ease)))
+                ny = max(80, total_h - vis_h)
                 try:
+                    if veil is not None and snap is not None and bg_solid is not None and veil.winfo_exists():
+                        alpha = max(0.0, (1.0 - ease) ** 1.18)
+                        blended = Image.blend(bg_solid, snap, alpha)
+                        self._console_veil_photo = ImageTk.PhotoImage(blended)
+                        veil.configure(image=self._console_veil_photo)
                     self.v_pane.sash_place(0, 0, ny)
                     self._force_win32_redraw(self.v_pane)
                 except Exception:
                     pass
-                if i + 1 < steps:
-                    self.root.after(15, lambda: _collapse(i + 1))
+
+                if t < 1.0:
+                    self.root.after(12, _collapse)
                 else:
+                    if veil is not None and veil.winfo_exists():
+                        veil.destroy()
+                    self._console_veil_photo = None
+                    self.console_inner.place_forget()
+                    self.console_inner.pack(fill=tk.BOTH, expand=True)
                     self.v_pane.forget(self.console_frame)
+                    try:
+                        self.v_pane.paneconfigure(self.chat_top_frame, minsize=210)
+                    except Exception:
+                        pass
                     self._console_visible = False
                     self._console_animating = False
+                    self._render_mandala_once()
                     self._force_win32_redraw(self.left_area)
 
-            _collapse(0)
+            _collapse()
         else:
-            self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=18)
+            target_h = max(95, min(getattr(self, "_saved_console_h", 138), max(95, total_h - 215)))
+            cur_w = max(240, self.v_pane.winfo_width())
+            try:
+                self.v_pane.paneconfigure(self.chat_top_frame, minsize=80)
+            except Exception:
+                pass
+            self.v_pane.add(self.console_frame, stretch="never", minsize=1, height=2)
             self._console_visible = True
-            start_y = total_h - 16
-            end_y = max(215, total_h - 142)
 
-            def _expand(i: int) -> None:
+            self.console_inner.pack_forget()
+            self.console_inner.place(x=0, y=0, width=max(180, cur_w - 6), height=max(60, target_h - 6))
+
+            snap = self._last_console_snap
+            veil = None
+            bg_solid = None
+            if snap is not None:
+                if snap.size != (cur_w, target_h):
+                    snap = snap.resize((cur_w, target_h), Image.Resampling.BILINEAR)
+                bg_solid = Image.new("RGB", (cur_w, target_h), bg_rgb)
+                veil = tk.Label(self.console_frame, bg=BG_CANVAS, bd=0, highlightthickness=0)
+                veil.place(x=0, y=0, width=cur_w, height=target_h)
+                veil.lift()
+
+            t0 = time.monotonic()
+
+            def _expand() -> None:
                 if not self.root.winfo_exists():
                     self._console_animating = False
                     return
-                t = (i + 1) / float(steps)
+                t = min(1.0, (time.monotonic() - t0) / dur)
                 ease = 1.0 - (1.0 - t) ** 3
-                ny = round(start_y + (end_y - start_y) * ease)
+                vis_h = max(2, round(target_h * ease))
+                ny = max(80, total_h - vis_h)
                 try:
+                    if veil is not None and snap is not None and bg_solid is not None and veil.winfo_exists():
+                        alpha = min(1.0, ease ** 0.90)
+                        blended = Image.blend(bg_solid, snap, alpha)
+                        self._console_veil_photo = ImageTk.PhotoImage(blended)
+                        veil.configure(image=self._console_veil_photo)
                     self.v_pane.sash_place(0, 0, ny)
                     self._force_win32_redraw(self.v_pane)
                 except Exception:
                     pass
-                if i + 1 < steps:
-                    self.root.after(15, lambda: _expand(i + 1))
-                else:
-                    self._console_animating = False
-                    self._force_win32_redraw(self.left_area)
 
-            _expand(0)
+                if t < 1.0:
+                    self.root.after(12, _expand)
+                else:
+                    if veil is not None and veil.winfo_exists():
+                        veil.destroy()
+                    self._console_veil_photo = None
+                    self.console_inner.place_forget()
+                    self.console_inner.pack(fill=tk.BOTH, expand=True)
+                    try:
+                        self.v_pane.paneconfigure(self.console_frame, minsize=95)
+                        self.v_pane.paneconfigure(self.chat_top_frame, minsize=210)
+                    except Exception:
+                        pass
+                    self._console_animating = False
+                    self._render_mandala_once()
+                    self._force_win32_redraw(self.left_area)
+                    self.root.after(60, lambda: setattr(self, "_last_console_snap", self._capture_widget_snapshot(self.console_frame)))
+
+            _expand()
 
     def _open_help_qa_dialog(self) -> None:
         """Centro interactivo de Ayuda y Preguntas Frecuentes (Q&A) con buscador y accesos directos."""
@@ -7369,11 +7627,20 @@ class JarvisChatWindow:
             actions_map: dict[str, Callable[[], None]] = {
                 "tab_model": lambda: self.notebook.select(self.tab_model),
                 "tab_voice": lambda: self.notebook.select(self.tab_voice),
+                "tab_skills": lambda: self.notebook.select(self.tab_skills),
                 "tab_theme": lambda: self.notebook.select(self.tab_theme),
+                "tab_sys": lambda: self.notebook.select(self.tab_sys),
                 "open_models": self._open_model_manager_dialog,
                 "open_vram": self._open_vram_dialog,
                 "open_voices": self._open_voice_manager_dialog,
                 "open_clone": self._open_voice_clone_dialog,
+                "open_gems": self._open_gems_manager_dialog,
+                "open_skills_guide": self._open_skills_mcp_guide_dialog,
+                "open_recipes": self._open_recipes_dialog,
+                "open_scheduler": self._open_scheduler_dialog,
+                "open_benchmark": self._open_benchmark_dialog,
+                "open_history": self._open_command_history_dialog,
+                "open_updater": self._open_updater_dialog,
                 "open_privacy": self._open_privacy_sovereignty_dialog,
                 "open_kb": self._open_knowledge_base_dialog,
                 "open_routines": self._open_routines_manager_dialog,
