@@ -766,17 +766,31 @@ class JarvisAgent:
                             for s in (tool_schemas or [])
                             if s.get("function", {}).get("name")
                         ]
+                        promised_next = (
+                            "ahora, abriré" in low_c
+                            or "ahora abriré" in low_c
+                            or "ahora, cerraré" in low_c
+                            or "ahora cerraré" in low_c
+                            or "ahora voy a " in low_c
+                            or "procederé a " in low_c
+                            or "a continuación, " in low_c
+                        )
                         narrated_tool = (
-                            not had_tool_calls
-                            and tool_schemas
+                            bool(tool_schemas)
                             and step < max_steps
                             and tool_nudge_retries < 1
                             and (
-                                "llamando a las herramientas" in low_c
-                                or "llamamos a " in low_c
-                                or "voy a ejecutar estos pasos" in low_c
-                                or "ejecutando la herramienta" in low_c
-                                or any(tn and f"`{tn}`" in content for tn in selected_tool_names)
+                                promised_next
+                                or (
+                                    not had_tool_calls
+                                    and (
+                                        "llamando a las herramientas" in low_c
+                                        or "llamamos a " in low_c
+                                        or "voy a ejecutar estos pasos" in low_c
+                                        or "ejecutando la herramienta" in low_c
+                                        or any(tn and f"`{tn}`" in content for tn in selected_tool_names)
+                                    )
+                                )
                             )
                         )
                         if narrated_tool:

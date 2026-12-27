@@ -338,7 +338,7 @@ class LocalTTS:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
             tmp_mp3 = tf.name
         try:
-            asyncio.run(_gen(tmp_mp3))
+            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=9.0))
             # Reproducir con Windows Media (av) ya instalado en .venv
             import av
 
@@ -356,11 +356,51 @@ class LocalTTS:
                 AUDIO_BUS.schedule_playback_envelope(pcm, 24000, source="tts")
                 sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
                 AUDIO_BUS.clear_playback()
+        except Exception as exc:
+            logger.warning("Edge TTS falló (%s). Usando respaldo local offline (Kokoro/Piper/SAPI5)...", exc)
+            try:
+                self._speak_offline_fallback(text)
+            except Exception as exc2:
+                logger.error("También falló el respaldo local TTS: %s", exc2)
         finally:
             try:
                 Path(tmp_mp3).unlink(missing_ok=True)
             except Exception:
                 pass
+
+    def _speak_offline_fallback(self, text: str) -> None:
+        """Respaldo inmediato sin internet cuando Edge TTS falla o da timeout."""
+        prev_eng = self._active_engine
+        try:
+            if self.kokoro_model_path and self.kokoro_model_path.exists() and self.kokoro_voices_path and self.kokoro_voices_path.exists():
+                self._active_engine = "kokoro"
+                self._kokoro = None
+                self._load_kokoro()
+            elif self.model_path.exists() and self.config_path.exists():
+                self._active_engine = "piper"
+                self._piper = None
+                self._load_piper()
+            else:
+                self._active_engine = "sapi"
+                self._speak_sapi(text)
+                return
+
+            sentences = split_sentences(text)
+            for idx, sentence in enumerate(sentences):
+                if self._stop_flag.is_set():
+                    break
+                pcm, sr = self.synthesize_pcm(sentence)
+                if pcm.size == 0 or self._stop_flag.is_set():
+                    continue
+                if idx == 0:
+                    pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
+                try:
+                    AUDIO_BUS.schedule_playback_envelope(pcm, sr, source="tts")
+                    sd.play(pcm, samplerate=sr, device=self.output_device, blocking=True)
+                finally:
+                    AUDIO_BUS.clear_playback()
+        finally:
+            self._active_engine = prev_eng
 
     def stop(self) -> None:
         self._stop_flag.set()
