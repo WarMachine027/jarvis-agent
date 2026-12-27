@@ -872,13 +872,22 @@ class _RoundedCard(tk.Canvas):
 
 
 def _apply_dark_titlebar(window: tk.Misc, round_small: bool = False) -> None:
-    """Activa barra de título oscura, esquinas redondeadas nativas y borde oscuro en Windows 11."""
+    """Activa barra de título oscura, esquinas redondeadas nativas y borde oscuro en Windows 11 (x64 seguro)."""
     def _apply() -> None:
         try:
             import ctypes
+            from ctypes import wintypes
 
+            if not window.winfo_exists():
+                return
             hwnd = _get_root_hwnd(window)
+            if not hwnd:
+                return
             dwmapi = ctypes.windll.dwmapi
+            if not getattr(dwmapi.DwmSetWindowAttribute, "_argtypes_set", False):
+                dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+                dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+                dwmapi.DwmSetWindowAttribute._argtypes_set = True  # type: ignore[attr-defined]
             dark = ctypes.c_int(1)
             dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(dark), ctypes.sizeof(dark))
             corner = ctypes.c_int(3 if round_small else 2)
@@ -891,10 +900,11 @@ def _apply_dark_titlebar(window: tk.Misc, round_small: bool = False) -> None:
             pass
 
     _apply()
-    try:
-        window.after(60, _apply)
-    except Exception:
-        pass
+    for delay in (60, 220):
+        try:
+            window.after(delay, _apply)
+        except Exception:
+            pass
 
 
 class _ModernSlider(tk.Frame):
@@ -1138,14 +1148,16 @@ class _DarkModal(tk.Toplevel):
         if animate_open:
             try:
                 self.attributes("-alpha", 0.0)
-                self.geometry(f"{fit_w}x{fit_h}+{x}+{y + 14}")
+                self.geometry(f"{fit_w}x{fit_h}+{x}+{y + 22}")
             except Exception:
                 self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
                 animate_open = False
         else:
             self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
 
-        ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
+        ico_path = ensure_themed_icon_file(ACCENT)
+        if not ico_path.exists():
+            ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
         if not ico_path.exists():
             ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_chat.ico"
         if ico_path.exists():
@@ -1160,23 +1172,33 @@ class _DarkModal(tk.Toplevel):
         self.grab_set()
         self.focus_set()
         if animate_open:
-            self._run_open_anim(0)
+            # Iniciar tras completar la construcción de los widgets hijos para que el paneo+difuminado sea 100% fluido
+            self.after(18, self._start_open_anim)
 
-    def _run_open_anim(self, step: int) -> None:
+    def _start_open_anim(self) -> None:
         if self._closing_anim or not self.winfo_exists():
             return
-        total = 10
-        t = min(1.0, (step + 1) / float(total))
-        ease = 1.0 - (1.0 - t) ** 3
+        t0 = time.monotonic()
+        dur = 0.24
         fw, fh, tx, ty = self._target_geom
-        cur_y = round(ty + 14 * (1.0 - ease))
-        try:
-            self.attributes("-alpha", round(ease, 3))
-            self.geometry(f"{fw}x{fh}+{tx}+{cur_y}")
-        except Exception:
-            return
-        if step + 1 < total:
-            self.after(15, lambda: self._run_open_anim(step + 1))
+
+        def _step() -> None:
+            if self._closing_anim or not self.winfo_exists():
+                return
+            t = min(1.0, (time.monotonic() - t0) / dur)
+            ease = 1.0 - (1.0 - t) ** 3
+            cur_y = round(ty + 22 * (1.0 - ease))
+            try:
+                self.attributes("-alpha", round(ease, 3))
+                self.geometry(f"{fw}x{fh}+{tx}+{cur_y}")
+            except Exception:
+                return
+            if t < 1.0:
+                self.after(12, _step)
+            else:
+                _apply_dark_titlebar(self)
+
+        _step()
 
     def close_animated(self) -> None:
         if self._closing_anim or not self.winfo_exists():
@@ -1191,25 +1213,26 @@ class _DarkModal(tk.Toplevel):
             pass
         x0, y0 = self.winfo_x(), self.winfo_y()
         w0, h0 = self.winfo_width(), self.winfo_height()
+        t0 = time.monotonic()
+        dur = 0.18
 
-        def _step_out(idx: int) -> None:
+        def _step_out() -> None:
             if not self.winfo_exists():
                 return
-            total = 7
-            t = min(1.0, (idx + 1) / float(total))
+            t = min(1.0, (time.monotonic() - t0) / dur)
             ease = t * t
             try:
                 self.attributes("-alpha", round(max(0.0, 1.0 - ease), 3))
-                self.geometry(f"{w0}x{h0}+{x0}+{round(y0 + 10 * ease)}")
+                self.geometry(f"{w0}x{h0}+{x0}+{round(y0 + 16 * ease)}")
             except Exception:
-                super().destroy()
+                super(_DarkModal, self).destroy()
                 return
-            if idx + 1 < total:
-                self.after(14, lambda: _step_out(idx + 1))
+            if t < 1.0:
+                self.after(12, _step_out)
             else:
-                super().destroy()
+                super(_DarkModal, self).destroy()
 
-        _step_out(0)
+        _step_out()
 
 
 class JarvisChatWindow:
@@ -1384,7 +1407,7 @@ class JarvisChatWindow:
                         if e.widget is self.root and getattr(self, "_current_ico_path", None) is not None:
                             p = self._current_ico_path
                             d = f"Asistente de IA Local ({self.assistant_name})"
-                            self.root.after(40, lambda p=p, d=d: _apply_windows_taskbar_icon(self.root, p, display_name=d))
+                            self.root.after(40, lambda p=p, d=d: (_apply_windows_taskbar_icon(self.root, p, display_name=d), _apply_dark_titlebar(self.root)))
 
                     self.root.bind("<Map>", _on_root_map, add="+")
                 self.root.after(120, lambda p=ico_path, d=disp: _apply_windows_taskbar_icon(self.root, p, display_name=d))
@@ -3726,10 +3749,11 @@ class JarvisChatWindow:
         piper_dir.mkdir(parents=True, exist_ok=True)
 
         win = _DarkModal(self.root, "Clonar o Importar Mi Voz (100% Local)", width=780, height=660)
-        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        hdr.pack(side=tk.TOP, fill=tk.X)
+        hdr_card = _RoundedCard(win, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        hdr_card.pack(side=tk.TOP, fill=tk.X, padx=16, pady=(12, 0))
+        hdr = hdr_card.body
         tk.Label(hdr, text="Tu Propia Voz — Clonación e Importación Local", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
-            anchor="w", padx=16, pady=(10, 2)
+            anchor="w", padx=14, pady=(8, 2)
         )
         tk.Label(
             hdr,
@@ -3737,23 +3761,26 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
-        ).pack(anchor="w", padx=16, pady=(0, 8))
+        ).pack(anchor="w", padx=14, pady=(0, 8))
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
         self._make_btn(foot, "Abrir models/voices_custom", lambda: subprocess.Popen(["explorer.exe", str(custom_dir)])).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(foot, "Abrir models/piper", lambda: subprocess.Popen(["explorer.exe", str(piper_dir)])).pack(side=tk.LEFT)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        self._make_btn(foot, "Cerrar", win.close_animated).pack(side=tk.RIGHT)
 
-        nb = ttk.Notebook(win)
-        nb.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        nb_card = _RoundedCard(win, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True)
+        nb_card.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        nb = ttk.Notebook(nb_card.body)
+        nb.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
 
         # ---------------- TAB 1: Clonación rápida XTTS-v2 (WAV 10–20 s) ----------------
         t_xtts = ttk.Frame(nb)
         nb.add(t_xtts, text="Opción 1: Clonación rápida (WAV 12 s)")
 
-        x_card = tk.Frame(t_xtts, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        x_card.pack(fill=tk.X, padx=10, pady=(10, 6))
+        x_card_rc = _RoundedCard(t_xtts, bg=BG_SURFACE, parent_bg=BG_SIDEBAR, border_color=BORDER, radius=11, pad=2)
+        x_card_rc.pack(fill=tk.X, padx=10, pady=(10, 6))
+        x_card = x_card_rc.body
         xtts_status_lbl = tk.Label(
             x_card,
             text="Motor XTTS-v2: INSTALADO ✓" if is_xtts_installed() else "Motor XTTS-v2: No instalado (opcional, ~2–4 GB; ideal con GPU NVIDIA)",
@@ -5826,27 +5853,33 @@ class JarvisChatWindow:
         import json
 
         win = _DarkModal(self.root, "Editor de Memoria Profunda y Playbooks", width=820, height=580)
-        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        hdr.pack(side=tk.TOP, fill=tk.X)
-        tk.Label(hdr, text="Memoria Profunda y Playbooks Aprendidos", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=16, pady=(10, 2))
-        tk.Label(hdr, text="Edita, añade o elimina hechos, enlaces favoritos (Spotify, campus, web) y procedimientos de apps.", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w", padx=16, pady=(0, 8))
+        hdr_card = _RoundedCard(win, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        hdr_card.pack(side=tk.TOP, fill=tk.X, padx=16, pady=(12, 0))
+        hdr = hdr_card.body
+        tk.Label(hdr, text="Memoria Profunda y Playbooks Aprendidos", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(anchor="w", padx=14, pady=(8, 2))
+        tk.Label(hdr, text="Edita, añade o elimina hechos, enlaces favoritos (Spotify, campus, web) y procedimientos de apps.", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w", padx=14, pady=(0, 8))
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 10))
         st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        self._make_btn(foot, "Cerrar", win.close_animated).pack(side=tk.RIGHT)
 
-        nb = ttk.Notebook(win)
-        nb.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        nb_card = _RoundedCard(win, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True)
+        nb_card.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        nb = ttk.Notebook(nb_card.body)
+        nb.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
 
         # Tab 1: Hechos y Enlaces
         t_facts = ttk.Frame(nb)
         nb.add(t_facts, text="Hechos y Enlaces")
-        f_list = tk.Listbox(t_facts, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, font=("Segoe UI", 9))
-        f_list.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
-        f_form = tk.Frame(t_facts, bg=BG_SURFACE)
-        f_form.pack(fill=tk.X, padx=10, pady=(0, 8))
+        f_list_rc = _RoundedCard(t_facts, bg=BG_INPUT, parent_bg=BG_SIDEBAR, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        f_list_rc.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
+        f_list = tk.Listbox(f_list_rc.body, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, highlightthickness=0, font=("Segoe UI", 9))
+        f_list.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        f_form_rc = _RoundedCard(t_facts, bg=BG_SURFACE, parent_bg=BG_SIDEBAR, border_color=BORDER, radius=11, pad=2)
+        f_form_rc.pack(fill=tk.X, padx=10, pady=(0, 8))
+        f_form = f_form_rc.body
         f_cat_var = tk.StringVar(value="enlace")
         f_txt_var = tk.StringVar(value="")
         tk.Label(f_form, text="Categoría:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(8, 4), pady=6)
@@ -5886,10 +5919,13 @@ class JarvisChatWindow:
         # Tab 2: Playbooks de Apps
         t_pb = ttk.Frame(nb)
         nb.add(t_pb, text="Playbooks de Apps")
-        p_list = tk.Listbox(t_pb, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, font=("Segoe UI", 9))
-        p_list.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
-        p_form = tk.Frame(t_pb, bg=BG_SURFACE)
-        p_form.pack(fill=tk.X, padx=10, pady=(0, 8))
+        p_list_rc = _RoundedCard(t_pb, bg=BG_INPUT, parent_bg=BG_SIDEBAR, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        p_list_rc.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
+        p_list = tk.Listbox(p_list_rc.body, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, highlightthickness=0, font=("Segoe UI", 9))
+        p_list.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        p_form_rc = _RoundedCard(t_pb, bg=BG_SURFACE, parent_bg=BG_SIDEBAR, border_color=BORDER, radius=11, pad=2)
+        p_form_rc.pack(fill=tk.X, padx=10, pady=(0, 8))
+        p_form = p_form_rc.body
         p_app_var = tk.StringVar(value="")
         p_task_var = tk.StringVar(value="")
         p_steps_var = tk.StringVar(value="")
@@ -6773,10 +6809,11 @@ class JarvisChatWindow:
     def _open_routines_manager_dialog(self) -> None:
         """Gestor completo de rutinas por voz multi-frase (crear, editar, activar/desactivar, eliminar)."""
         win = _DarkModal(self.root, "Gestor de Rutinas por Voz (Multi-frase)", width=820, height=580)
-        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        hdr.pack(side=tk.TOP, fill=tk.X)
+        hdr_card = _RoundedCard(win, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2)
+        hdr_card.pack(side=tk.TOP, fill=tk.X, padx=16, pady=(12, 0))
+        hdr = hdr_card.body
         tk.Label(hdr, text="Rutinas Rápidas por Voz (Varias frases → Múltiples acciones)", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
-            anchor="w", padx=16, pady=(10, 2)
+            anchor="w", padx=14, pady=(8, 2)
         )
         tk.Label(
             hdr,
@@ -6784,28 +6821,31 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
-        ).pack(anchor="w", padx=16, pady=(0, 8))
+        ).pack(anchor="w", padx=14, pady=(0, 8))
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
         st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        self._make_btn(foot, "Cerrar", win.close_animated).pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
 
-        left = tk.Frame(body, bg=BG_SURFACE, width=230, highlightthickness=1, highlightbackground=BORDER)
-        left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
-        left.pack_propagate(False)
+        left_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True)
+        left_rc.configure(width=238)
+        left_rc.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        left_rc.pack_propagate(False)
+        left = left_rc.body
         tk.Label(left, text="MIS RUTINAS", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=10, pady=(8, 3))
         r_list = tk.Listbox(left, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, font=("Segoe UI", 9))
         r_list.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
         l_acts = tk.Frame(left, bg=BG_SURFACE)
         l_acts.pack(fill=tk.X, padx=8, pady=(0, 8))
 
-        right = tk.Frame(body, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
-        right.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+        right_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True)
+        right_rc.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+        right = right_rc.body
 
         tk.Label(right, text="NOMBRE DE LA RUTINA", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(8, 1))
         name_var = tk.StringVar()
@@ -7089,8 +7129,25 @@ class JarvisChatWindow:
             pass
 
     def _bind_fluid_paned_resize(self, pane: tk.PanedWindow, horizontal: bool = True) -> None:
-        """Controlador fluido a ~55 FPS para PanedWindow: redimensiona en vivo sin artefactos ni cortes escalonados."""
+        """Controlador fluido a ~60+ FPS para PanedWindow: redimensiona en vivo sin artefactos ni bloqueo de eventos."""
         drag_state: dict[str, Any] = {"active": False, "last_ts": 0.0}
+
+        def _fast_redraw(target: tk.Widget) -> None:
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                hwnd = int(target.winfo_id())
+                if not hwnd:
+                    return
+                user32 = ctypes.windll.user32
+                if not getattr(user32.RedrawWindow, "_argtypes_set", False):
+                    user32.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
+                    user32.RedrawWindow.restype = wintypes.BOOL
+                    user32.RedrawWindow._argtypes_set = True  # type: ignore[attr-defined]
+                user32.RedrawWindow(hwnd, None, None, 0x0185)
+            except Exception:
+                pass
 
         def _on_press(e: tk.Event) -> None:
             try:
@@ -7103,7 +7160,7 @@ class JarvisChatWindow:
             if not drag_state["active"]:
                 return
             now = time.monotonic()
-            if (now - drag_state["last_ts"]) < 0.018:
+            if (now - drag_state["last_ts"]) < 0.015:
                 return
             drag_state["last_ts"] = now
             try:
@@ -7115,7 +7172,7 @@ class JarvisChatWindow:
                     total_h = max(360, pane.winfo_height())
                     ny = max(215, min(total_h - 95, e.y))
                     pane.sash_place(0, 0, ny)
-                self._force_win32_redraw(pane)
+                _fast_redraw(pane)
             except Exception:
                 pass
 
@@ -7382,12 +7439,11 @@ class JarvisChatWindow:
                         self._panel_veil_photo = ImageTk.PhotoImage(blended)
                         veil.configure(image=self._panel_veil_photo)
                     self.h_pane.sash_place(0, nx, 0)
-                    self._force_win32_redraw(self.h_pane)
                 except Exception:
                     pass
 
                 if t < 1.0:
-                    self.root.after(12, _slide_out)
+                    self.root.after(10, _slide_out)
                 else:
                     if veil is not None and veil.winfo_exists():
                         veil.destroy()
@@ -7448,12 +7504,11 @@ class JarvisChatWindow:
                         self._panel_veil_photo = ImageTk.PhotoImage(blended)
                         veil.configure(image=self._panel_veil_photo)
                     self.h_pane.sash_place(0, nx, 0)
-                    self._force_win32_redraw(self.h_pane)
                 except Exception:
                     pass
 
                 if t < 1.0:
-                    self.root.after(12, _slide_in)
+                    self.root.after(10, _slide_in)
                 else:
                     if veil is not None and veil.winfo_exists():
                         veil.destroy()
@@ -7537,12 +7592,11 @@ class JarvisChatWindow:
                         self._console_veil_photo = ImageTk.PhotoImage(blended)
                         veil.configure(image=self._console_veil_photo)
                     self.v_pane.sash_place(0, 0, ny)
-                    self._force_win32_redraw(self.v_pane)
                 except Exception:
                     pass
 
                 if t < 1.0:
-                    self.root.after(12, _collapse)
+                    self.root.after(10, _collapse)
                 else:
                     if veil is not None and veil.winfo_exists():
                         veil.destroy()
@@ -7601,12 +7655,11 @@ class JarvisChatWindow:
                         self._console_veil_photo = ImageTk.PhotoImage(blended)
                         veil.configure(image=self._console_veil_photo)
                     self.v_pane.sash_place(0, 0, ny)
-                    self._force_win32_redraw(self.v_pane)
                 except Exception:
                     pass
 
                 if t < 1.0:
-                    self.root.after(12, _expand)
+                    self.root.after(10, _expand)
                 else:
                     if veil is not None and veil.winfo_exists():
                         veil.destroy()
@@ -8302,17 +8355,21 @@ class JarvisChatWindow:
     def run(self) -> None:
         try:
             self.root.attributes("-alpha", 0.0)
+            _apply_dark_titlebar(self.root)
+            t0 = time.monotonic()
 
-            def _fade_in(step: int) -> None:
+            def _fade_in() -> None:
                 if not self.root.winfo_exists():
                     return
-                t = min(1.0, (step + 1) / 10.0)
+                t = min(1.0, (time.monotonic() - t0) / 0.22)
                 ease = 1.0 - (1.0 - t) ** 3
                 self.root.attributes("-alpha", round(ease, 3))
-                if step + 1 < 10:
-                    self.root.after(16, lambda: _fade_in(step + 1))
+                if t < 1.0:
+                    self.root.after(12, _fade_in)
+                else:
+                    _apply_dark_titlebar(self.root)
 
-            self.root.after(20, lambda: _fade_in(0))
+            self.root.after(20, _fade_in)
         except Exception:
             pass
         self.root.mainloop()
