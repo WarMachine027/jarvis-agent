@@ -1802,7 +1802,7 @@ class JarvisChatWindow:
 
         # ---- Área izquierda: Chat arriba + Compositor + Consola ABAJO ----
         self.left_area = tk.Frame(self.h_pane, bg=BG_CANVAS)
-        self.h_pane.add(self.left_area, stretch="always", minsize=460)
+        self.h_pane.add(self.left_area, stretch="always", minsize=520)
 
         # ---- Panel derecho: Inspector Studio redondeado (redimensionable sin rastros con repintado fluido 60 FPS) ----
         self.side_panel_card = _RoundedCard(
@@ -7066,7 +7066,7 @@ class JarvisChatWindow:
         self._log_console(f"Estilo de conversación actualizado: {val}", "ok")
 
     def _force_win32_redraw(self, widget: Optional[tk.Misc] = None) -> None:
-        """Invalida suavemente la región de Windows DWM/GDI con argtypes x64 seguros (sin RDW_ERASE ni update_idletasks re-entrante)."""
+        """Fuerza a Windows DWM/GDI a invalidar, borrar fondo y repintar hijos con argtypes x64 seguros (cero estelas al arrastrar)."""
         try:
             import ctypes
             from ctypes import wintypes
@@ -7074,6 +7074,7 @@ class JarvisChatWindow:
             target = widget or self.root
             if not target.winfo_exists() or not target.winfo_ismapped():
                 return
+            target.update_idletasks()
             hwnd = int(target.winfo_id())
             if not hwnd:
                 return
@@ -7082,8 +7083,8 @@ class JarvisChatWindow:
                 user32.RedrawWindow.argtypes = [wintypes.HWND, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT]
                 user32.RedrawWindow.restype = wintypes.BOOL
                 user32.RedrawWindow._argtypes_set = True  # type: ignore[attr-defined]
-            # RDW_INVALIDATE (0x0001) | RDW_ALLCHILDREN (0x0080): repinta sin borrar fondos ni provocar WM_PAINT re-entrante
-            user32.RedrawWindow(hwnd, None, None, 0x0081)
+            # RDW_INVALIDATE (0x1) | RDW_ERASE (0x4) | RDW_ALLCHILDREN (0x80) | RDW_UPDATENOW (0x100) | RDW_FRAME (0x400)
+            user32.RedrawWindow(hwnd, None, None, 0x0585)
         except Exception:
             pass
 
@@ -7107,8 +7108,8 @@ class JarvisChatWindow:
             drag_state["last_ts"] = now
             try:
                 if horizontal:
-                    total_w = max(820, pane.winfo_width())
-                    nx = max(460, min(total_w - 356, e.x))
+                    total_w = max(880, pane.winfo_width())
+                    nx = max(520, min(total_w - 356, e.x))
                     pane.sash_place(0, nx, 0)
                 else:
                     total_h = max(360, pane.winfo_height())
@@ -7395,7 +7396,7 @@ class JarvisChatWindow:
                     self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
                     self.h_pane.forget(self.side_panel_card)
                     try:
-                        self.h_pane.paneconfigure(self.left_area, minsize=460)
+                        self.h_pane.paneconfigure(self.left_area, minsize=520)
                     except Exception:
                         pass
                     self._panel_visible = False
@@ -7406,7 +7407,7 @@ class JarvisChatWindow:
 
             _slide_out()
         else:
-            target_w = max(356, min(getattr(self, "_saved_panel_w", 404), max(356, total_w - 460)))
+            target_w = max(356, min(getattr(self, "_saved_panel_w", 404), max(356, total_w - 520)))
             cur_h = max(180, self.h_pane.winfo_height())
             try:
                 self.h_pane.paneconfigure(self.left_area, minsize=120)
@@ -7461,7 +7462,7 @@ class JarvisChatWindow:
                     self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
                     try:
                         self.h_pane.paneconfigure(self.side_panel_card, minsize=356)
-                        self.h_pane.paneconfigure(self.left_area, minsize=460)
+                        self.h_pane.paneconfigure(self.left_area, minsize=520)
                     except Exception:
                         pass
                     self._panel_animating = False
