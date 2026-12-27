@@ -85,13 +85,16 @@ class LocalSTT:
             name = (self.assistant_name or "Jarvis").strip()
             prompt = f"{name}. Comandos en español para Windows."
 
-        # No aplicamos VAD agresivo sobre comandos ya recortados para no mutilar la primera palabra ("Abre...")
+        # En clips cortos (<3.8 s, ej. wake words de 1 palabra como 'Cortana', 'CIRC', 'Ultrón') NO activar Silero VAD,
+        # porque Silero recorta o borra por completo palabras aisladas de ~1.0 s.
+        duration_sec = audio_int16.size / float(max(1, sample_rate))
+        use_vad = bool(fast and duration_sec > 3.8)
         segments, _info = self._model.transcribe(
             audio_f32,
             language=self.language,
             beam_size=1 if fast else self.config.beam_size,
-            vad_filter=fast,
-            vad_parameters={"min_silence_duration_ms": 450, "speech_pad_ms": 400} if fast else None,
+            vad_filter=use_vad,
+            vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 400} if use_vad else None,
             initial_prompt=prompt,
             condition_on_previous_text=False,
         )

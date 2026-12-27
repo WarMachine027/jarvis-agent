@@ -74,14 +74,14 @@ class LocalOpenAIAPIServer:
         if not is_loopback:
             if not self.phone_link_enabled:
                 return False
-            return verify_phone_key(supplied)
+            return verify_phone_key(supplied, port=self.port)
 
         expected = os.environ.get(self.api_key_env, "").strip()
         if not expected:
             return True
         if not supplied:
             return False
-        return hmac.compare_digest(supplied, expected) or verify_phone_key(supplied)
+        return hmac.compare_digest(supplied, expected) or verify_phone_key(supplied, port=self.port)
 
     def start(self) -> tuple[bool, str]:
         if self.is_running:

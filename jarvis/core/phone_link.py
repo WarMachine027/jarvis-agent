@@ -21,38 +21,52 @@ from jarvis.config import PROJECT_ROOT
 PHONE_KEY_FILE = PROJECT_ROOT / "data" / "phone_pair.key"
 
 
-def get_phone_pairing_key() -> Optional[str]:
+def _resolve_key_file(port: Optional[int] = None) -> Path:
+    """Devuelve el archivo de clave de vinculación; si se usa un puerto alternativo (!=8765), aísla su propia clave."""
+    if port is not None and int(port) != 8765:
+        return PHONE_KEY_FILE.parent / f"phone_pair_{int(port)}.key"
+    return PHONE_KEY_FILE
+
+
+def get_phone_pairing_key(port: Optional[int] = None) -> Optional[str]:
     """Devuelve la clave de vinculación actual si existe."""
-    if not PHONE_KEY_FILE.exists():
+    kf = _resolve_key_file(port)
+    if not kf.exists():
         return None
     try:
-        key = PHONE_KEY_FILE.read_text(encoding="utf-8").strip()
+        key = kf.read_text(encoding="utf-8").strip()
         return key if len(key) >= 16 else None
     except Exception:
         return None
 
 
-def create_or_rotate_phone_key() -> str:
-    """Crea o rota la clave criptográfica local para vincular teléfonos."""
-    PHONE_KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+def create_or_rotate_phone_key(port: Optional[int] = None) -> str:
+    """Crea o rota la clave criptográfica local para vincular teléfonos (por instancia/puerto)."""
+    kf = _resolve_key_file(port)
+    kf.parent.mkdir(parents=True, exist_ok=True)
     key = secrets.token_urlsafe(24)
-    PHONE_KEY_FILE.write_text(key, encoding="utf-8")
+    kf.write_text(key, encoding="utf-8")
     return key
 
 
-def unpair_all_phones() -> bool:
-    """Revoca el acceso de todos los teléfonos vinculados eliminando la clave local."""
+def unpair_all_phones(port: Optional[int] = None) -> bool:
+    """Revoca el acceso de todos los teléfonos vinculados eliminando la(s) clave(s) local(es)."""
     try:
-        if PHONE_KEY_FILE.exists():
-            PHONE_KEY_FILE.unlink()
+        if port is not None:
+            kf = _resolve_key_file(port)
+            if kf.exists():
+                kf.unlink()
+        else:
+            for p in PHONE_KEY_FILE.parent.glob("phone_pair*.key"):
+                p.unlink(missing_ok=True)
         return True
     except Exception:
         return False
 
 
-def verify_phone_key(supplied: str) -> bool:
-    """Verifica en tiempo constante si el token presentado coincide con `data/phone_pair.key`."""
-    expected = get_phone_pairing_key()
+def verify_phone_key(supplied: str, port: Optional[int] = None) -> bool:
+    """Verifica en tiempo constante si el token presentado coincide con la clave de esta instancia."""
+    expected = get_phone_pairing_key(port=port)
     if not expected or not supplied:
         return False
     return hmac.compare_digest(supplied.strip(), expected)
@@ -79,11 +93,16 @@ def detect_lan_ips() -> list[str]:
     return ips
 
 
-def render_mobile_hud_html(assistant_name: str, accent_hex: str = "#f59e0b", model_name: str = "") -> str:
+def render_mobile_hud_html(
+    assistant_name: str,
+    accent_hex: str = "#f59e0b",
+    model_name: str = "",
+    port: int = 8765,
+) -> str:
     """Genera el HUD Móvil Web autónomo (cero CDN externos, 100% local y privado)."""
     safe_name = html.escape(assistant_name or "Jarvis")
     safe_accent = accent_hex if accent_hex.startswith("#") and len(accent_hex) == 7 else "#f59e0b"
-    safe_model = html.escape(model_name or "local")
+    safe_model = html.escape(f"{model_name or 'local'} · :{int(port)}")
     return f"""<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -153,11 +172,22 @@ def render_mobile_hud_html(assistant_name: str, accent_hex: str = "#f59e0b", mod
     <div class="orb" id="orb"></div>
     <div>
       <div class="title">{safe_name} · HUD Móvil</div>
-      <div class="sub">100% Local · {safe_model}</div>
+      <div class="sub">100% Local · {safe_model} · <span id="instPort"></span></div>
     </div>
   </div>
-  <button class="tts-btn on" id="ttsToggle">🔊 Voz ON</button>
+  <div style="display:flex;gap:6px;align-items:center;">
+    <button class="tts-btn" id="instBtn" title="Cambiar entre tus instancias locales">⇄ Instancias</button>
+    <button class="tts-btn on" id="ttsToggle">🔊 Voz ON</button>
+  </div>
 </header>
+<div id="instBar" style="display:none;background:#0d111a;border-bottom:1px solid var(--border);padding:10px 14px;font-size:12px;">
+  <div style="color:var(--muted);margin-bottom:6px;">Tus instancias guardadas en este teléfono (toca una para cambiar o pega el enlace <code>/hud?key=...</code> de otra instancia/PC):</div>
+  <div id="instList" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;"></div>
+  <div style="display:flex;gap:6px;">
+    <input id="newInstUrl" type="text" placeholder="Pegar enlace http://IP:PUERTO/hud?key=... de otra instancia" style="padding:7px 10px;font-size:12px;">
+    <button class="act" id="addInstBtn" style="padding:7px 11px;font-size:12px;">＋ Guardar</button>
+  </div>
+</div>
 <div id="chat">
   <div class="msg bot">Conectado de forma privada a tu PC ({safe_name}). Escribe o usa el micrófono para controlar tu equipo.</div>
 </div>
@@ -174,13 +204,62 @@ def render_mobile_hud_html(assistant_name: str, accent_hex: str = "#f59e0b", mod
   <button class="act" id="sendBtn">Enviar</button>
 </footer>
 <script>
+const hostKey = 'jarvis_phone_key_' + location.host;
 const params = new URLSearchParams(location.search);
 const urlKey = params.get('key');
+document.getElementById('instPort').textContent = location.host;
+
+function loadSavedInstances() {{
+  try {{ return JSON.parse(localStorage.getItem('jarvis_instances_v1') || '[]'); }} catch (_) {{ return []; }}
+}}
+function saveInstanceEntry(label, baseOrigin, key) {{
+  if (!baseOrigin || !key) return;
+  const list = loadSavedInstances().filter(x => x.origin !== baseOrigin);
+  list.unshift({{ label: label || baseOrigin, origin: baseOrigin, key: key }});
+  localStorage.setItem('jarvis_instances_v1', JSON.stringify(list.slice(0, 12)));
+}}
+
 if (urlKey) {{
+  localStorage.setItem(hostKey, urlKey);
   sessionStorage.setItem('jarvis_phone_key', urlKey);
+  saveInstanceEntry('{safe_name} (' + location.host + ')', location.origin, urlKey);
   history.replaceState(null, '', location.pathname);
 }}
-const apiKey = sessionStorage.getItem('jarvis_phone_key') || '';
+const apiKey = localStorage.getItem(hostKey) || sessionStorage.getItem('jarvis_phone_key') || '';
+if (apiKey) {{
+  saveInstanceEntry('{safe_name} (' + location.host + ')', location.origin, apiKey);
+}}
+
+const instBar = document.getElementById('instBar');
+const instList = document.getElementById('instList');
+function renderInstances() {{
+  instList.innerHTML = '';
+  for (const it of loadSavedInstances()) {{
+    const b = document.createElement('button');
+    b.className = 'tts-btn' + (it.origin === location.origin ? ' on' : '');
+    b.textContent = (it.origin === location.origin ? '● ' : '→ ') + it.label;
+    b.onclick = () => {{ location.href = it.origin + '/hud?key=' + encodeURIComponent(it.key); }};
+    instList.appendChild(b);
+  }}
+}}
+document.getElementById('instBtn').onclick = () => {{
+  const show = instBar.style.display === 'none';
+  instBar.style.display = show ? 'block' : 'none';
+  if (show) renderInstances();
+}};
+document.getElementById('addInstBtn').onclick = () => {{
+  const raw = document.getElementById('newInstUrl').value.trim();
+  try {{
+    const u = new URL(raw);
+    const k = u.searchParams.get('key') || '';
+    if (!k) throw new Error('Falta ?key= en el enlace');
+    saveInstanceEntry(u.host, u.origin, k);
+    document.getElementById('newInstUrl').value = '';
+    renderInstances();
+  }} catch (err) {{
+    alert('Pega el enlace completo con ?key=... generado en esa instancia (' + err.message + ')');
+  }}
+}};
 let speakOn = true;
 const chat = document.getElementById('chat');
 const inp = document.getElementById('inp');

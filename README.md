@@ -51,10 +51,15 @@ También puedes iniciar el **Servidor API local compatible con OpenAI** (estrict
 - **Guardia anti-bucles (`jarvis/core/loop_guard.py`):** detección de llamadas idénticas, ciclos *ping-pong*, compresión de contexto en 4 etapas y cancelación de eco TTS (`EchoFilter`).
 - **Enrutador inteligente, Benchmark local y Recetas (`smart_router.py`, `benchmark.py`, `recipes.py`):** enrutamiento opcional rápido/pesado/visión, benchmark de velocidad/energía (`tok/s`, `TTFT`, `tok/Wh`), minero local de rutinas y 7 recetas preconfiguradas editables.
 - **Cuidado del PC, Visión por Cámara Privada y Conectores sin API Key (`pc_care.py`, `local_connectors.py`):** volumen/brillo/bloqueo instantáneos, salud del PC, limpieza de temporales, recordatorios hablados, visión por cámara web efímera 100% local, clima Open-Meteo, noticias RSS, calendario `.ics` y Resumen Matutino.
-- **5 Voces Neuronales de Personajes en Español Latino + 7 Motores TTS + Clonador ONNX en 1 Segundo sin PyTorch (`jarvis/voice/character_voices.py`, `jarvis/voice/tts.py`, `jarvis/voice/tts_installer.py`):**
-  - Incluye de fábrica los 5 perfiles clonados en 24 kHz 100% offline con calidad rival de Edge (`character_packs.npz`): **Ultrón (Español Latino)**, **Jarvis (Iron Man Español Latino)**, **Viernes / Friday (MCU Español Latino)**, **Cortana / Joyeuse / El Arma (Halo 4 + Halo Infinite Español Latino)** y **CIRC (Halo Infinite Español Latino)**, con masterización sci-fi sutil activable y sincronización opcional de nombre + wake words en 1 clic.
-  - **Clonación Zero-Shot ONNX en 1 segundo sin PyTorch:** graba 12–15 s o importa cualquier `.wav`/`.mp3`/`.m4a` y clónalo al instante en Kokoro-82M (`models/kokoro_tuner`, ~55 MB ONNX en CPU, cero PyTorch).
-  - **Catálogo ampliado de 50+ paquetes offline** (incluyendo Piper **Cortana Halo Infinite Latino 19,669 épocas High**, Darkred, Veritasium Latino, Laura v2, Sorah v2, Jarvis MCU) + **Edge Neural `>=7.4.3`** + conectores *opt-in* para **ElevenLabs** y **OpenAI-TTS / Fish Audio / Kokoro-FastAPI** con caída automática offline.
+- **5 Voces RVC v2 de Actores Reales en Español Latino (40/48 kHz · 100% Local) + 8 Motores TTS (`jarvis/voice/rvc_engine.py`, `jarvis/voice/character_voices.py`, `jarvis/voice/tts.py`, `jarvis/voice/tts_installer.py`):**
+  - **Conversión Neuronal RVC v2 100% Offline (PyTorch + ContentVec-768 ONNX + SwiftF0 ONNX + FAISS):** combina prosodia nativa en español mexicano (`Piper es_MX`) con los modelos vocales RVC v2 de los actores de doblaje reales en 40/48 kHz y *pipeline* frase a frase sin pausa entre oraciones:
+    - **Ultrón** (*Moisés Palacios* · 40 kHz)
+    - **Jarvis** (*Milton Wolch* · Iron Man Español Latino · 40 kHz)
+    - **Viernes / Friday** (*Cony Madera* · MCU Español Latino · 48 kHz)
+    - **Cortana / Joyeuse / El Arma** (*Erica Edwards* + *Piper Cortana 19,669 épocas* · Halo Español Latino · 48 kHz)
+    - **CIRC** (*Claudia Garzón* · Halo Infinite Español Latino · 40 kHz)
+  - **Importador RVC v2 en 1 clic (`🎙 Clonar / Importar mi voz... → Opción 3`):** importa cualquier paquete `.zip` o `.pth` + `.index` de RVC v2 en `models/rvc/custom/`.
+  - **Clonación Zero-Shot ONNX en 1 segundo (`models/kokoro_tuner`)** + **Catálogo ampliado de 55+ paquetes offline** + **Edge Neural `>=7.4.3`** + conectores *opt-in* para **ElevenLabs** y **OpenAI-TTS / Fish Audio / Kokoro-FastAPI**.
 - **Mejoras Avanzadas OpenJarvis & OpenUltron 1.1 (`phone_link.py`, `openjarvis_dev.py`, `desktop.py`, `audio.py`):**
   - **Vinculación criptográfica de teléfono + HUD Móvil Web (`/hud`):** controla tu asistente desde el navegador de tu móvil en tu Wi-Fi o Tailscale protegido con clave de 256 bits (`data/phone_pair.key`) y revocación en 1 clic (*«Desvincular todos los teléfonos»*), sin nube externa.
   - **Lectura Multi-Monitor (`monitor=1, 2, 0`):** capturas y OCR nativo de Windows 11 sobre tu segundo o tercer monitor (*«¿qué hay en mi segundo monitor?»*).
@@ -321,6 +326,25 @@ Desde **Jarvis Studio → Modelo → ＋ Añadir / Cambiar modelo...** tienes el
 3. **Modo texto en terminal:** `.\.venv\Scripts\python.exe run_jarvis.py --cli`
 4. **Sesiones web (Gmail / tiendas):** ejecuta **`setup_browser_session.bat`** o **`start_edge_jarvis.bat`**.
 5. **Probar todo el sistema:** `.\.venv\Scripts\python.exe tests\run_all_tests.py`
+
+### Vinculación de múltiples instancias del asistente a tu teléfono (`/hud`)
+
+Puedes controlar varias instancias independientes de tu asistente local desde tu teléfono (tanto en **varios PCs**, ej. Portátil + Escritorio RTX 5070, como **varias instancias/personajes simultáneos en el mismo PC**):
+
+1. **Caso A — Varios PCs (misma red Wi-Fi o desde cualquier lugar con Tailscale):**
+   - En cada PC abre **Studio → Sistema → 📱 Vincular mi teléfono (HUD Móvil con clave)... → 🔑 Generar clave y activar HUD Móvil**.
+   - Cada equipo genera su propia clave local de 256 bits (`http://<IP_PC_1>:8765/hud?key=...` y `http://<IP_PC_2>:8765/hud?key=...`). Si instalas **Tailscale** en tus PCs y en tu teléfono, usa la IP `100.x.y.z` que aparece automáticamente en la ventana de vinculación para conectarte incluso fuera de casa con cifrado WireGuard punto a punto (cero servidores cloud).
+2. **Caso B — Múltiples instancias o personajes al mismo tiempo en UN MISMO PC:**
+   - Crea un archivo de configuración por instancia con su propio puerto (por ejemplo `8765` para Jarvis y `8766` para Cortana):
+     ```powershell
+     Copy-Item config.yaml config_cortana.yaml
+     # En config_cortana.yaml pon identity.name: "Cortana" y api_server.port: 8766
+     .\.venv\Scripts\python.exe run_jarvis.py --chat --config config_cortana.yaml
+     ```
+   - Cada `--config` usa su propio mutex independiente y su propia clave aislada por puerto (`data/phone_pair_8765.key`, `data/phone_pair_8766.key`).
+3. **Cambiar entre instancias en 1 toque desde el móvil:**
+   - Abre el enlace `/hud?key=...` en Chrome (Android) o Safari (iOS).
+   - Toca el botón superior **`⇄ Instancias`** dentro del HUD Móvil, pega los enlaces de tus demás instancias/PCs con **`＋ Guardar instancia`** y cambia entre **Jarvis (RTX 5070)**, **Cortana (Portátil)** o **Ultrón** en 1 toque (también puedes pulsar *Compartir / Menú → Añadir a pantalla de inicio* para tenerlas como apps separadas en tu teléfono).
 
 ---
 

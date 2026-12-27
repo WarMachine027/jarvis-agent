@@ -9,6 +9,7 @@ Combina:
 
 from __future__ import annotations
 
+import difflib
 import logging
 import queue
 import re
@@ -21,8 +22,8 @@ from typing import Optional
 import numpy as np
 import sounddevice as sd
 
-from jarvis.config import VoiceConfig
-from jarvis.core.state import StateManager
+from jarvis.config import PROJECT_ROOT, VoiceConfig, load_config
+from jarvis.core.state import AgentState, StateManager
 from jarvis.voice.audio import compute_rms
 from jarvis.voice.speaker_verify import verify_speaker
 from jarvis.voice.stt import LocalSTT
@@ -44,8 +45,50 @@ def _normalize_text(text: str) -> str:
     return re.sub(r"[^\w\s]", " ", text).strip()
 
 
+# Variantes fonéticas reales que Whisper produce en español para los 5 personajes en clips cortos (~1 s)
+CHARACTER_PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
+    "ultron": ("ultron", "utron", "oltron", "el tron", "un tron", "hey ultron", "oye ultron"),
+    "jarvis": ("jarvis", "yarvis", "harvis", "charvis", "garvis", "darvis", "hey jarvis", "oye jarvis"),
+    "viernes": ("viernes", "biernes", "friday", "fraidey", "fraiday", "superviernes", "hey viernes", "oye viernes"),
+    "friday": ("friday", "viernes", "fraidey", "fraiday", "hey friday", "oye viernes"),
+    "cortana": ("cortana", "cartana", "hortana", "cortan", "joyeuse", "yoyes", "joyes", "el arma", "hey cortana", "oye cortana"),
+    "joyeuse": ("joyeuse", "yoyes", "joyes", "cortana", "el arma"),
+    "el arma": ("el arma", "cortana", "joyeuse"),
+    "circ": ("circ", "sirc", "cirk", "zirc", "cir", "sir", "circo", "silk", "hey circ", "oye circ"),
+}
+
+
+def expand_character_keywords(keywords: list[str], assistant_name: str = "", active_voice_key: str = "") -> list[str]:
+    """Combina las wake words del usuario con el nombre actual del asistente y sus variantes fonéticas de personaje."""
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def _add(w: str) -> None:
+        nw = _normalize_text(w)
+        if nw and nw not in seen:
+            seen.add(nw)
+            out.append(nw)
+
+    for k in keywords or []:
+        _add(k)
+    if assistant_name:
+        nm = _normalize_text(assistant_name)
+        _add(nm)
+        _add(f"oye {nm}")
+        _add(f"hey {nm}")
+
+    # Si el nombre, alguna keyword o la voz activa coincide con uno de los 5 personajes, añadir variantes fonéticas
+    vk = _normalize_text(active_voice_key).replace("char_", "")
+    seeds = set(seen) | ({vk} if vk else set())
+    for char_key, aliases in CHARACTER_PHONETIC_ALIASES.items():
+        if any(char_key == s or f" {char_key}" in f" {s}" for s in seeds):
+            for al in aliases:
+                _add(al)
+    return out
+
+
 def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
-    """Si la transcripción contiene la palabra de activación, devuelve el resto del comando (o '').
+    """Si la transcripción contiene la palabra de activación (exacta o fonética cercana), devuelve el comando posterior (o '').
 
     Retorna None si no se detectó la palabra de activación.
     """
@@ -53,14 +96,22 @@ def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
     if not norm:
         return None
 
-    # Ordenar keywords de más largas a más cortas ("hey jarvis" antes que "jarvis")
+    # 1. Coincidencia exacta por palabra/frase (de más larga a más corta)
     sorted_kw = sorted({_normalize_text(k) for k in keywords if k.strip()}, key=len, reverse=True)
     for kw in sorted_kw:
         m = re.search(rf"\b{re.escape(kw)}\b", norm)
         if m:
-            # Extraer la parte posterior en el texto original aproximado
-            tail = norm[m.end() :].strip()
-            return tail
+            return norm[m.end() :].strip()
+
+    # 2. Coincidencia difusa tolerante a leves cambios ortográficos de Whisper (ej. 'cortanna', 'ultran', 'yarbis')
+    words = norm.split()
+    single_kws = [k for k in sorted_kw if " " not in k and len(k) >= 4]
+    for idx, w in enumerate(words[:3]):  # La wake word siempre va al principio (ej. 'oye cortana abre...')
+        if len(w) < 3:
+            continue
+        for kw in single_kws:
+            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.80:
+                return " ".join(words[idx + 1 :]).strip()
     return None
 
 
@@ -81,9 +132,37 @@ class WakeWordDetector:
         self.stt = stt
         self.state = state
         self.oww_model_dir = oww_model_dir
+        self.config_path: Path = PROJECT_ROOT / "config.yaml"
+        self._last_cfg_mtime: float = self.config_path.stat().st_mtime if self.config_path.exists() else 0.0
+        self.assistant_name: str = getattr(stt, "assistant_name", "Jarvis") or "Jarvis"
         self._oww_model = None
         self._oww_key: str = "hey_jarvis"
         self._noise_floor: float = float(self.cfg.min_rms_threshold) * 0.5
+
+    def _poll_live_config_in_wake(self) -> None:
+        """Recarga config.yaml dentro del bucle de espera para que cambiar de personaje en Studio funcione al instante."""
+        try:
+            if not self.config_path.exists():
+                return
+            mt = self.config_path.stat().st_mtime
+            if mt <= self._last_cfg_mtime:
+                return
+            self._last_cfg_mtime = mt
+            fresh = load_config(self.config_path)
+            self.voice_config = fresh.voice
+            self.cfg = fresh.voice.wake_word
+            self.assistant_name = (fresh.identity.name or "Jarvis").strip()
+            self.stt.assistant_name = self.assistant_name
+            if not self.state.is_paused and self.state.state == AgentState.LISTENING:
+                self.state.set_state(AgentState.LISTENING, f"Esperando '{self.assistant_name}'...")
+            logger.info(
+                "WakeWordDetector sincronizado en vivo: personaje='%s', keywords=%s, motor=%s",
+                self.assistant_name,
+                self.cfg.keywords[:5],
+                fresh.voice.tts.engine,
+            )
+        except Exception as exc:
+            logger.debug("No se pudo recargar config en WakeWordDetector: %s", exc)
 
     def load(self) -> None:
         """Carga el modelo ONNX de openWakeWord (`hey_jarvis`) localmente."""
@@ -193,12 +272,19 @@ class WakeWordDetector:
             sp_cfg = getattr(self.voice_config, "speaker_id", None)
             if not sp_cfg or not sp_cfg.enabled:
                 return True
-            ok_spk, sim = verify_speaker(clip_pcm, sample_rate=self.voice_config.sample_rate, threshold=sp_cfg.threshold)
+            ok_spk, sim = verify_speaker(
+                clip_pcm,
+                sample_rate=self.voice_config.sample_rate,
+                threshold=sp_cfg.threshold,
+                short_utterance=True,
+            )
             if not ok_spk:
-                logger.info("Wake word ignorada por Voice ID (source=%s, similitud=%.3f < %.2f)", src, sim, sp_cfg.threshold)
+                logger.info("Wake word ignorada por Voice ID (source=%s, similitud=%.3f < %.2f ajustado)", src, sim, sp_cfg.threshold)
                 return False
-            logger.info("Wake word aceptada por Voice ID (source=%s, similitud=%.3f >= %.2f)", src, sim, sp_cfg.threshold)
+            logger.info("Wake word aceptada por Voice ID (source=%s, similitud=%.3f, umbral_base=%.2f)", src, sim, sp_cfg.threshold)
             return True
+
+        last_cfg_poll = time.monotonic()
 
         with sd.InputStream(
             samplerate=self.voice_config.sample_rate,
@@ -209,6 +295,11 @@ class WakeWordDetector:
             callback=_callback,
         ):
             while not self.state.should_stop:
+                now_m = time.monotonic()
+                if (now_m - last_cfg_poll) >= 1.2:
+                    last_cfg_poll = now_m
+                    self._poll_live_config_in_wake()
+
                 if self.state.consume_manual_trigger():
                     return WakeEvent(triggered=True, inline_command="", source="manual", confidence=1.0)
 
@@ -233,8 +324,14 @@ class WakeWordDetector:
                 if len(oww_ring) > 22:  # ~1.76 s recientes para verificar Voice ID en openWakeWord
                     oww_ring.pop(0)
 
-                # 1. Evaluación ultraligera con openWakeWord ONNX (solo cuando 'jarvis' está entre las wake words activas)
-                jarvis_kw_active = any("jarvis" in (k or "").lower() for k in (self.cfg.keywords or []))
+                # 1. Evaluación ultraligera con openWakeWord ONNX (solo cuando 'jarvis' está entre las wake words efectivas)
+                active_vkey = (
+                    self.voice_config.tts.kokoro_voice
+                    if self.voice_config.tts.engine == "kokoro"
+                    else self.voice_config.tts.voice_model
+                )
+                effective_kws = expand_character_keywords(self.cfg.keywords, self.assistant_name, active_vkey)
+                jarvis_kw_active = any("jarvis" in k for k in effective_kws)
                 if self._oww_model is not None and jarvis_kw_active:
                     oww_gate = thresh * 0.50
                     if rms < oww_gate and not in_speech:
@@ -291,16 +388,22 @@ class WakeWordDetector:
                         # Verificar solo si el segmento tiene al menos 0.4s de audio
                         if len(speech_frames) >= 5:
                             clip = np.concatenate(speech_frames)
-                            kws = [k.strip() for k in (self.cfg.keywords or []) if k.strip()]
-                            prompt_kws = ", ".join(k.title() for k in kws[:4]) + "." if kws else "Jarvis, Hey Jarvis."
+                            # Poner el nombre actual y los primeros keywords en el prompt de Whisper para máxima precisión en nombres sci-fi
+                            prompt_names = [self.assistant_name] + [k.title() for k in (self.cfg.keywords or [])[:4]]
+                            seen_p: list[str] = []
+                            for pn in prompt_names:
+                                pnc = pn.strip()
+                                if pnc and pnc.lower() not in {x.lower() for x in seen_p}:
+                                    seen_p.append(pnc)
+                            prompt_kws = ", ".join(seen_p[:5]) + "."
                             transcript = self.stt.transcribe_pcm(
                                 clip,
                                 sample_rate=self.voice_config.sample_rate,
                                 fast=True,
                                 initial_prompt=prompt_kws,
                             )
-                            logger.debug("Verificación híbrida escuchó: '%s'", transcript)
-                            cmd = extract_wake_command(transcript, self.cfg.keywords)
+                            logger.debug("Verificación híbrida escuchó: '%s' (keywords=%s)", transcript, effective_kws[:6])
+                            cmd = extract_wake_command(transcript, effective_kws)
                             if cmd is not None:
                                 if not _passes_wake_voice_id(clip, "hybrid_stt"):
                                     self.reset_buffer()

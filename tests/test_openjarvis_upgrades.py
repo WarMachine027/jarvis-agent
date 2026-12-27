@@ -433,11 +433,11 @@ def run_tests() -> tuple[bool, list[str]]:
             pcm, sr_out = local_tts.synthesize_pcm("Sistemas en línea y listos.")
             peak_pcm = int(np.max(np.abs(pcm))) if pcm.size else 0
             synth_stats.append(f"{ck}:{pcm.size}@{sr_out}Hz(pk={peak_pcm})")
-            if sr_out != 24000 or pcm.size < 12000 or peak_pcm < 2000:
+            if sr_out not in (24000, 32000, 40000, 48000) or pcm.size < 12000 or peak_pcm < 2000:
                 synth_ok_all = False
         _check(
             synth_ok_all,
-            f"Síntesis real Kokoro 24 kHz exitosa en los 5 personajes ({', '.join(synth_stats)})",
+            f"Síntesis real 24–48 kHz exitosa en los 5 personajes ({', '.join(synth_stats)})",
             f"Fallo sintetizando personajes: {synth_stats}",
         )
 
@@ -505,19 +505,88 @@ def run_tests() -> tuple[bool, list[str]]:
     with tempfile.TemporaryDirectory() as td:
         phone_link.PHONE_KEY_FILE = Path(td) / "phone_pair.key"
         try:
-            pkey = phone_link.create_or_rotate_phone_key()
-            hud_html = phone_link.render_mobile_hud_html("Viernes", "#ef4444", "qwen3:1.7b")
-            v_ok = phone_link.verify_phone_key(pkey)
-            v_bad = phone_link.verify_phone_key("clave_falsa_1234567890")
-            phone_link.unpair_all_phones()
-            v_after = phone_link.verify_phone_key(pkey)
+            pkey_8765 = phone_link.create_or_rotate_phone_key(port=8765)
+            pkey_8766 = phone_link.create_or_rotate_phone_key(port=8766)
+            hud_html = phone_link.render_mobile_hud_html("Viernes", "#ef4444", "qwen3:1.7b", port=8766)
+            v_ok_1 = phone_link.verify_phone_key(pkey_8765, port=8765)
+            v_ok_2 = phone_link.verify_phone_key(pkey_8766, port=8766)
+            v_cross_isolation = not phone_link.verify_phone_key(pkey_8765, port=8766)
+            v_bad = phone_link.verify_phone_key("clave_falsa_1234567890", port=8765)
+            phone_link.unpair_all_phones(port=8765)
+            v_after = phone_link.verify_phone_key(pkey_8765, port=8765)
+            v_8766_intact = phone_link.verify_phone_key(pkey_8766, port=8766)
+            phone_link.unpair_all_phones(port=8766)
             _check(
-                v_ok and not v_bad and not v_after and "Viernes" in hud_html and "/v1/chat/completions" in hud_html,
-                "phone_link autentica clave de 256 bits, sirve HUD Móvil Web local y revoca todos los teléfonos en 1 clic",
-                f"phone_link falló: ok={v_ok} bad={v_bad} after={v_after}",
+                v_ok_1
+                and v_ok_2
+                and v_cross_isolation
+                and v_8766_intact
+                and not v_bad
+                and not v_after
+                and "Viernes" in hud_html
+                and "Instancias" in hud_html
+                and "/v1/chat/completions" in hud_html,
+                "phone_link aísla claves de 256 bits por puerto (multi-instancia), sirve switcher '⇄ Instancias' en /hud y revoca en 1 clic",
+                f"phone_link multi-instancia falló: ok1={v_ok_1} ok2={v_ok_2} iso={v_cross_isolation} intact={v_8766_intact}",
             )
         finally:
             phone_link.PHONE_KEY_FILE = old_pk
+
+    # 18. Wake Words de Personajes (alias fonéticos + coincidencia difusa + calibración Voice ID corta + mutex multi-instancia + RVC v2)
+    from run_jarvis import _instance_mutex_suffix
+    from jarvis.voice.wakeword import expand_character_keywords, extract_wake_command
+    from jarvis.voice.rvc_engine import is_character_rvc_ready, is_rvc_base_ready
+
+    _check(
+        _instance_mutex_suffix("config.yaml") != _instance_mutex_suffix("config_cortana.yaml"),
+        "Mutex por instancia (_instance_mutex_suffix) permite ejecutar múltiples asistentes independientes con distinto --config",
+        "Colisión de mutex entre configs distintos",
+    )
+
+    wake_cases = [
+        (["ultron"], "Ultrón", "char_ultron", "Oye utron abre el navegador", "abre el navegador"),
+        (["jarvis"], "Jarvis", "char_jarvis", "Yarvis pon mi música", "pon mi musica"),
+        (["viernes"], "Viernes", "char_viernes", "Hey fraidey qué hora es", "que hora es"),
+        (["cortana"], "Cortana", "char_cortana", "Joyeuse revisa el sistema", "revisa el sistema"),
+        (["cortana"], "Cortana", "char_cortana", "El arma estado de batería", "estado de bateria"),
+        (["circ"], "CIRC", "char_circ", "Sirc abre SolidWorks", "abre solidworks"),
+        (["circ"], "CIRC", "char_circ", "Sir", ""),
+    ]
+    wake_ok = True
+    wake_fail = []
+    for base_kws, a_name, v_key, spoken, want_cmd in wake_cases:
+        eff_kws = expand_character_keywords(base_kws, assistant_name=a_name, active_voice_key=v_key)
+        got_cmd = extract_wake_command(spoken, eff_kws)
+        if got_cmd != want_cmd:
+            wake_ok = False
+            wake_fail.append((spoken, got_cmd, want_cmd))
+    _check(
+        wake_ok,
+        "WakeWordDetector reconoce los 5 personajes y sus variantes fonéticas de Whisper (Ultrón/Utron, Jarvis/Yarvis, Viernes/Friday, Cortana/Joyeuse/El Arma, CIRC/Sirc)",
+        f"Fallos en wake words de personajes: {wake_fail}",
+    )
+
+    # Síntesis real RVC v2 40/48 kHz de los 5 actores reales si los pesos locales RVC están instalados
+    if is_rvc_base_ready():
+        rvc_ready_chars = [ck for ck in ("char_ultron", "char_jarvis", "char_viernes", "char_cortana", "char_circ") if is_character_rvc_ready(ck)]
+        if rvc_ready_chars:
+            rvc_cfg = TTSConfig(engine="rvc", rvc_voice=rvc_ready_chars[0], kokoro_speed=1.03, character_fx=True)
+            rvc_tts = LocalTTS(config=rvc_cfg, model_path=Path(__file__).resolve().parent.parent / rvc_cfg.voice_model)
+            rvc_ok = True
+            rvc_stats = []
+            for ck in rvc_ready_chars:
+                rvc_cfg.rvc_voice = ck
+                rvc_tts.reset_engine()
+                pcm_r, sr_r = rvc_tts.synthesize_pcm("Sistemas calibrados.")
+                pk_r = int(np.max(np.abs(pcm_r))) if pcm_r.size else 0
+                rvc_stats.append(f"{ck}:{sr_r}Hz(n={pcm_r.size},pk={pk_r})")
+                if sr_r not in (32000, 40000, 48000) or pcm_r.size < 16000 or pk_r < 2000:
+                    rvc_ok = False
+            _check(
+                rvc_ok and len(rvc_ready_chars) == 5,
+                f"Motor RVC v2 local sintetiza los {len(rvc_ready_chars)} actores reales en 40/48 kHz ({', '.join(rvc_stats)})",
+                f"Fallo en síntesis RVC v2: ready={rvc_ready_chars}, stats={rvc_stats}",
+            )
 
     return ok_all, notes
 

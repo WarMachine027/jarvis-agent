@@ -45,12 +45,36 @@ def main() -> None:
     download_file(f"{tuner_base}/model.safetensors", tuner_dir / "model.safetensors")
     download_file(f"{tuner_base}/model.onnx", tuner_dir / "model.onnx")
 
-    # 2. Voz Piper TTS en español (respaldo ultraligero)
+    # 2. Voces Piper TTS en español mexicano (donantes ultrarrápidas es_MX + respaldo ultraligero)
     base_piper = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/claude/high"
     download_file(f"{base_piper}/es_MX-claude-high.onnx?download=true", piper_dir / "es_MX-claude-high.onnx")
     download_file(
         f"{base_piper}/es_MX-claude-high.onnx.json?download=true",
         piper_dir / "es_MX-claude-high.onnx.json",
+    )
+    ald_piper = "https://huggingface.co/rhasspy/piper-voices/resolve/main/es/es_MX/ald/medium"
+    download_file(f"{ald_piper}/es_MX-ald-medium.onnx?download=true", piper_dir / "es_MX-ald-medium.onnx")
+    download_file(
+        f"{ald_piper}/es_MX-ald-medium.onnx.json?download=true",
+        piper_dir / "es_MX-ald-medium.onnx.json",
+    )
+    cortana_piper = "https://huggingface.co/spaces/HirCoir/Piper-TTS-Spanish/resolve/main"
+    download_file(f"{cortana_piper}/es_MX-cortana-19669-epoch-high.onnx", piper_dir / "es_MX-cortana-19669-epoch-high.onnx")
+    download_file(
+        f"{cortana_piper}/es_MX-cortana-19669-epoch-high.onnx.json",
+        piper_dir / "es_MX-cortana-19669-epoch-high.onnx.json",
+    )
+
+    # 2b. Frontends base ONNX para conversión local de actores RVC v2 (SwiftF0 + ContentVec-768)
+    rvc_base = MODELS_DIR / "rvc" / "base"
+    rvc_base.mkdir(parents=True, exist_ok=True)
+    download_file(
+        "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/predictors/swift.onnx",
+        rvc_base / "swift.onnx",
+    )
+    download_file(
+        "https://huggingface.co/NaruseMioShirakana/MoeSS-SUBModel/resolve/main/vec-768-layer-12.onnx",
+        rvc_base / "vec-768-layer-12.onnx",
     )
 
     # 3. Modelos ONNX de openWakeWord (extractores + hey_jarvis)

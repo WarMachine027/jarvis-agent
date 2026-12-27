@@ -20,6 +20,7 @@ import re
 import tempfile
 import threading
 import wave
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -32,6 +33,12 @@ from jarvis.voice.character_voices import (
     apply_character_mastering,
     infer_active_character_key,
     resolve_kokoro_voice,
+)
+from jarvis.voice.rvc_engine import (
+    RVC_ENGINE,
+    is_character_rvc_ready,
+    is_rvc_base_ready,
+    resolve_rvc_voice_files,
 )
 
 logger = logging.getLogger(__name__)
@@ -147,6 +154,7 @@ class LocalTTS:
         self._loaded_piper_path: Optional[str] = None
         self._kokoro = None
         self._piper_voice = None
+        self._donor_piper_cache: dict[str, object] = {}
         self._xtts_model = None
         self._lock = threading.Lock()
         self._stop_flag = threading.Event()
@@ -156,15 +164,165 @@ class LocalTTS:
         self._active_engine = None
         self._loaded_piper_path = None
 
-    def _apply_fx_and_gain(self, arr_f32: np.ndarray, sr: int, voice_hint: str = "") -> np.ndarray:
+    def _apply_fx_and_gain(
+        self,
+        arr_f32: np.ndarray,
+        sr: int,
+        voice_hint: str = "",
+        *,
+        rvc_native: bool = False,
+    ) -> np.ndarray:
         """Aplica masterización acústica de personaje (si está activa) y volumen final a int16."""
         out = np.asarray(arr_f32, dtype=np.float32)
         if getattr(self.config, "character_fx", True):
             ckey = infer_active_character_key(voice_hint)
             if ckey:
-                out = apply_character_mastering(out, sr, ckey)
+                out = apply_character_mastering(out, sr, ckey, rvc_native=rvc_native)
         out = np.clip(out * float(self.config.volume), -1.0, 1.0)
         return (out * 32767.0).astype(np.int16)
+
+    def _synthesize_spanish_donor_f32(
+        self,
+        cleaned_text: str,
+        piper_candidates: tuple[str, ...],
+        edge_voice: str,
+        donor_gender: str,
+    ) -> tuple[np.ndarray, int]:
+        """Genera la prosodia base 100% en español latino antes de convertir el tracto vocal con RVC v2."""
+        donor_mode = (getattr(self.config, "rvc_donor", "piper") or "piper").strip().lower()
+        speed = max(0.65, min(1.55, float(self.config.kokoro_speed or 1.0)))
+
+        # Opción opt-in: prosodia Edge Neural -> conversión local RVC v2 (cae automáticamente a Piper offline si no hay red)
+        if donor_mode == "edge":
+            try:
+                import edge_tts
+
+                rate_pct = int(round((speed - 1.0) * 100))
+                rate_str = f"{rate_pct:+d}%"
+
+                async def _gen(out_p: str) -> None:
+                    await edge_tts.Communicate(cleaned_text, edge_voice, rate=rate_str).save(out_p)
+
+                with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+                    tmp_mp3 = tf.name
+                try:
+                    asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=5.0))
+                    f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
+                    if f32.size > 400:
+                        return f32, 24000
+                finally:
+                    Path(tmp_mp3).unlink(missing_ok=True)
+            except Exception as exc:
+                logger.debug("Donante Edge no disponible (%s); usando Piper es_MX 100%% offline.", exc)
+
+        # Opción principal por defecto (100% offline, español nativo de máxima nitidez): Kokoro 24 kHz o Piper VITS es_MX
+        for rel_model in piper_candidates:
+            if rel_model.startswith("kokoro:"):
+                k_voice = rel_model.split(":", 1)[1].strip() or ("ef_dora" if donor_gender == "female" else "em_alex")
+                if self.kokoro_model_path.exists() and self.kokoro_voices_path.exists():
+                    try:
+                        if self._kokoro is None:
+                            import espeakng_loader
+                            from kokoro_onnx import EspeakConfig, Kokoro
+
+                            espeak_cfg = EspeakConfig(
+                                lib_path=str(espeakng_loader.get_library_path()),
+                                data_path=_ensure_ascii_espeak_dir(espeakng_loader.get_data_path(), "kokoro-espeak-ng-data"),
+                            )
+                            self._kokoro = Kokoro(
+                                str(self.kokoro_model_path),
+                                str(self.kokoro_voices_path),
+                                espeak_config=espeak_cfg,
+                            )
+                        samples, sr = self._kokoro.create(cleaned_text, voice=k_voice, speed=speed, lang="es")
+                        return np.asarray(samples, dtype=np.float32), int(sr)
+                    except Exception as exc:
+                        logger.warning("Error sintetizando donante Kokoro %s: %s", k_voice, exc)
+                continue
+
+            p_path = (PROJECT_ROOT / rel_model).resolve()
+            c_path = Path(f"{p_path}.json")
+            if not p_path.exists():
+                continue
+            try:
+                from piper_tts import PiperVoice, SynthesisConfig
+                from piper_tts.voice import ESPEAK_DATA_DIR
+
+                cache_key = str(p_path)
+                p_voice = self._donor_piper_cache.get(cache_key)
+                if p_voice is None:
+                    if len(self._donor_piper_cache) >= 3:
+                        self._donor_piper_cache.clear()
+                    p_voice = PiperVoice.load(
+                        str(p_path),
+                        config_path=str(c_path if c_path.exists() else self.config_path),
+                        espeak_data_dir=_ensure_ascii_espeak_dir(ESPEAK_DATA_DIR, "piper-espeak-ng-data"),
+                    )
+                    self._donor_piper_cache[cache_key] = p_voice
+
+                syn_cfg = SynthesisConfig(length_scale=float(1.0 / speed), volume=1.0)
+                chunks: list[np.ndarray] = []
+                sr = int(p_voice.config.sample_rate)
+                for ch in p_voice.synthesize(cleaned_text, syn_config=syn_cfg):
+                    sr = int(ch.sample_rate)
+                    chunks.append(np.frombuffer(ch.audio_int16_bytes, dtype=np.int16))
+                if chunks:
+                    return np.concatenate(chunks).astype(np.float32) / 32768.0, sr
+            except Exception as exc:
+                logger.warning("Error sintetizando donante Piper %s: %s", p_path.name, exc)
+
+        # Respaldo offline adicional: Kokoro ONNX en español
+        if self.kokoro_model_path.exists() and self.kokoro_voices_path.exists():
+            if self._kokoro is None:
+                import espeakng_loader
+                from kokoro_onnx import EspeakConfig, Kokoro
+
+                espeak_cfg = EspeakConfig(
+                    lib_path=str(espeakng_loader.get_library_path()),
+                    data_path=_ensure_ascii_espeak_dir(espeakng_loader.get_data_path(), "kokoro-espeak-ng-data"),
+                )
+                self._kokoro = Kokoro(
+                    str(self.kokoro_model_path),
+                    str(self.kokoro_voices_path),
+                    espeak_config=espeak_cfg,
+                )
+            fb_v = "ef_dora" if donor_gender == "female" else "em_alex"
+            samples, sr = self._kokoro.create(cleaned_text, voice=fb_v, speed=speed, lang="es")
+            return np.asarray(samples, dtype=np.float32), int(sr)
+
+        return np.zeros(0, dtype=np.float32), 24000
+
+    def _synthesize_rvc_pcm(self, cleaned_text: str, voice_key: str) -> tuple[np.ndarray, int]:
+        """Sintetiza español latino nativo y lo convierte localmente al actor real con RVC v2 (40/48 kHz)."""
+        pth_path, idx_path, prof = resolve_rvc_voice_files(voice_key)
+        if pth_path is None or prof is None or not pth_path.exists():
+            raise FileNotFoundError(f"No se encontró el modelo RVC v2 para '{voice_key}'.")
+
+        donor_f32, donor_sr = self._synthesize_spanish_donor_f32(
+            cleaned_text,
+            prof.donor_piper_models,
+            prof.donor_edge_voice,
+            prof.donor_gender,
+        )
+        if donor_f32.size == 0:
+            return np.zeros(0, dtype=np.int16), 40000
+
+        pitch_shift = int(prof.pitch_shift) + int(getattr(self.config, "rvc_pitch_shift", 0) or 0)
+        raw_idx_rate = getattr(self.config, "rvc_index_rate", None)
+        idx_rate = float(prof.index_rate if raw_idx_rate is None else raw_idx_rate)
+
+        wav_rvc, rvc_sr = RVC_ENGINE.convert_waveform(
+            donor_f32,
+            donor_sr,
+            pth_path=pth_path,
+            index_path=idx_path,
+            pitch_shift=pitch_shift,
+            index_rate=idx_rate,
+            protect=prof.protect,
+            rms_mix_rate=prof.rms_mix_rate,
+        )
+        pcm = self._apply_fx_and_gain(wav_rvc, rvc_sr, prof.character_key, rvc_native=True)
+        return pcm, int(rvc_sr)
 
     def load(self) -> None:
         desired = (self.config.engine or "kokoro").strip().lower()
@@ -172,6 +330,14 @@ class LocalTTS:
         if desired in ("sapi", "edge", "elevenlabs", "openai_tts"):
             self._active_engine = desired
             return
+
+        if desired == "rvc":
+            rvc_key = (getattr(self.config, "rvc_voice", "") or self.config.kokoro_voice or "char_jarvis").strip()
+            if is_character_rvc_ready(rvc_key):
+                self._active_engine = "rvc"
+                return
+            logger.warning("Modelo RVC '%s' aún no disponible localmente; usando respaldo Kokoro/Piper.", rvc_key)
+            desired = "kokoro"
 
         if desired == "clone":
             if not is_xtts_installed():
@@ -284,6 +450,21 @@ class LocalTTS:
         cleaned = clean_text_for_speech(text)
         if not cleaned:
             return np.zeros(0, dtype=np.int16), 24000
+
+        if self._active_engine == "rvc":
+            rvc_key = (getattr(self.config, "rvc_voice", "") or self.config.kokoro_voice or "char_jarvis").strip()
+            try:
+                return self._synthesize_rvc_pcm(cleaned, rvc_key)
+            except Exception as exc:
+                logger.warning("Fallo en conversión RVC '%s' (%s); usando respaldo offline.", rvc_key, exc)
+
+        # Si el usuario tiene seleccionado un personaje icónico (`char_*`) en modo kokoro y su modelo RVC v2 real está instalado,
+        # usamos automáticamente el modelo RVC v2 del actor real para garantizar máxima fidelidad vocal 100% local.
+        if self._active_engine == "kokoro" and is_character_rvc_ready(self.config.kokoro_voice):
+            try:
+                return self._synthesize_rvc_pcm(cleaned, self.config.kokoro_voice)
+            except Exception as exc:
+                logger.warning("Respaldo a Kokoro puro tras error RVC en '%s': %s", self.config.kokoro_voice, exc)
 
         if self._active_engine == "kokoro" and self._kokoro is not None:
             resolved_voice = resolve_kokoro_voice(self.config.kokoro_voice)
@@ -559,16 +740,39 @@ class LocalTTS:
                 return
 
             sentences = split_sentences(cleaned)
-            for idx, sentence in enumerate(sentences):
-                if self._stop_flag.is_set():
-                    break
-                pcm, sr = self.synthesize_pcm(sentence)
-                if pcm.size == 0 or self._stop_flag.is_set():
-                    continue
-                if idx == 0:
-                    pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
-                try:
-                    self._play_pcm24k(pcm, sr)
-                except Exception as exc:
-                    logger.error("Error reproduciendo voz TTS: %s", exc)
-                    break
+            if len(sentences) <= 1:
+                for idx, sentence in enumerate(sentences):
+                    if self._stop_flag.is_set():
+                        break
+                    pcm, sr = self.synthesize_pcm(sentence)
+                    if pcm.size == 0 or self._stop_flag.is_set():
+                        continue
+                    if idx == 0:
+                        pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
+                    try:
+                        self._play_pcm24k(pcm, sr)
+                    except Exception as exc:
+                        logger.error("Error reproduciendo voz TTS: %s", exc)
+                        break
+                return
+
+            # Pipeline 1-ahead: sintetiza la frase N+1 en segundo plano mientras suena la frase N (0 ms de pausa entre frases)
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                next_fut: Optional[Future[tuple[np.ndarray, int]]] = pool.submit(self.synthesize_pcm, sentences[0])
+                for idx in range(len(sentences)):
+                    if self._stop_flag.is_set() or next_fut is None:
+                        break
+                    pcm, sr = next_fut.result()
+                    if idx + 1 < len(sentences) and not self._stop_flag.is_set():
+                        next_fut = pool.submit(self.synthesize_pcm, sentences[idx + 1])
+                    else:
+                        next_fut = None
+                    if pcm.size == 0 or self._stop_flag.is_set():
+                        continue
+                    if idx == 0:
+                        pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
+                    try:
+                        self._play_pcm24k(pcm, sr)
+                    except Exception as exc:
+                        logger.error("Error reproduciendo voz TTS: %s", exc)
+                        break

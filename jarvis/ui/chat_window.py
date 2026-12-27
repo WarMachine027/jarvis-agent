@@ -84,6 +84,11 @@ from jarvis.voice.character_voices import (
     is_kokoro_tuner_installed,
     list_all_kokoro_voice_options,
 )
+from jarvis.voice.rvc_engine import (
+    import_rvc_voice_package,
+    is_character_rvc_ready,
+    list_installed_rvc_voices,
+)
 from jarvis.voice.speaker_verify import clear_owner_voiceprint, enroll_owner_voiceprint, load_owner_voiceprint
 from jarvis.voice.tts import is_xtts_installed, list_cloned_voices
 from jarvis.voice.tts_installer import (
@@ -2375,11 +2380,16 @@ class JarvisChatWindow:
         # Voces de Personajes Icónicos en Español Latino (1 Clic)
         c_char = self._make_card(
             f,
-            "Personajes icónicos · Español Latino (1 clic)",
-            info="Voces neuronales clonadas en 24 kHz (Kokoro ONNX 100% offline, calidad rival de Edge): Ultrón, Jarvis, Viernes/Friday, Cortana/Joyeuse/El Arma y CIRC.",
+            "Personajes icónicos · Español Latino (RVC v2 · 1 clic)",
+            info="Modelos RVC v2 100% locales en 40/48 kHz con las voces reales de los actores de doblaje latino: Ultrón (Moisés Palacios), Jarvis (Milton Wolch), Viernes (Cony Madera), Cortana/Joyeuse/El Arma (Erica Edwards) y CIRC (Claudia Garzón).",
         )
         self._char_label_to_key = {p.display_name: k for k, p in CHARACTER_PRESETS.items()}
-        cur_ckey = infer_active_character_key(self.app.config.voice.tts.kokoro_voice, self.assistant_name) or "char_jarvis"
+        active_v_hint = (
+            getattr(self.app.config.voice.tts, "rvc_voice", "")
+            if self.app.config.voice.tts.engine == "rvc"
+            else self.app.config.voice.tts.kokoro_voice
+        )
+        cur_ckey = infer_active_character_key(active_v_hint, self.assistant_name) or "char_jarvis"
         self.char_preset_var = tk.StringVar(value=CHARACTER_PRESETS[cur_ckey].display_name)
         char_cb = ttk.Combobox(
             c_char,
@@ -2388,7 +2398,7 @@ class JarvisChatWindow:
             state="readonly",
         )
         char_cb.pack(fill=tk.X, pady=(2, 5))
-        self.char_sync_id_var = tk.BooleanVar(value=False)
+        self.char_sync_id_var = tk.BooleanVar(value=True)
         _ModernToggle(
             c_char,
             "Cambiar también nombre y wake words al personaje",
@@ -2407,19 +2417,19 @@ class JarvisChatWindow:
         # Motor TTS
         c_tts = self._make_card(
             f,
-            "Motor de voz (TTS — 7 motores)",
-            info="kokoro (+ 5 personajes y clones ONNX) y piper son 100% offline en CPU; edge = neural Microsoft; elevenlabs / openai_tts = opt-in por variable de entorno con fallback local.",
+            "Motor de voz (TTS — 8 motores)",
+            info="rvc = conversión neural 40/48 kHz con el timbre real de los actores de doblaje (100% local); kokoro y piper = offline en CPU; edge = neural Microsoft; elevenlabs / openai_tts = opt-in.",
         )
         self._make_label_with_info(
             c_tts,
             "Motor",
-            "kokoro = máxima calidad offline (personajes + 54 voces) | piper = ultraligero CPU | edge = neural Microsoft | elevenlabs / openai_tts = API opcional | sapi = Windows.",
+            "rvc = actores reales 40/48 kHz 100% local | kokoro = 54 voces 24 kHz offline | piper = ultraligero CPU | edge = neural Microsoft | elevenlabs / openai_tts = API opcional | sapi = Windows.",
         ).pack(anchor="w")
         self.tts_engine_var = tk.StringVar()
         eng_combo = ttk.Combobox(
             c_tts,
             textvariable=self.tts_engine_var,
-            values=["kokoro", "piper", "edge", "sapi", "elevenlabs", "openai_tts", "clone"],
+            values=["rvc", "kokoro", "piper", "edge", "sapi", "elevenlabs", "openai_tts", "clone"],
             state="readonly",
         )
         eng_combo.pack(fill=tk.X, pady=(2, 5))
@@ -4278,6 +4288,83 @@ class JarvisChatWindow:
         )
         guide_box.config(state=tk.DISABLED)
 
+        # ---------------- TAB 3: Modelo RVC v2 (.zip / .pth + .index · Actores Reales) ----------------
+        t_rvc = ttk.Frame(nb)
+        nb.add(t_rvc, text="Opción 3: Modelo RVC v2 (.zip / .pth + .index)")
+
+        rvc_card = tk.Frame(t_rvc, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        rvc_card.pack(fill=tk.X, padx=10, pady=(10, 6))
+        tk.Label(
+            rvc_card,
+            text="Importa cualquier modelo de voz RVC v2 (.zip o .pth + .index) — 100% local en PyTorch + ONNX (CPU o GPU).",
+            bg=BG_SURFACE,
+            fg=FG_PRIMARY,
+            font=("Segoe UI", 9, "bold"),
+            anchor="w",
+        ).pack(fill=tk.X, padx=12, pady=(8, 4))
+
+        rvc_row = tk.Frame(rvc_card, bg=BG_SURFACE)
+        rvc_row.pack(fill=tk.X, padx=12, pady=(2, 6))
+        tk.Label(rvc_row, text="Nombre:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT)
+        rvc_name_var = tk.StringVar(value="mi_actor_rvc")
+        tk.Entry(rvc_row, textvariable=rvc_name_var, bg=BG_INPUT, fg=FG_PRIMARY, insertbackground=FG_PRIMARY, relief=tk.FLAT, width=22).pack(
+            side=tk.LEFT, padx=(6, 14), ipady=3
+        )
+        tk.Label(rvc_row, text="Prosodia base:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT)
+        rvc_gen_var = tk.StringVar(value="Masculina (es_MX)")
+        ttk.Combobox(
+            rvc_row,
+            textvariable=rvc_gen_var,
+            values=["Masculina (es_MX)", "Femenina (es_MX)"],
+            state="readonly",
+            width=18,
+        ).pack(side=tk.LEFT, padx=(6, 0))
+
+        rvc_status = tk.Label(
+            rvc_card,
+            text="Acepta paquetes .zip directos de Hugging Face / Weights / AI Hub o archivos .pth + .index.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+            anchor="w",
+        )
+        rvc_status.pack(fill=tk.X, padx=12, pady=(0, 6))
+
+        def _import_rvc_pkg() -> None:
+            pkg_path = filedialog.askopenfilename(
+                parent=win,
+                title="Selecciona paquete RVC v2 (.zip o .pth)",
+                filetypes=[("Modelo RVC v2 (.zip / .pth)", "*.zip *.pth")],
+            )
+            if not pkg_path:
+                return
+            idx_pick = ""
+            if pkg_path.lower().endswith(".pth"):
+                idx_pick = filedialog.askopenfilename(
+                    parent=win,
+                    title="Opcional: selecciona el archivo .index (o Cancela si no tiene)",
+                    filetypes=[("Índice FAISS RVC", "*.index")],
+                ) or ""
+            try:
+                g_str = "female" if rvc_gen_var.get().lower().startswith("fem") else "male"
+                rvc_key = import_rvc_voice_package(pkg_path, rvc_name_var.get(), index_path=idx_pick or None, donor_gender=g_str)
+                self.tts_engine_var.set("rvc")
+                self.app.config.voice.tts.engine = "rvc"
+                self.app.config.voice.tts.rvc_voice = rvc_key
+                self._refresh_voice_key_options()
+                if self.app.tts is not None:
+                    self.app.tts.config = self.app.config.voice.tts
+                    self.app.tts.reset_engine()
+                save_config(self.app.config, self.config_path)
+                rvc_status.config(text=f"✓ Modelo RVC v2 importado y activado: {rvc_key}", fg=GREEN)
+                self._log_console(f"★ Modelo RVC v2 importado y activado: {rvc_key}", "ok")
+            except Exception as exc:
+                rvc_status.config(text=f"✗ {exc}", fg=RED)
+
+        self._make_primary_btn(rvc_card, "📂 Importar modelo RVC v2 (.zip o .pth)...", _import_rvc_pkg, padx=14, pady=5).pack(
+            anchor="w", padx=12, pady=(0, 10)
+        )
+
     def _open_voice_manager_dialog(self) -> None:
         win = _DarkModal(self.root, "Gestor, Instalador y Desinstalador de Voces (1 Clic)", width=780, height=650)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
@@ -4508,7 +4595,11 @@ class JarvisChatWindow:
     def _activate_voice_catalog_item(self, item: VoiceCatalogItem) -> None:
         v = self.app.config.voice
         v.tts.engine = item.engine
-        if item.engine == "kokoro":
+        if item.engine == "rvc":
+            v.tts.rvc_voice = item.voice_key or "char_jarvis"
+            v.tts.kokoro_voice = v.tts.rvc_voice
+            self.voice_key_var.set(v.tts.rvc_voice)
+        elif item.engine == "kokoro":
             v.tts.kokoro_voice = item.voice_key or "em_alex"
             self.voice_key_var.set(v.tts.kokoro_voice)
         elif item.engine == "piper":
@@ -8013,9 +8104,18 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _refresh_voice_key_options(self) -> None:
-        eng = (self.tts_engine_var.get() or "kokoro").strip().lower()
+        eng = (self.tts_engine_var.get() or "rvc").strip().lower()
         t = self.app.config.voice.tts
-        if eng == "kokoro":
+        if eng == "rvc":
+            self.voice_sel_lbl.config(text="Modelo RVC v2 (Actores de doblaje reales 40/48 kHz · 100% local)")
+            installed_rvc = list_installed_rvc_voices()
+            if not installed_rvc:
+                installed_rvc = [f"{k} — {p.display_name}" for k, p in CHARACTER_PRESETS.items()]
+            self.voice_key_combo["values"] = installed_rvc
+            cur = (getattr(t, "rvc_voice", "") or t.kokoro_voice or "char_jarvis").split(" — ", 1)[0].strip()
+            match_disp = next((item for item in installed_rvc if item.split(" — ", 1)[0].strip() == cur), installed_rvc[0])
+            self.voice_key_var.set(match_disp)
+        elif eng == "kokoro":
             self.voice_sel_lbl.config(text="Voz Kokoro (5 personajes + clones ONNX + español)")
             raw_keys = list_all_kokoro_voice_options()
             formatted = [
@@ -8254,11 +8354,14 @@ class JarvisChatWindow:
         ckey = self._char_label_to_key.get(lbl, "char_jarvis")
         preset = CHARACTER_PRESETS[ckey]
         v = self.app.config.voice
-        v.tts.engine = "kokoro"
+        use_rvc = is_character_rvc_ready(preset.key)
+        target_eng = "rvc" if use_rvc else "kokoro"
+        v.tts.engine = target_eng
+        v.tts.rvc_voice = preset.key
         v.tts.kokoro_voice = preset.key
         v.tts.kokoro_speed = preset.default_speed
         v.tts.edge_voice = preset.edge_voice
-        self.tts_engine_var.set("kokoro")
+        self.tts_engine_var.set(target_eng)
         self.kokoro_speed_var.set(preset.default_speed)
         self._refresh_voice_key_options()
 
@@ -8271,7 +8374,8 @@ class JarvisChatWindow:
             self.app.tts.config = v.tts
             self.app.tts.reset_engine()
         save_config(self.app.config, self.config_path)
-        self._log_console(f"★ Voz de personaje activada: {preset.display_name} (100% offline 24 kHz).", "ok")
+        mode_tag = "RVC v2 Actor Real 40/48 kHz · 100% local" if use_rvc else "Kokoro ONNX 24 kHz"
+        self._log_console(f"★ Voz de personaje activada: {preset.display_name} ({mode_tag}).", "ok")
 
     def _test_selected_character_async(self) -> None:
         self._apply_character_voice_preset()
@@ -8324,8 +8428,8 @@ class JarvisChatWindow:
         url_wrap, url_box = self._make_scrollable_text(body, bg=BG_INPUT, fg=ACCENT_TEXT, font=("Consolas", 9), padx=10, pady=8, height=8)
 
         def _refresh_links() -> str:
-            key = get_phone_pairing_key()
             port = int(self.app.config.api_server.port or 8765)
+            key = get_phone_pairing_key(port=port)
             ips = detect_lan_ips()
             lines = []
             if not pl_var.get() or not key:
@@ -8345,7 +8449,11 @@ class JarvisChatWindow:
             return txt
 
         def _pair_now() -> None:
-            key = create_or_rotate_phone_key()
+            try:
+                self.app.config.api_server.port = max(1024, min(65535, int(self.api_port_var.get().strip())))
+            except ValueError:
+                pass
+            key = create_or_rotate_phone_key(port=self.app.config.api_server.port)
             pl_var.set(True)
             cfg = self.app.config.api_server
             cfg.enabled = True
@@ -8366,7 +8474,7 @@ class JarvisChatWindow:
                 st_lbl.config(text=f"✓ HUD Móvil activo ({msg}).", fg=GREEN)
 
         def _unpair_all() -> None:
-            unpair_all_phones()
+            unpair_all_phones(port=self.app.config.api_server.port)
             pl_var.set(False)
             cfg = self.app.config.api_server
             cfg.phone_link_enabled = False
@@ -8404,7 +8512,12 @@ class JarvisChatWindow:
             eng = (self.tts_engine_var.get() or "kokoro").strip().lower()
             v.tts.engine = eng
             key = self.voice_key_var.get().strip()
-            if eng == "kokoro":
+            if eng == "rvc":
+                clean_k = key.split(" — ", 1)[0].strip() if " — " in key else (key or "char_jarvis")
+                v.tts.rvc_voice = clean_k
+                if clean_k in CHARACTER_PRESETS:
+                    v.tts.kokoro_voice = clean_k
+            elif eng == "kokoro":
                 clean_k = key.split(" — ", 1)[0].strip() if " — " in key else (key or "char_jarvis")
                 v.tts.kokoro_voice = clean_k
                 if not self.app.config.resolve_path(v.tts.kokoro_model).exists():
@@ -8459,7 +8572,15 @@ class JarvisChatWindow:
         self._log_console("Probando voz actual...", "info")
         name = self.assistant_name
         ckey = infer_active_character_key(
-            self.app.config.voice.tts.kokoro_voice if self.app.config.voice.tts.engine == "kokoro" else self.app.config.voice.tts.voice_model,
+            (
+                self.app.config.voice.tts.rvc_voice
+                if self.app.config.voice.tts.engine == "rvc"
+                else (
+                    self.app.config.voice.tts.kokoro_voice
+                    if self.app.config.voice.tts.engine == "kokoro"
+                    else self.app.config.voice.tts.voice_model
+                )
+            ),
             name,
         )
         sample = CHARACTER_PRESETS[ckey].sample_quote if ckey in CHARACTER_PRESETS else f"Hola, soy {name}. La voz está configurada y lista."

@@ -57,7 +57,11 @@ class STTConfig(BaseModel):
 
 
 class TTSConfig(BaseModel):
-    engine: str = "kokoro"  # "kokoro" | "piper" | "sapi" | "edge" | "clone" | "elevenlabs" | "openai_tts"
+    engine: str = "rvc"  # "rvc" | "kokoro" | "piper" | "sapi" | "edge" | "clone" | "elevenlabs" | "openai_tts"
+    rvc_voice: str = "char_jarvis"
+    rvc_pitch_shift: int = 0
+    rvc_index_rate: float = 0.80
+    rvc_donor: str = "piper"  # "piper" (100% offline es_MX) | "edge" (neural Microsoft -> RVC local)
     kokoro_model: str = "models/kokoro/kokoro-v1.0.int8.onnx"
     kokoro_voices: str = "models/kokoro/voices-v1.0.bin"
     kokoro_voice: str = "char_jarvis"

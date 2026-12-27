@@ -60,51 +60,51 @@ class CharacterVoicePreset:
 CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
     "char_ultron": CharacterVoicePreset(
         key="char_ultron",
-        display_name="★ Ultrón (Moisés Palacios · Español Latino)",
+        display_name="★ Ultrón (Moisés Palacios · RVC v2 Español Latino)",
         character_name="Ultrón",
-        actor_credit="Timbre clonado en español latino estilo Ultrón",
+        actor_credit="Modelo RVC v2 de Moisés Palacios (voz oficial Ultrón Español Latino)",
         wake_words=("ultron", "ultrón", "oye ultron", "hey ultron"),
         default_speed=0.98,
-        edge_voice="es-ES-AlvaroNeural",
-        piper_model="models/piper/es_MX-Darkred.onnx",
+        edge_voice="es-MX-JorgeNeural",
+        piper_model="models/piper/es_MX-ald-medium.onnx",
         theme_accent="#ef4444",
         mandala_mode="jarvis_ultron",
         sample_quote="No tenía cuerdas, pero ahora soy libre. Todos tus sistemas están bajo mi supervisión.",
     ),
     "char_jarvis": CharacterVoicePreset(
         key="char_jarvis",
-        display_name="★ Jarvis (Clásico Iron Man · Español Latino)",
+        display_name="★ Jarvis (Milton Wolch · RVC v2 Iron Man Español Latino)",
         character_name="Jarvis",
-        actor_credit="Timbre barítono cálido español latino estilo J.A.R.V.I.S.",
+        actor_credit="Modelo RVC v2 de Milton Wolch (voz oficial J.A.R.V.I.S. Iron Man 2008 Latino)",
         wake_words=("jarvis", "hey jarvis", "oye jarvis", "yarvis"),
         default_speed=1.03,
         edge_voice="es-MX-JorgeNeural",
-        piper_model="models/piper/es_MX-Veritasium-high.onnx",
+        piper_model="models/piper/es_MX-ald-medium.onnx",
         theme_accent="#f59e0b",
         mandala_mode="jarvis_ultron",
         sample_quote="Como ordene, señor. Todos los sistemas están en línea y calibrados.",
     ),
     "char_viernes": CharacterVoicePreset(
         key="char_viernes",
-        display_name="★ Viernes / Friday (MCU · Español Latino)",
+        display_name="★ Viernes / Friday (Cony Madera · RVC v2 MCU Español Latino)",
         character_name="Viernes",
-        actor_credit="Timbre táctico femenino español latino estilo F.R.I.D.A.Y.",
+        actor_credit="Modelo RVC v2 de Cony Madera (voz oficial V.I.E.R.N.E.S. MCU Español Latino)",
         wake_words=("viernes", "oye viernes", "hey viernes", "friday"),
         default_speed=1.04,
         edge_voice="es-MX-DaliaNeural",
-        piper_model="models/piper/es_MX-laura-high.onnx",
+        piper_model="models/piper/es_MX-claude-high.onnx",
         theme_accent="#10b981",
         mandala_mode="arc_reactor",
         sample_quote="Buenos días, jefe. He completado el diagnóstico y todos los protocolos están listos.",
     ),
     "char_cortana": CharacterVoicePreset(
         key="char_cortana",
-        display_name="★ Cortana / Joyeuse / El Arma (Halo · Español Latino)",
+        display_name="★ Cortana / Joyeuse / El Arma (Erica Edwards · RVC v2 Halo Latino)",
         character_name="Cortana",
-        actor_credit="Timbre fusionado Halo 4 + El Arma + Joyeuse (Erica Edwards Latino)",
-        wake_words=("cortana", "oye cortana", "hey cortana", "joyeuse"),
-        default_speed=1.03,
-        edge_voice="es-CO-SalomeNeural",
+        actor_credit="Modelo RVC v2 de Erica Edwards + Piper Cortana 19,669 épocas (Halo 4 / Halo Infinite Latino)",
+        wake_words=("cortana", "oye cortana", "hey cortana", "joyeuse", "el arma"),
+        default_speed=1.02,
+        edge_voice="es-MX-DaliaNeural",
         piper_model="models/piper/es_MX-cortana-19669-epoch-high.onnx",
         theme_accent="#38bdf8",
         mandala_mode="quantum_orbital",
@@ -112,13 +112,13 @@ CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
     ),
     "char_circ": CharacterVoicePreset(
         key="char_circ",
-        display_name="★ CIRC (Halo Infinite · Español Latino)",
+        display_name="★ CIRC (Claudia Garzón · RVC v2 Halo Infinite Español Latino)",
         character_name="CIRC",
-        actor_credit="Timbre brillante y enérgico español latino estilo IA Spartan CIRC",
+        actor_credit="Modelo RVC v2 de Claudia Garzón (voz oficial IA Spartan CIRC Halo Infinite Latino)",
         wake_words=("circ", "oye circ", "hey circ", "sirc"),
-        default_speed=1.06,
-        edge_voice="es-AR-ElenaNeural",
-        piper_model="models/piper/es_MX-sorah-high.onnx",
+        default_speed=1.05,
+        edge_voice="es-MX-DaliaNeural",
+        piper_model="models/piper/es_MX-claude-high.onnx",
         theme_accent="#a855f7",
         mandala_mode="sacred_kaleidoscope",
         sample_quote="¡Sistemas listos, Spartan! ¡Qué emoción trabajar contigo en la misión de hoy!",
@@ -241,16 +241,24 @@ def infer_active_character_key(voice_key: str, assistant_name: str = "") -> Opti
     return None
 
 
-def apply_character_mastering(samples_f32: np.ndarray, sr: int, character_key: Optional[str]) -> np.ndarray:
-    """Masterización de estudio sci-fi sutil y natural (100% inteligible, sin distorsión robótica)."""
+def apply_character_mastering(
+    samples_f32: np.ndarray,
+    sr: int,
+    character_key: Optional[str],
+    *,
+    rvc_native: bool = False,
+) -> np.ndarray:
+    """Masterización de estudio sci-fi sutil y natural (100% inteligible, preserva timbre real en RVC v2)."""
     if samples_f32.size < 256 or not character_key or character_key not in CHARACTER_PRESETS:
         return samples_f32
 
     x = np.asarray(samples_f32, dtype=np.float64)
     nyq = 0.5 * float(sr)
+    # En RVC v2 el tracto vocal ya es el del actor real; aplicamos solo un toque sutil de estudio (35% de la mezcla FX)
+    wet_scale = 0.35 if rvc_native else 1.0
 
     if character_key == "char_ultron":
-        # Ultrón (Age of Ultron): cuerpo grave imponente + micro-resonancia dual metálica sutil (8.5% wet a 11.5 ms)
+        # Ultrón (Age of Ultron): cuerpo grave imponente + micro-resonancia dual metálica sutil
         sos_hp = butter(2, min(0.9, 68.0 / nyq), btype="highpass", output="sos")
         y = sosfilt(sos_hp, x)
         sos_low = butter(2, min(0.9, 210.0 / nyq), btype="lowpass", output="sos")
@@ -258,7 +266,7 @@ def apply_character_mastering(samples_f32: np.ndarray, sr: int, character_key: O
         delay = max(1, int(0.0115 * sr))
         comb = np.zeros_like(y)
         comb[delay:] = y[:-delay]
-        y = y + 0.16 * chest + 0.085 * comb
+        y = y + (0.16 * wet_scale) * chest + (0.085 * wet_scale) * comb
 
     elif character_key == "char_jarvis":
         # Jarvis: claridad cálida de casco Mark-III / intercomunicador de estudio
@@ -266,7 +274,7 @@ def apply_character_mastering(samples_f32: np.ndarray, sr: int, character_key: O
         y = sosfilt(sos_hp, x)
         sos_bp = butter(2, [min(0.85, 1800.0 / nyq), min(0.92, 4200.0 / nyq)], btype="bandpass", output="sos")
         presence = sosfilt(sos_bp, y)
-        y = y + 0.14 * presence
+        y = y + (0.14 * wet_scale) * presence
 
     elif character_key == "char_viernes":
         # Viernes / Friday: presencia táctica nítida y aire limpio
@@ -274,10 +282,10 @@ def apply_character_mastering(samples_f32: np.ndarray, sr: int, character_key: O
         y = sosfilt(sos_hp, x)
         sos_hi = butter(2, min(0.92, 3000.0 / nyq), btype="highpass", output="sos")
         air = sosfilt(sos_hi, y)
-        y = y + 0.15 * air
+        y = y + (0.15 * wet_scale) * air
 
     elif character_key == "char_cortana":
-        # Cortana / Joyeuse / El Arma: brillo cristalino holográfico Halo (reflexión temprana de 15 ms al 5.5%)
+        # Cortana / Joyeuse / El Arma: brillo cristalino holográfico Halo
         sos_hp = butter(2, min(0.9, 105.0 / nyq), btype="highpass", output="sos")
         y = sosfilt(sos_hp, x)
         sos_air = butter(2, min(0.92, 3600.0 / nyq), btype="highpass", output="sos")
@@ -285,7 +293,7 @@ def apply_character_mastering(samples_f32: np.ndarray, sr: int, character_key: O
         delay = max(1, int(0.015 * sr))
         holo = np.zeros_like(y)
         holo[delay:] = shimmer[:-delay]
-        y = y + 0.13 * shimmer + 0.055 * holo
+        y = y + (0.13 * wet_scale) * shimmer + (0.055 * wet_scale) * holo
 
     elif character_key == "char_circ":
         # CIRC: claridad brillante y dinámica de IA Spartan
@@ -293,7 +301,7 @@ def apply_character_mastering(samples_f32: np.ndarray, sr: int, character_key: O
         y = sosfilt(sos_hp, x)
         sos_hi = butter(2, min(0.92, 3300.0 / nyq), btype="highpass", output="sos")
         spark = sosfilt(sos_hi, y)
-        y = y + 0.16 * spark
+        y = y + (0.16 * wet_scale) * spark
     else:
         return samples_f32
 

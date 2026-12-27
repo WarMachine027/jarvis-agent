@@ -402,6 +402,30 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         action_label=None,
     ),
     QAEntry(
+        category="Voz y Clonación",
+        question="¿Cómo funcionan las voces RVC v2 de los actores reales (Ultrón, Jarvis, Viernes, Cortana, CIRC) y cómo importo otras?",
+        answer=(
+            "El motor `rvc` (100% local en PyTorch + ONNX Runtime + FAISS) genera la prosodia nativa en español latino con Piper (`es_MX`) "
+            "y convierte el tracto vocal al timbre real de cada actor en 40/48 kHz sin internet:\n"
+            "• Ultrón (Moisés Palacios), Jarvis (Milton Wolch), Viernes (Cony Madera), Cortana/Joyeuse/El Arma (Erica Edwards) y CIRC (Claudia Garzón).\n"
+            "• Para importar cualquier otro personaje RVC v2 descargado de Hugging Face o Weights (.zip o .pth + .index), abre «🎙 Clonar / Importar mi voz...» → pestaña «Opción 3: Modelo RVC v2»."
+        ),
+        action_key="tab_voice",
+        action_label="Abrir Voces RVC v2 →",
+    ),
+    QAEntry(
+        category="Ingeniería, Código y API Local",
+        question="¿Cómo vinculo mi teléfono a DIFERENTES instancias o PCs de mi asistente local?",
+        answer=(
+            "Soporta tanto múltiples PCs (ej. Portátil + Escritorio RTX 5070) como múltiples instancias simultáneas en el mismo PC:\n"
+            "1. Distintos PCs (Wi-Fi o Tailscale): en cada PC ve a «Sistema → 📱 Vincular mi teléfono... → 🔑 Generar clave». Abre el enlace de cada PC en tu móvil: el HUD Móvil guarda automáticamente la clave de cada IP:puerto.\n"
+            "2. Varias instancias simultáneas en el MISMO PC (ej. Jarvis en `:8765` y Cortana en `:8766`): copia `config.yaml` a `config_cortana.yaml`, cambia `api_server.port: 8766` e `identity.name: Cortana`, y ejecútala con `.\\.venv\\Scripts\\python.exe run_jarvis.py --chat --config config_cortana.yaml` (cada puerto usa su propia clave `data/phone_pair_<puerto>.key`).\n"
+            "3. Cambiar en 1 toque en el celular: arriba en `/hud` toca «⇄ Instancias», pega los enlaces de tus instancias y cambia entre ellas en 1 toque (o usa «Añadir a pantalla de inicio» en Chrome/Safari para tener íconos separados)."
+        ),
+        action_key="tab_sys",
+        action_label="Vincular instancias →",
+    ),
+    QAEntry(
         category="Ingeniería, Código y API Local",
         question="¿Cómo vinculo mi teléfono para usar el HUD Móvil privado en mi Wi-Fi o Tailscale?",
         answer=(

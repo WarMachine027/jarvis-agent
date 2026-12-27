@@ -149,10 +149,17 @@ def clear_owner_voiceprint() -> bool:
         return False
 
 
-def verify_speaker(audio_int16: np.ndarray, sample_rate: int = 16000, threshold: float = 0.78) -> tuple[bool, float]:
+def verify_speaker(
+    audio_int16: np.ndarray,
+    sample_rate: int = 16000,
+    threshold: float = 0.78,
+    short_utterance: bool = False,
+) -> tuple[bool, float]:
     """Compara `audio_int16` con la huella vocal guardada.
 
-    Si no existe ninguna huella enrollada, permite paso (True, 1.0) para no bloquear al usuario.
+    En clips cortos (<2.4 s, ej. wake words de 1 sola palabra como 'Ultrón', 'Cortana', 'CIRC', 'Viernes'),
+    la varianza entre fonemas (`std_vec`) es naturalmente menor que en la frase de 5 s de registro, por lo que
+    se compensa comparando también la envolvente media del tracto vocal (`[:16]`) con margen calibrado.
     """
     ref = load_owner_voiceprint()
     if ref is None:
@@ -160,5 +167,15 @@ def verify_speaker(audio_int16: np.ndarray, sample_rate: int = 16000, threshold:
     cur = extract_voiceprint(audio_int16, sample_rate=sample_rate)
     if cur is None or cur.shape != ref.shape:
         return False, 0.0
-    sim = cosine_similarity(ref, cur)
-    return sim >= float(threshold), round(sim, 3)
+
+    full_sim = cosine_similarity(ref, cur)
+    dur_sec = audio_int16.size / float(max(1, sample_rate))
+    is_short = bool(short_utterance or dur_sec < 2.4)
+    if is_short and ref.size >= 16:
+        mean_sim = cosine_similarity(ref[:16], cur[:16])
+        sim = max(full_sim, mean_sim * 0.96)
+        eff_thr = max(0.45, float(threshold) - 0.22)
+    else:
+        sim = full_sim
+        eff_thr = float(threshold)
+    return sim >= eff_thr, round(sim, 3)

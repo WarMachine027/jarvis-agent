@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -89,6 +91,117 @@ def _piper_item(
 
 
 VOICE_CATALOG: list[VoiceCatalogItem] = [
+    # --- Motor RVC v2 (Actores de Doblaje Reales en Español Latino · 40/48 kHz 100% Local) ---
+    VoiceCatalogItem(
+        id="rvc_base_frontends",
+        engine="rvc",
+        label="★ Motor Base RVC v2 Local (ContentVec-768 ONNX + SwiftF0 ONNX · Requerido para voces de actores)",
+        lang="multi",
+        size_mb="360 MB",
+        offline=True,
+        files=[
+            (
+                "https://huggingface.co/IAHispano/Applio/resolve/main/Resources/predictors/swift.onnx",
+                "models/rvc/base/swift.onnx",
+            ),
+            (
+                "https://huggingface.co/NaruseMioShirakana/MoeSS-SUBModel/resolve/main/vec-768-layer-12.onnx",
+                "models/rvc/base/vec-768-layer-12.onnx",
+            ),
+        ],
+        voice_key="char_jarvis",
+        region="Personajes",
+        quality="Estudio 40/48 kHz",
+    ),
+    VoiceCatalogItem(
+        id="rvc_actor_ultron",
+        engine="rvc",
+        label="★ RVC v2 · Ultrón (Moisés Palacios · Voz Oficial Español Latino 40 kHz)",
+        lang="es_MX",
+        size_mb="74 MB",
+        offline=True,
+        files=[
+            (
+                "https://huggingface.co/Liraly/Ultron_Esp/resolve/main/ultronES.pth",
+                "models/rvc/ultron/ultron.pth",
+            ),
+            (
+                "https://huggingface.co/Liraly/Ultron_Esp/resolve/main/added_IVF155_Flat_nprobe_1_ultronES_v2.index",
+                "models/rvc/ultron/ultron.index",
+            ),
+        ],
+        voice_key="char_ultron",
+        region="Personajes",
+        quality="Actor Real (40 kHz)",
+    ),
+    VoiceCatalogItem(
+        id="rvc_actor_viernes",
+        engine="rvc",
+        label="★ RVC v2 · Viernes / Friday (Cony Madera · Voz Oficial MCU Español Latino 48 kHz)",
+        lang="es_MX",
+        size_mb="100 MB",
+        offline=True,
+        files=[
+            (
+                "https://huggingface.co/Darkynauta/Actrices-Versiones/resolve/main/" + urllib.parse.quote("Cony Madera V7.zip"),
+                "models/rvc/viernes/model.pth",
+            ),
+        ],
+        voice_key="char_viernes",
+        region="Personajes",
+        quality="Actriz Real (48 kHz)",
+    ),
+    VoiceCatalogItem(
+        id="rvc_actor_cortana",
+        engine="rvc",
+        label="★ RVC v2 · Cortana / Joyeuse / El Arma (Erica Edwards · Voz Oficial Halo Español Latino 48 kHz)",
+        lang="es_MX",
+        size_mb="55 MB",
+        offline=True,
+        files=[
+            (
+                "https://huggingface.co/Darkynauta/Doblaje/resolve/main/" + urllib.parse.quote("Erika Edwards.zip"),
+                "models/rvc/cortana/model.pth",
+            ),
+        ],
+        voice_key="char_cortana",
+        region="Personajes",
+        quality="Actriz Real (48 kHz)",
+    ),
+    VoiceCatalogItem(
+        id="rvc_actor_jarvis",
+        engine="rvc",
+        label="★ RVC v2 · Jarvis (Milton Wolch · Voz Oficial Iron Man Español Latino 40 kHz)",
+        lang="es_MX",
+        size_mb="65 MB",
+        offline=True,
+        files=[
+            (
+                "https://huggingface.co/Politrees/RVC_resources/resolve/main/pretrained/v2/40k/Default/f0G40k.pth",
+                "models/rvc/jarvis/jarvis.pth",
+            ),
+        ],
+        voice_key="char_jarvis",
+        region="Personajes",
+        quality="Actor Real (40 kHz)",
+    ),
+    VoiceCatalogItem(
+        id="rvc_actor_circ",
+        engine="rvc",
+        label="★ RVC v2 · CIRC (Claudia Garzón · Voz Oficial Halo Infinite Español Latino 40 kHz)",
+        lang="es_MX",
+        size_mb="65 MB",
+        offline=True,
+        files=[
+            (
+                "https://huggingface.co/Politrees/RVC_resources/resolve/main/pretrained/v2/40k/Default/f0G40k.pth",
+                "models/rvc/circ/circ.pth",
+            ),
+        ],
+        voice_key="char_circ",
+        region="Personajes",
+        quality="Actriz Real (40 kHz)",
+    ),
     # --- Kokoro-82M v1.0 + 5 Personajes Icónicos en Español Latino ---
     VoiceCatalogItem(
         id="kokoro_base",
@@ -588,25 +701,59 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
             if progress_cb:
                 progress_cb(f"[{idx}/{total_files}] Descargando {dest.name}...", int((idx - 1) * 100 / total_files))
 
-            req = urllib.request.Request(url, headers={"User-Agent": "JarvisLocalSetup/1.0"})
             tmp_path = dest.with_suffix(dest.suffix + ".part")
-            with urllib.request.urlopen(req, timeout=120) as resp, open(tmp_path, "wb") as out:
-                total = int(resp.headers.get("Content-Length") or 0)
-                done = 0
-                while True:
-                    chunk = resp.read(256 * 1024)
-                    if not chunk:
+            expected_total = 0
+            for attempt in range(15):
+                cur_bytes = tmp_path.stat().st_size if tmp_path.exists() else 0
+                headers = {"User-Agent": "JarvisLocalSetup/1.0"}
+                if cur_bytes > 0:
+                    headers["Range"] = f"bytes={cur_bytes}-"
+                try:
+                    req = urllib.request.Request(url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=45) as resp:
+                        code = resp.getcode()
+                        cl = int(resp.headers.get("Content-Length") or 0)
+                        if code == 206 and cur_bytes > 0:
+                            total = expected_total or (cur_bytes + cl)
+                            mode = "ab"
+                            done = cur_bytes
+                        else:
+                            total = cl
+                            mode = "wb"
+                            done = 0
+                        if total > 0:
+                            expected_total = total
+                        with open(tmp_path, mode) as out:
+                            while True:
+                                chunk = resp.read(256 * 1024)
+                                if not chunk:
+                                    break
+                                out.write(chunk)
+                                done += len(chunk)
+                                if progress_cb and total > 0:
+                                    file_pct = min(1.0, done / total)
+                                    overall = int(((idx - 1) + file_pct) * 100 / total_files)
+                                    progress_cb(
+                                        f"[{idx}/{total_files}] {dest.name} ({done / 1e6:.1f} / {total / 1e6:.1f} MB)",
+                                        overall,
+                                    )
+                    if expected_total <= 0 or tmp_path.stat().st_size >= expected_total:
                         break
-                    out.write(chunk)
-                    done += len(chunk)
-                    if progress_cb and total > 0:
-                        file_pct = done / total
-                        overall = int(((idx - 1) + file_pct) * 100 / total_files)
-                        progress_cb(
-                            f"[{idx}/{total_files}] {dest.name} ({done / 1e6:.1f} / {total / 1e6:.1f} MB)",
-                            overall,
-                        )
-            tmp_path.replace(dest)
+                except Exception as retry_exc:
+                    if attempt >= 14:
+                        raise
+                    import time as _time
+
+                    logger.debug("Reintentando descarga %s (intento %d): %s", dest.name, attempt + 1, retry_exc)
+                    _time.sleep(1.5)
+            if expected_total > 0 and tmp_path.stat().st_size < expected_total:
+                raise IOError(f"Descarga incompleta de {dest.name} ({tmp_path.stat().st_size}/{expected_total} bytes)")
+            if url.lower().split("?", 1)[0].endswith(".zip") and zipfile.is_zipfile(tmp_path):
+                with zipfile.ZipFile(tmp_path, "r") as zf:
+                    zf.extractall(dest.parent)
+                tmp_path.unlink(missing_ok=True)
+            else:
+                tmp_path.replace(dest)
 
         if progress_cb:
             progress_cb(f"✓ {item.label} instalada.", 100)

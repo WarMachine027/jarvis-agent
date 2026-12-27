@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import os
 import subprocess
 import sys
@@ -56,9 +57,21 @@ def _is_mutex_held(name: str) -> bool:
     return False
 
 
+def _instance_mutex_suffix(config_arg: str | None) -> str:
+    """Genera un sufijo único por archivo config.yaml para permitir múltiples instancias independientes en el mismo PC."""
+    if not config_arg:
+        return ""
+    resolved = str(Path(config_arg).expanduser().resolve()).lower()
+    default_cfg = str((PROJECT_ROOT / "config.yaml").resolve()).lower()
+    if resolved == default_cfg:
+        return ""
+    return "_" + hashlib.sha1(resolved.encode("utf-8")).hexdigest()[:10]
+
+
 def _ensure_background_voice_running(config_arg: str | None = None) -> None:
     """Garantiza que el servicio de voz 24/7 con bandeja del sistema esté activo en segundo plano."""
-    if _is_mutex_held("Local\\JarvisLocalAssistantSingleton"):
+    sfx = _instance_mutex_suffix(config_arg)
+    if _is_mutex_held(f"Local\\JarvisLocalAssistantSingleton{sfx}"):
         return
     try:
         pyw = PROJECT_ROOT / ".venv" / "Scripts" / "pythonw.exe"
@@ -130,9 +143,11 @@ def main() -> int:
         app.run_setup_browser()
         return 0
 
+    sfx = _instance_mutex_suffix(args.config)
+
     if args.chat:
-        if not _acquire_single_instance_mutex("Local\\JarvisChatWindowSingleton"):
-            print("La ventana de chat de Jarvis ya está abierta.")
+        if not _acquire_single_instance_mutex(f"Local\\JarvisChatWindowSingleton{sfx}"):
+            print("La ventana de chat de esta instancia ya está abierta.")
             return 0
         # La ventana textual es apoyo: asegurar que el servicio de voz 24/7 siga activo en segundo plano
         _ensure_background_voice_running(args.config)
@@ -143,8 +158,8 @@ def main() -> int:
         app.run_cli()
         return 0
 
-    if not _acquire_single_instance_mutex():
-        print("Jarvis ya se encuentra ejecutándose en segundo plano (revisa el ícono en la bandeja del sistema).")
+    if not _acquire_single_instance_mutex(f"Local\\JarvisLocalAssistantSingleton{sfx}"):
+        print("Esta instancia ya se encuentra ejecutándose en segundo plano (revisa el ícono en la bandeja del sistema).")
         return 0
 
     app.run_voice_tray(use_tray=not args.no_tray)
