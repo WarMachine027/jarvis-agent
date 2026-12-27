@@ -1875,8 +1875,29 @@ class JarvisChatWindow:
     # Tab 1: Modelo IA local
     # ------------------------------------------------------------------
 
+    def _make_scrollable_tab(self, tab_parent: tk.Misc) -> tk.Frame:
+        """Envuelve una pestaña del panel lateral en un Canvas desplazable para que ningún botón se corte en DPI 125–150%."""
+        wrap = tk.Frame(tab_parent, bg=BG_SIDEBAR)
+        wrap.pack(fill=tk.BOTH, expand=True)
+        sb = ttk.Scrollbar(wrap, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar")
+        canvas = tk.Canvas(wrap, bg=BG_SIDEBAR, highlightthickness=0, bd=0, yscrollcommand=sb.set)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        inner = tk.Frame(canvas, bg=BG_SIDEBAR)
+        win_id = canvas.create_window((0, 0), window=inner, anchor="nw")
+        sb.config(command=canvas.yview)
+        inner.bind("<Configure>", lambda _e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfig(win_id, width=max(160, e.width)))
+
+        def _on_wheel(e: tk.Event) -> None:
+            canvas.yview_scroll(int(-1 * (e.delta / 120)), "units")
+
+        canvas.bind("<Enter>", lambda _e: canvas.bind_all("<MouseWheel>", _on_wheel))
+        canvas.bind("<Leave>", lambda _e: canvas.unbind_all("<MouseWheel>"))
+        return inner
+
     def _build_model_tab(self) -> None:
-        f = self.tab_model
+        f = self._make_scrollable_tab(self.tab_model)
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         c_model = self._make_card(
@@ -2020,7 +2041,7 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _build_voice_tab(self) -> None:
-        f = self.tab_voice
+        f = self._make_scrollable_tab(self.tab_voice)
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         # Identidad y Wake Words (renombrar Jarvis -> Ultron / Cortana / etc.)
@@ -2050,8 +2071,8 @@ class JarvisChatWindow:
         # Motor TTS
         c_tts = self._make_card(
             f,
-            "Motor de voz (TTS — 4 motores)",
-            info="Kokoro y Piper son 100% locales offline; SAPI usa voces de Windows; Edge TTS ofrece voces neurales en español (requiere internet).",
+            "Motor de voz (TTS — 5 motores)",
+            info="Kokoro, Piper y Clonación XTTS-v2 son 100% locales offline; SAPI usa voces de Windows; Edge TTS requiere internet.",
         )
         self._make_label_with_info(
             c_tts,
@@ -2118,16 +2139,16 @@ class JarvisChatWindow:
         self.spk_combo.pack(fill=tk.X, pady=(2, 2))
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
-        btns.pack(fill=tk.X, padx=10, pady=(2, 6))
-        self._make_primary_btn(btns, "Aplicar y guardar voz", self._apply_voice_settings).pack(fill=tk.X, pady=3)
-        row_v = tk.Frame(btns, bg=BG_SIDEBAR)
-        row_v.pack(fill=tk.X, pady=2)
-        self._make_btn(row_v, "Probar voz", self._test_voice_async).pack(
+        btns.pack(fill=tk.X, padx=10, pady=(2, 8))
+        row_top_v = tk.Frame(btns, bg=BG_SIDEBAR)
+        row_top_v.pack(fill=tk.X, pady=2)
+        self._make_primary_btn(row_top_v, "Aplicar y guardar voz", self._apply_voice_settings).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
         )
-        self._make_btn(row_v, "↻ Dispositivos", self._refresh_audio_devices).pack(
-            side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
+        self._make_soft_btn(row_top_v, "▶ Probar voz", self._test_voice_async, padx=10, pady=5).pack(
+            side=tk.RIGHT, padx=(3, 0)
         )
+        self._make_btn(btns, "↻ Dispositivos de audio", self._refresh_audio_devices).pack(fill=tk.X, pady=(2, 4))
 
     # ------------------------------------------------------------------
     # Tab 3: Skills, Gems & MCP
@@ -2225,7 +2246,7 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _build_theme_tab(self) -> None:
-        f = self.tab_theme
+        f = self._make_scrollable_tab(self.tab_theme)
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         c_layout = self._make_card(
@@ -2342,7 +2363,7 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _build_system_tab(self) -> None:
-        f = self.tab_sys
+        f = self._make_scrollable_tab(self.tab_sys)
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         c_stat = self._make_card(
