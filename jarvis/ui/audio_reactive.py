@@ -104,6 +104,7 @@ class AudioReactiveBus:
         self._smooth_bands: np.ndarray = np.zeros(NUM_BANDS, dtype=np.float32)
         self._shm: Optional[shared_memory.SharedMemory] = None
         self._shm_init_tried = False
+        self._pub_gen: int = 0
 
     def _get_shm(self) -> Optional[shared_memory.SharedMemory]:
         if self._shm is not None:
@@ -167,16 +168,34 @@ class AudioReactiveBus:
         src_id = _NAME_TO_SOURCE.get(source, SOURCE_TTS)
         now = time.time()
         with self._lock:
+            self._pub_gen += 1
+            my_gen = self._pub_gen
             self._sched_start = now
             self._sched_fps = FPS_ENVELOPE
             self._sched_rms = rms_arr
             self._sched_bands = bands_arr
             self._sched_source = src_id
-        # Publicar el primer cuadro en memoria compartida
+        # Publicar en tiempo real cada cuadro (30 Hz) en memoria compartida para que Studio mueva el Mandala
+        # aunque la voz provenga del proceso 24/7 en segundo plano
         self._write_shm(now, float(rms_arr[0]), src_id, bands_arr[0])
+        if n_frames > 1:
+            def _shm_pump() -> None:
+                step_sec = 1.0 / FPS_ENVELOPE
+                for i in range(1, n_frames):
+                    target_t = now + i * step_sec
+                    rem = target_t - time.time()
+                    if rem > 0:
+                        time.sleep(rem)
+                    with self._lock:
+                        if self._pub_gen != my_gen or self._sched_rms is None:
+                            return
+                    self._write_shm(time.time(), float(rms_arr[i]), src_id, bands_arr[i])
+
+            threading.Thread(target=_shm_pump, daemon=True, name="JarvisAudioSHMPump").start()
 
     def clear_playback(self) -> None:
         with self._lock:
+            self._pub_gen += 1
             self._sched_rms = None
             self._sched_bands = None
         self._write_shm(0.0, 0.0, SOURCE_IDLE, np.zeros(NUM_BANDS, dtype=np.float32))

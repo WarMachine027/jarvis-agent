@@ -200,6 +200,9 @@ class JarvisApplication:
             if self.wake is not None:
                 self.wake.voice_config = fresh.voice
                 self.wake.cfg = fresh.voice.wake_word
+            if self._heartbeat is not None:
+                self._heartbeat.volume = fresh.voice.wake_word.heartbeat_volume
+                self._heartbeat.output_device = fresh.voice.output_device
             if self.tray is not None:
                 self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name, mandala_mode=fresh.ui.mandala_mode)
             if self.hotkeys is not None:

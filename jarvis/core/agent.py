@@ -669,6 +669,7 @@ class JarvisAgent:
         max_steps = self.config.llm.max_agent_steps if use_tools else 1
 
         empty_retries = 0
+        tool_nudge_retries = 0
         had_tool_calls = False
         total_p_tok = 0
         total_c_tok = 0
@@ -759,6 +760,41 @@ class JarvisAgent:
                         )
                         continue
                     if content:
+                        low_c = content.lower()
+                        selected_tool_names = [
+                            s.get("function", {}).get("name", "")
+                            for s in (tool_schemas or [])
+                            if s.get("function", {}).get("name")
+                        ]
+                        narrated_tool = (
+                            not had_tool_calls
+                            and tool_schemas
+                            and step < max_steps
+                            and tool_nudge_retries < 1
+                            and (
+                                "llamando a las herramientas" in low_c
+                                or "llamamos a " in low_c
+                                or "voy a ejecutar estos pasos" in low_c
+                                or "ejecutando la herramienta" in low_c
+                                or any(tn and f"`{tn}`" in content for tn in selected_tool_names)
+                            )
+                        )
+                        if narrated_tool:
+                            tool_nudge_retries += 1
+                            logger.warning(
+                                "El modelo narró llamadas a herramientas en prosa sin emitir tool_calls; forzando reintento."
+                            )
+                            messages.append({"role": "assistant", "content": content})
+                            messages.append(
+                                {
+                                    "role": "user",
+                                    "content": (
+                                        "NO describas ni narres los pasos en texto. "
+                                        "Invoca AHORA las herramientas reales mediante `tool_calls` para ejecutar la orden del usuario."
+                                    ),
+                                }
+                            )
+                            continue
                         final_reply = content
                         break
                     final_reply = (
