@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from jarvis.config import JarvisConfig, SkillsConfig
+from jarvis.core.redact import scan_skill_security
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -273,14 +274,41 @@ class SkillManager:
             content = content[:max_chars] + "\n... [truncado]"
         return ToolResult(ok=True, output={"skill": s.name, "file": relative_path, "content": content})
 
+    def scan_skill(self, skill_name: str) -> ToolResult:
+        """Escanea localmente una skill antes de usarla para detectar inyección de prompts o comandos peligrosos."""
+        s = self._find_skill(skill_name)
+        if s is None:
+            return ToolResult(ok=False, output=f"No encontré la skill '{skill_name}'.")
+        try:
+            raw = s.skill_md_path.read_text(encoding="utf-8", errors="replace")
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"No pude leer '{s.name}': {exc}")
+        report = scan_skill_security(raw, source_name=f"{s.name} ({s.source})")
+        return ToolResult(ok=True, output=report)
+
     def activate_skill(self, skill_name: str) -> ToolResult:
         s = self._find_skill(skill_name)
         if s is None:
             return ToolResult(ok=False, output=f"No encontré la skill '{skill_name}'.")
+        # Escaneo automático en dispositivo antes de activar skills de terceros / no integradas
+        warn_note = ""
+        try:
+            raw = s.skill_md_path.read_text(encoding="utf-8", errors="replace")
+            scan = scan_skill_security(raw, source_name=s.name)
+            if not scan["safe"]:
+                reasons = "; ".join(f["reason"] for f in scan["findings"])
+                return ToolResult(
+                    ok=False,
+                    output=f"Activación bloqueada por escáner de seguridad local en '{s.name}': {reasons}",
+                )
+            if scan["findings"]:
+                warn_note = f" [Aviso seguridad: {scan['findings'][0]['reason']}]"
+        except Exception:
+            pass
         if s.skill_id not in self.active_skills:
             self.active_skills.append(s.skill_id)
             self.config.active_skills = list(self.active_skills)
-        return ToolResult(ok=True, output=f"Skill '{s.name}' activada ({s.source}).")
+        return ToolResult(ok=True, output=f"Skill '{s.name}' activada ({s.source}).{warn_note}")
 
     def deactivate_skill(self, skill_name: str) -> ToolResult:
         q = skill_name.strip().lower()
@@ -340,6 +368,18 @@ class SkillManager:
 
 
 def register_skill_tools(registry: ToolRegistry, manager: SkillManager) -> None:
+    registry.register(
+        ToolSpec(
+            name="scan_skill",
+            description="Audita localmente la seguridad de una skill (SKILL.md) para detectar prompt injection o comandos riesgosos.",
+            parameters={
+                "type": "object",
+                "properties": {"skill_name": {"type": "string", "description": "Nombre o ID de la skill."}},
+                "required": ["skill_name"],
+            },
+            handler=manager.scan_skill,
+        )
+    )
     registry.register(
         ToolSpec(
             name="list_skills",

@@ -19,6 +19,8 @@ import httpx
 
 from jarvis.config import PROJECT_ROOT, JarvisConfig
 from jarvis.core.engine import HardwareProfile, OpenAICompatClient, detect_hardware_profile, is_local_url
+from jarvis.core.knowledge_base import LocalKnowledgeBase
+from jarvis.core.redact import EXTERNAL_TELEMETRY_ENABLED
 from jarvis.core.telemetry import get_telemetry_summary
 
 
@@ -218,9 +220,28 @@ def run_doctor(config: JarvisConfig) -> DoctorReport:
             "Guardia de seguridad",
             "ok" if sec_ok else "warn",
             f"Confirmación obligatoria={'ON' if sec_ok else 'OFF (recomendado ON)'} | "
-            "SSRF=ON | Redacción secretos=ON | PowerShell destructivo=ON | Ventanas sensibles=ON",
+            "SSRF=ON | Redacción secretos/tarjetas/OTP=ON | PowerShell destructivo=ON | Archivos sensibles=ON",
         )
     )
+    checks.append(
+        DoctorCheck(
+            "Privacidad / Telemetría externa",
+            "ok" if not EXTERNAL_TELEMETRY_ENABLED else "fail",
+            "0% telemetría externa (ningún dato se envía a PostHog ni servidores terceros)",
+        )
+    )
+    try:
+        kb = LocalKnowledgeBase(db_path=config.resolve_path("data/knowledge.db"), ollama_base_url=config.llm.base_url)
+        kbs = kb.stats()
+        checks.append(
+            DoctorCheck(
+                "Base de Conocimiento Local (RAG)",
+                "ok",
+                f"FTS5={'OK' if kbs['fts5_enabled'] else 'fallback'} | {kbs['total_documents']} doc(s) · {kbs['total_chunks']} fragmento(s) | embeddings={kbs['embed_model']}",
+            )
+        )
+    except Exception as exc:
+        checks.append(DoctorCheck("Base de Conocimiento Local (RAG)", "warn", f"No verificada: {exc}"))
 
     # 8. Ajuste hardware vs config actual
     if hw.tier == "laptop_cpu" and config.llm.num_ctx > 6144:

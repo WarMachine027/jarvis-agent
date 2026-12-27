@@ -136,6 +136,7 @@ class BackgroundScheduler:
     def __init__(self, on_execute: Callable[[ScheduledTask], None], poll_seconds: float = 15.0) -> None:
         self.on_execute = on_execute
         self.poll_seconds = max(1.0, float(poll_seconds))
+        self.extra_tick: Optional[Callable[[], None]] = None
         self._stop_event = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
@@ -175,6 +176,8 @@ class BackgroundScheduler:
         while not self._stop_event.is_set():
             try:
                 self.check_once()
+                if self.extra_tick is not None:
+                    self.extra_tick()
             except Exception:
                 logger.debug("Error en ciclo de scheduler", exc_info=True)
             self._stop_event.wait(self.poll_seconds)

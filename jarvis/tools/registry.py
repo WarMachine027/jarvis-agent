@@ -7,6 +7,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
+from jarvis.core.redact import redact_secrets
 from jarvis.core.safety import ConfirmationGuard
 
 logger = logging.getLogger(__name__)
@@ -21,7 +22,7 @@ class ToolResult:
 
     def to_message_text(self) -> str:
         payload = {"ok": self.ok, "result": self.output}
-        text = json.dumps(payload, ensure_ascii=False, default=str)
+        text = redact_secrets(json.dumps(payload, ensure_ascii=False, default=str))
         # Evitar inundar el contexto con salidas desproporcionadas
         if len(text) > 12000:
             text = text[:12000] + '... [truncado]"}'
@@ -51,8 +52,13 @@ class ToolSpec:
 class ToolRegistry:
     """Mantiene todas las herramientas disponibles para el agente y aplica la guardia de seguridad."""
 
-    def __init__(self, safety_guard: ConfirmationGuard) -> None:
+    def __init__(
+        self,
+        safety_guard: ConfirmationGuard,
+        capability_checker: Optional[Callable[[str], tuple[bool, str]]] = None,
+    ) -> None:
         self.safety_guard = safety_guard
+        self.capability_checker = capability_checker
         self._tools: dict[str, ToolSpec] = {}
 
     def register(self, spec: ToolSpec) -> None:
@@ -68,6 +74,11 @@ class ToolRegistry:
         spec = self._tools.get(name)
         if spec is None:
             return ToolResult(ok=False, output=f"Herramienta desconocida: {name}")
+
+        if self.capability_checker is not None:
+            allowed, deny_reason = self.capability_checker(name)
+            if not allowed:
+                return ToolResult(ok=False, output=deny_reason)
 
         if spec.sensitive:
             if spec.confirmation_template:

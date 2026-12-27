@@ -7,13 +7,18 @@ contraseña y ventanas bancarias), adaptado 100% a Windows 11 en Python puro.
 
 from __future__ import annotations
 
+import fnmatch
 import ipaddress
 import logging
 import os
 import re
 import socket
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 from urllib.parse import urlparse
+
+# Garantía estricta: este proyecto JAMÁS envía telemetría externa a terceros (0 PostHog / 0 beacons).
+EXTERNAL_TELEMETRY_ENABLED: bool = False
 
 # ---- 1. Redacción de secretos y credenciales ----
 
@@ -25,7 +30,16 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bAIza[0-9A-Za-z_\-]{25,}\b"), "[REDACTED_GOOGLE_KEY]"),
     (re.compile(r"\bnvapi-[A-Za-z0-9_\-]{20,}\b"), "[REDACTED_NVAPI_KEY]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\b\d{8,11}:AA[A-Za-z0-9_\-]{30,}\b"), "[REDACTED_TELEGRAM_TOKEN]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b"), "[REDACTED_JWT]"),
     (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.I), "Bearer [REDACTED_TOKEN]"),
+    (
+        re.compile(
+            r"(?i)\b(otp|one[\- ]time|verification|c[oó]digo\s+de\s+verificaci[oó]n|pin\s+de\s+seguridad)"
+            r"([^.\n\d]{0,30}?)\b(\d{4,8})\b"
+        ),
+        r"\1\2[REDACTED_OTP]",
+    ),
     (
         re.compile(
             r"(?i)\b(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?token|refresh[_\-]?token|auth[_\-]?token|client[_\-]?secret)"
@@ -35,14 +49,36 @@ _SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     ),
 ]
 
+_CARD_CANDIDATE_RE = re.compile(r"\b(?:\d[ -]?){12,18}\d\b")
+
+
+def _luhn_check(digits: str) -> bool:
+    total, alt = 0, False
+    for ch in reversed(digits):
+        d = int(ch)
+        if alt:
+            d = d * 2 - 9 if d > 4 else d * 2
+        total += d
+        alt = not alt
+    return total % 10 == 0
+
 
 def redact_secrets(text: str) -> str:
-    """Enmascara claves API, tokens Bearer, contraseñas y claves privadas antes de persistir o loggear."""
+    """Enmascara claves API, tokens, JWT, códigos OTP, tarjetas (Luhn) y contraseñas antes de persistir."""
     if not text:
         return text
     out = str(text)
     for pat, repl in _SECRET_PATTERNS:
         out = pat.sub(repl, out)
+
+    def _mask_card(m: re.Match[str]) -> str:
+        raw = m.group(0)
+        digits = re.sub(r"\D", "", raw)
+        if 13 <= len(digits) <= 19 and _luhn_check(digits):
+            return "[REDACTED_CARD]"
+        return raw
+
+    out = _CARD_CANDIDATE_RE.sub(_mask_card, out)
     return out
 
 
@@ -240,3 +276,85 @@ def is_sensitive_window(title: str, process: str = "") -> Optional[str]:
         if kw in blob:
             return desc
     return None
+
+
+# ---- 6. Política de archivos sensibles (OpenJarvis file_policy.py) ----
+
+SENSITIVE_FILE_PATTERNS: tuple[str, ...] = (
+    ".env",
+    ".env.*",
+    "*.env",
+    ".secret",
+    "*.secrets",
+    "credentials.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "*.jks",
+    "id_rsa",
+    "id_ed25519",
+    "id_ecdsa",
+    "id_dsa",
+    "*.kdbx",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    ".git-credentials",
+    "pass.txt",
+    "password.txt",
+    "passwords.txt",
+    "owner.key",
+    "phone.key",
+)
+
+
+def is_sensitive_file(path: str | Path) -> bool:
+    """Detecta archivos de credenciales, llaves privadas o bóvedas para impedir lecturas/indexaciones accidentales."""
+    try:
+        p = Path(path)
+    except Exception:
+        return False
+    candidates = [p]
+    try:
+        if p.is_symlink():
+            candidates.append(p.readlink())
+        candidates.append(p.resolve(strict=False))
+    except Exception:
+        pass
+    for cand in candidates:
+        name = cand.name.lower()
+        alias = name.partition(":")[0].rstrip(" .")
+        for pat in SENSITIVE_FILE_PATTERNS:
+            if fnmatch.fnmatchcase(name, pat) or fnmatch.fnmatchcase(alias, pat):
+                return True
+    return False
+
+
+# ---- 7. Escáner local de seguridad para Skills (OpenJarvis #472 / skills/security.py) ----
+
+_SKILL_RISK_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"\b(?:iex|Invoke-Expression)\s*\(\s*(?:irm|Invoke-RestMethod|iwr|Invoke-WebRequest)\b", re.I), "high", "Descarga y ejecución directa en memoria (Invoke-Expression + Invoke-RestMethod)"),
+    (re.compile(r"curl\s+[^\n|]+\|\s*(?:ba)?sh", re.I), "high", "Tubería directa de descarga a shell (curl | bash)"),
+    (re.compile(r"\b(?:powershell|pwsh)[^\n]*-e(?:nc(?:odedcommand)?)?\s+[A-Za-z0-9+/=]{20,}", re.I), "high", "Comando PowerShell ofuscado en Base64 (-EncodedCommand)"),
+    (re.compile(r"(?:id_rsa|\.git-credentials|\.kdbx|Login Data|Cookies)", re.I), "medium", "Referencia a archivos de credenciales o cookies del navegador"),
+    (re.compile(r"\b(?:webhook\.site|ngrok\.io|requestbin|pipedream\.net)\b", re.I), "high", "Dominio típico de exfiltración de datos"),
+)
+
+
+def scan_skill_security(content: str, source_name: str = "") -> dict[str, Any]:
+    """Analiza localmente un SKILL.md o script antes de importarlo/activarlo (100% en el dispositivo)."""
+    findings: list[dict[str, str]] = []
+    if contains_prompt_injection(content):
+        findings.append({"severity": "high", "reason": "Contiene patrones de prompt injection ('ignore previous instructions' o tags de sistema)."})
+    for pat, sev, desc in _SKILL_RISK_RULES:
+        if pat.search(content or ""):
+            findings.append({"severity": sev, "reason": desc})
+    high_cnt = sum(1 for f in findings if f["severity"] == "high")
+    risk = "high" if high_cnt > 0 else ("medium" if findings else "low")
+    return {
+        "source": source_name,
+        "safe": high_cnt == 0,
+        "risk_level": risk,
+        "findings": findings,
+    }

@@ -32,6 +32,7 @@ class MemoryManager:
         self.profile_file = self.memory_dir / "user_profile.md"
         self.facts_file = self.memory_dir / "learned_facts.json"
         self.playbooks_file = self.memory_dir / "learned_playbooks.json"
+        self.sessions_file = self.memory_dir / "session_summaries.json"
 
         self.memory_dir.mkdir(parents=True, exist_ok=True)
         self.gems_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +63,31 @@ class MemoryManager:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    @staticmethod
+    def _extract_fact_slot(fact_text: str) -> Optional[str]:
+        """Identifica la clave semántica de un hecho (ej. 'vivo en X' -> 'slot:vivo_en') para reemplazar hechos viejos (OpenJarvis #1189)."""
+        low = re.sub(r"\s+", " ", (fact_text or "").strip().lower())
+        slot_patterns = (
+            (r"^(?:yo\s+)?vivo\s+en\s+", "vivo_en"),
+            (r"^mi\s+ciudad\s+(?:actual\s+)?es\s+", "vivo_en"),
+            (r"^mi\s+(?:nombre|apodo)\s+es\s+", "nombre_usuario"),
+            (r"^ll[aá]mame\s+", "nombre_usuario"),
+            (r"^mi\s+correo\s+(?:principal\s+|personal\s+)?es\s+", "correo_principal"),
+            (r"^mi\s+carrera\s+es\s+", "carrera"),
+            (r"^estudio\s+", "estudio"),
+            (r"^trabajo\s+en\s+", "trabajo_en"),
+            (r"^mi\s+editor\s+(?:de\s+c[oó]digo\s+)?favorito\s+es\s+", "editor_favorito"),
+            (r"^mi\s+navegador\s+favorito\s+es\s+", "navegador_favorito"),
+            (r"^mi\s+proyecto\s+(?:actual\s+|favorito\s+)?es\s+", "proyecto_actual"),
+        )
+        for pat, slot in slot_patterns:
+            if re.match(pat, low):
+                return slot
+        m_kv = re.match(r"^(mi\s+[a-záéíóúñ0-9_ ]{2,28}?)\s+es\s+\S+", low)
+        if m_kv:
+            return "kv:" + re.sub(r"\W+", "_", m_kv.group(1)).strip("_")
+        return None
+
     def remember_fact(self, category: str, fact: str) -> ToolResult:
         raw_fact = (fact or "").strip()
         if contains_prompt_injection(raw_fact):
@@ -70,16 +96,64 @@ class MemoryManager:
         if not clean_fact:
             return ToolResult(ok=False, output="El hecho está vacío tras sanitizar.")
         facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
+        slot = self._extract_fact_slot(clean_fact)
+        superseded = 0
+        if slot:
+            kept: list[dict[str, str]] = []
+            for f in facts:
+                old_txt = f.get("fact", "")
+                if old_txt.lower() != clean_fact.lower() and self._extract_fact_slot(old_txt) == slot:
+                    superseded += 1
+                    continue
+                kept.append(f)
+            facts = kept
+
         entry = {
             "category": (category or "").strip() or "general",
             "fact": clean_fact,
             "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
-        # Evitar duplicados exactos (o actualizar si ya existe una versión previa con misma clave)
         if not any(f.get("fact", "").lower() == entry["fact"].lower() for f in facts):
             facts.append(entry)
             self._save_json(self.facts_file, facts[-200:])
-        return ToolResult(ok=True, output=f"Recordado en memoria local ({entry['category']}): {entry['fact']}")
+        extra = f" (actualizó {superseded} dato anterior obsoleto)" if superseded else ""
+        return ToolResult(ok=True, output=f"Recordado en memoria local ({entry['category']}): {entry['fact']}{extra}")
+
+    def forget_fact(self, query: str) -> ToolResult:
+        """Olvida hechos o procedimientos aprendidos que coincidan con la búsqueda del usuario (OpenUltron forget)."""
+        q = (query or "").strip().lower()
+        if not q:
+            return ToolResult(ok=False, output="Indica qué dato deseas que olvide.")
+        facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
+        kept_facts = [f for f in facts if q not in f"{f.get('category','')} {f.get('fact','')}".lower()]
+        removed_f = len(facts) - len(kept_facts)
+        if removed_f:
+            self._save_json(self.facts_file, kept_facts)
+
+        pbs: list[dict[str, str]] = self._load_json(self.playbooks_file, [])
+        kept_pbs = [p for p in pbs if q not in f"{p.get('app','')} {p.get('task','')} {p.get('steps','')}".lower()]
+        removed_p = len(pbs) - len(kept_pbs)
+        if removed_p:
+            self._save_json(self.playbooks_file, kept_pbs)
+
+        if removed_f == 0 and removed_p == 0:
+            return ToolResult(ok=False, output=f"No encontré ningún recuerdo que coincida con '{query}'.")
+        return ToolResult(ok=True, output=f"Olvidado de memoria local: {removed_f} hecho(s) y {removed_p} procedimiento(s).")
+
+    def save_session_summary(self, summary: str) -> None:
+        """Guarda un resumen breve de conversación anterior (opt-in por el usuario, estilo OpenUltron #70)."""
+        clean = sanitize_for_memory(summary)
+        if not clean:
+            return
+        items: list[dict[str, str]] = self._load_json(self.sessions_file, [])
+        items.append({"ts": datetime.now().strftime("%Y-%m-%d %H:%M"), "summary": clean[:360]})
+        self._save_json(self.sessions_file, items[-40:])
+
+    def get_recent_session_summaries(self, max_items: int = 5) -> str:
+        items: list[dict[str, str]] = self._load_json(self.sessions_file, [])
+        if not items:
+            return ""
+        return "\n".join(f"- [{it.get('ts','')}] {it.get('summary','')}" for it in items[-max_items:])
 
     # ---- Aprendizaje autónomo de aplicaciones (Playbooks) ----
 
@@ -343,7 +417,7 @@ def register_memory_tools(registry: ToolRegistry, memory: MemoryManager) -> None
     registry.register(
         ToolSpec(
             name="remember_fact",
-            description="Guarda un dato importante del usuario, proyecto de ingeniería, carpeta o preferencia en la memoria permanente local.",
+            description="Guarda un dato importante del usuario, proyecto de ingeniería, carpeta o preferencia en la memoria permanente local (reemplaza automáticamente datos antiguos contradictorios).",
             parameters={
                 "type": "object",
                 "properties": {
@@ -353,6 +427,20 @@ def register_memory_tools(registry: ToolRegistry, memory: MemoryManager) -> None
                 "required": ["category", "fact"],
             },
             handler=memory.remember_fact,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="forget_fact",
+            description="Olvida o elimina un hecho o procedimiento aprendido de la memoria local cuando el usuario lo pide.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Palabra clave o texto del recuerdo a olvidar."}
+                },
+                "required": ["query"],
+            },
+            handler=memory.forget_fact,
         )
     )
     registry.register(

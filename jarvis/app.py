@@ -12,7 +12,9 @@ from typing import Optional
 from jarvis.config import PROJECT_ROOT, JarvisConfig, load_config
 from jarvis.core.agent import JarvisAgent
 from jarvis.core.api_server import LocalOpenAIAPIServer
+from jarvis.core.knowledge_base import LocalKnowledgeBase, register_knowledge_tools
 from jarvis.core.llm import LocalLLMClient
+from jarvis.core.loop_guard import EchoFilter
 from jarvis.core.memory import MemoryManager, register_memory_tools
 from jarvis.core.redact import RedactingLogFilter
 from jarvis.core.routines import execute_routine, load_routines
@@ -20,6 +22,9 @@ from jarvis.core.safety import ConfirmationGuard, evaluate_confirmation_reply
 from jarvis.core.scheduler import BackgroundScheduler, ScheduledTask
 from jarvis.core.skills import SkillManager, register_skill_tools
 from jarvis.core.state import AgentState, StateManager
+from jarvis.tools.local_connectors import LocalTelegramBridge, register_local_connector_tools
+from jarvis.tools.pc_care import pop_due_reminders, register_pc_care_tools
+from jarvis.ui.pilot_hud import PilotSafetyMonitor, set_global_pilot_monitor
 from jarvis.voice.speaker_verify import verify_speaker
 from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
 from jarvis.tools.desktop import register_desktop_tools
@@ -83,7 +88,11 @@ class JarvisApplication:
         # 1. Cliente LLM multi-backend (Ollama local por defecto + OpenAI-compatible híbrido opcional)
         self.llm = LocalLLMClient(config.llm, engine_config=config.engine)
         self.api_server: Optional[LocalOpenAIAPIServer] = None
-        self.scheduler = BackgroundScheduler(on_execute=self._run_scheduled_task)
+        self.telegram_bridge: Optional[LocalTelegramBridge] = None
+        self.echo_filter = EchoFilter(window_seconds=22.0)
+        self.scheduler = BackgroundScheduler(on_execute=self._run_scheduled_task, poll_seconds=15.0)
+        self.pilot_monitor = PilotSafetyMonitor(on_stop=lambda reason: self.cancel_current_operation())
+        set_global_pilot_monitor(self.pilot_monitor)
 
         # 2. Guardia de seguridad (callback conectado según modo voz o CLI)
         self.safety = ConfirmationGuard(
@@ -99,7 +108,11 @@ class JarvisApplication:
             profile_dir=config.resolve_path(config.browser.user_data_dir),
             safety_guard=self.safety,
         )
-        self.registry = ToolRegistry(safety_guard=self.safety)
+        self.knowledge_base = LocalKnowledgeBase(
+            db_path=config.resolve_path("data/knowledge.db"),
+            ollama_base_url=config.llm.base_url,
+        )
+        self.registry = ToolRegistry(safety_guard=self.safety, capability_checker=self._check_tool_capability)
         register_windows_tools(self.registry)
         register_spotify_tools(self.registry)
         register_desktop_tools(self.registry)
@@ -108,6 +121,13 @@ class JarvisApplication:
         register_web_and_search_tools(self.registry)
         register_system_power_tools(self.registry)
         register_memory_tools(self.registry, self.memory)
+        register_knowledge_tools(self.registry, self.knowledge_base)
+        register_pc_care_tools(self.registry, safety_guard=self.safety, webcam_analyzer=self._analyze_webcam_bytes)
+        register_local_connector_tools(
+            self.registry,
+            get_home_city=lambda: self.config.connectors.home_city,
+            get_ics_source=lambda: self.config.connectors.calendar_ics,
+        )
         register_skill_tools(self.registry, self.skills)
         self.mcp = MCPBridge(config=config.mcp)
         register_mcp_meta_tools(self.registry, self.mcp)
@@ -239,6 +259,72 @@ class JarvisApplication:
 
     def _release_vram_now(self) -> None:
         threading.Thread(target=self.llm.unload_vram, name="JarvisUnloadVRAM", daemon=True).start()
+
+    def _check_tool_capability(self, tool_name: str) -> tuple[bool, str]:
+        """Verifica la matriz de permisos configurada por el usuario antes de ejecutar cada herramienta."""
+        caps = getattr(self.config, "capabilities", None)
+        if caps is None:
+            return True, ""
+        if tool_name == "run_powershell" and not caps.allow_powershell:
+            return False, "Permiso desactivado por el usuario: PowerShell (`allow_powershell=false`)."
+        if tool_name in ("write_text_file", "edit_text_file", "copy_or_move_file", "delete_file") and not caps.allow_file_write:
+            return False, "Permiso desactivado por el usuario: escritura/borrado de archivos (`allow_file_write=false`)."
+        if tool_name.startswith("desktop_") and not caps.allow_desktop_pilot:
+            return False, "Permiso desactivado por el usuario: Modo Piloto de escritorio (`allow_desktop_pilot=false`)."
+        if (tool_name.startswith("browser_") or tool_name == "open_in_my_edge") and not caps.allow_browser:
+            return False, "Permiso desactivado por el usuario: control de navegador (`allow_browser=false`)."
+        if tool_name in ("web_search", "fetch_url") and not caps.allow_web_access:
+            return False, "Permiso desactivado por el usuario: acceso web (`allow_web_access=false`)."
+        if tool_name.startswith("whatsapp_") and not caps.allow_whatsapp:
+            return False, "Permiso desactivado por el usuario: WhatsApp (`allow_whatsapp=false`)."
+        if tool_name == "webcam_look" and not caps.allow_webcam:
+            return False, "Permiso desactivado por el usuario: cámara web (`allow_webcam=false`)."
+        if tool_name in ("weather_forecast", "news_briefing", "calendar_ics_events", "morning_brief") and not caps.allow_connectors:
+            return False, "Permiso desactivado por el usuario: conectores externos (`allow_connectors=false`)."
+
+        # Activar el monitor físico Esc×2 / movimiento de ratón durante pasos Pilot
+        if tool_name.startswith("desktop_"):
+            self.pilot_monitor.begin_desktop_step()
+        return True, ""
+
+    def _analyze_webcam_bytes(self, img_bytes: bytes, prompt: str) -> str:
+        import base64
+
+        caps = self.llm.get_capabilities()
+        if not caps.vision:
+            raise RuntimeError(
+                f"El modelo actual ('{self.config.llm.model}') no tiene visión multimodal. "
+                "Cambia a un modelo con 👁 Visión (ej. qwen3-vl:4b o gemma4:e4b) en la pestaña Modelo."
+            )
+        b64 = base64.b64encode(img_bytes).decode("ascii")
+        resp = self.llm.chat(messages=[{"role": "user", "content": prompt, "images": [b64]}], tools=None, temperature=0.15)
+        return resp.content
+
+    def _check_due_reminders(self) -> None:
+        for rem in pop_due_reminders():
+            msg = f"Recordatorio: {rem.get('text', '')}"
+            logger.info("Disparando %s", msg)
+            if self.tts is not None and not getattr(self.config.ui, "silent_mode", False):
+                if self.config.voice.wake_word.play_chimes:
+                    play_chime("confirm", output_device=self.config.voice.output_device, volume=self.config.voice.wake_word.chime_volume)
+                self.echo_filter.remember_said(msg)
+                self.tts.speak(msg)
+
+    def start_telegram_bridge(self) -> tuple[bool, str]:
+        c = self.config.connectors
+        if self.telegram_bridge is not None and self.telegram_bridge.is_running:
+            return True, "Telegram ya activo"
+        self.telegram_bridge = LocalTelegramBridge(
+            bot_token_env=c.telegram_bot_token_env,
+            allowed_chat_ids=c.telegram_allowed_chat_ids,
+            on_message=lambda txt: self.agent.run(txt),
+        )
+        return self.telegram_bridge.start()
+
+    def stop_telegram_bridge(self) -> None:
+        if self.telegram_bridge is not None:
+            self.telegram_bridge.stop()
+            self.telegram_bridge = None
 
     def _run_scheduled_task(self, task: ScheduledTask) -> None:
         """Ejecuta una tarea del programador (rutina cero-LLM, prompt, release_vram o health_check)."""
@@ -454,12 +540,19 @@ class JarvisApplication:
                 if not command_text or len(command_text.strip()) < 2:
                     logger.info("Transcripción vacía tras activación.")
                     continue
+                if self.echo_filter.is_own_echo(command_text):
+                    logger.info("Ignorado eco de la propia voz del asistente: '%s'", command_text)
+                    continue
 
                 logger.info("Usuario dijo: %s", command_text)
-                reply = self.agent.run(command_text)
+                try:
+                    reply = self.agent.run(command_text)
+                finally:
+                    self.pilot_monitor.end_desktop_run()
                 logger.info("%s responde: %s", assistant_name, reply)
 
                 if reply:
+                    self.echo_filter.remember_said(reply)
                     self._maybe_reload_live_config()
                     if not getattr(self.config.ui, "silent_mode", False):
                         self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
@@ -482,8 +575,11 @@ class JarvisApplication:
 
     def shutdown(self) -> None:
         self.state.request_stop()
+        if hasattr(self, "pilot_monitor") and self.pilot_monitor is not None:
+            self.pilot_monitor.stop()
         if hasattr(self, "scheduler") and self.scheduler is not None:
             self.scheduler.stop()
+        self.stop_telegram_bridge()
         self.stop_api_server()
         if self.hotkeys is not None:
             self.hotkeys.stop()
@@ -498,10 +594,14 @@ class JarvisApplication:
 
     def run_voice_tray(self, use_tray: bool = True) -> None:
         log_path = setup_logging(self.config, verbose_console=not use_tray)
+        self.pilot_monitor.start()
+        self.scheduler.extra_tick = self._check_due_reminders  # type: ignore[attr-defined]
         if getattr(self.config, "scheduler", None) and self.config.scheduler.enabled:
             self.scheduler.start()
         if getattr(self.config, "api_server", None) and self.config.api_server.enabled:
             self.start_api_server()
+        if getattr(self.config, "connectors", None) and self.config.connectors.telegram_enabled:
+            self.start_telegram_bridge()
         self._voice_thread = threading.Thread(target=self._voice_loop, name="JarvisVoiceLoop", daemon=True)
         self._voice_thread.start()
 

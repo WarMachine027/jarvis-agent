@@ -27,6 +27,7 @@ from PIL import Image, ImageDraw, ImageFont
 from jarvis.core.redact import is_sensitive_window
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.windows_apps import _enum_visible_windows, focus_window, open_app
+from jarvis.ui.pilot_hud import get_global_pilot_monitor, smooth_move_cursor
 
 logger = logging.getLogger(__name__)
 
@@ -452,7 +453,7 @@ def desktop_click_ui(
 
         sc, matched_name, cx, cy = best_match
         clicks = 2 if double_click else 1
-        pyautogui.moveTo(cx, cy, duration=0.15)
+        smooth_move_cursor(cx, cy, duration=0.18)
         pyautogui.click(x=cx, y=cy, clicks=clicks, interval=0.1, button="left")
         return ToolResult(
             ok=True,
@@ -502,6 +503,7 @@ def desktop_click(
                             if rect.width() > 0 and rect.height() > 0:
                                 cx = int((rect.left + rect.right) / 2)
                                 cy = int((rect.top + rect.bottom) / 2)
+                                smooth_move_cursor(cx, cy, duration=0.16)
                                 pyautogui.click(x=cx, y=cy, clicks=clicks, button=button)
                                 return ToolResult(ok=True, output=f"Clic en control '{name}' ({cx}, {cy}).")
                     except Exception:
@@ -514,6 +516,7 @@ def desktop_click(
         return ToolResult(ok=False, output="Debes proporcionar coordenadas (x, y) o element_name.")
 
     try:
+        smooth_move_cursor(int(x), int(y), duration=0.16)
         pyautogui.click(x=int(x), y=int(y), clicks=int(clicks), button=button)
         return ToolResult(ok=True, output=f"Clic ({button}, x{clicks}) en ({x}, {y}).")
     except Exception as exc:
@@ -564,6 +567,10 @@ def desktop_hotkey(keys: list[str]) -> ToolResult:
         return ToolResult(ok=False, output="Debes indicar al menos una tecla.")
     try:
         clean_keys = [k.strip().lower() for k in keys if k.strip()]
+        if any(k in ("esc", "escape") for k in clean_keys):
+            mon = get_global_pilot_monitor()
+            if mon is not None:
+                mon.mark_own_esc()
         if len(clean_keys) == 1:
             pyautogui.press(clean_keys[0])
         else:

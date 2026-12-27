@@ -15,7 +15,7 @@ from typing import Optional
 
 import pyperclip
 
-from jarvis.core.redact import build_scrubbed_env, is_destructive_powershell, redact_secrets
+from jarvis.core.redact import build_scrubbed_env, is_destructive_powershell, is_sensitive_file, redact_secrets
 from jarvis.core.safety import ConfirmationGuard
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
@@ -68,8 +68,13 @@ def run_powershell(command: str, timeout: int = 30) -> ToolResult:
 
 
 def write_text_file(path: str, content: str, append: bool = False) -> ToolResult:
-    """Crea, sobrescribe o añade texto a un archivo local (código, LaTeX, notas, configs, etc.)."""
+    """Crea, sobrescribe o añade texto a un archivo local (bloqueando sobreescritura de llaves/credenciales)."""
     target = Path(path).expanduser()
+    if is_sensitive_file(target):
+        return ToolResult(
+            ok=False,
+            output=f"Escritura bloqueada por política de privacidad sobre archivo sensible: '{target.name}'.",
+        )
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
         mode = "a" if append else "w"
@@ -88,6 +93,11 @@ def edit_text_file(path: str, find_text: str, replace_text: str) -> ToolResult:
     target = Path(path).expanduser()
     if not target.exists() or not target.is_file():
         return ToolResult(ok=False, output=f"No existe el archivo '{target}'.")
+    if is_sensitive_file(target):
+        return ToolResult(
+            ok=False,
+            output=f"Edición bloqueada por política de privacidad sobre archivo sensible: '{target.name}'.",
+        )
     try:
         original = target.read_text(encoding="utf-8", errors="replace")
         if find_text not in original:

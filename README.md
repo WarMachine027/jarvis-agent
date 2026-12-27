@@ -45,6 +45,12 @@ También puedes iniciar el **Servidor API local compatible con OpenAI** (estrict
 - **Telemetría, energía y ahorro (`jarvis/core/telemetry.py`):** latencia, tok/s, Wh (`nvidia-smi` en RTX 5070 o TDP estimado en CPU) y ahorro estimado frente a APIs cloud.
 - **Programador 24/7 (`jarvis/core/scheduler.py`):** automatizaciones `daily:HH:MM` e `interval:Nm` en `data/schedules.json`.
 - **Voice ID local opcional (`jarvis/voice/speaker_verify.py`):** huella espectral NumPy/SciPy (0 MB extra, desactivada por defecto).
+- **Soberanía Total del Usuario y 0% Telemetría Externa (`🔒 Privacidad, Permisos y Conectores`):** ningún dato se envía jamás a PostHog ni servidores terceros. Matriz de permisos granular para activar/desactivar PowerShell, escritura de archivos, Modo Piloto, Edge, acceso web, WhatsApp, cámara web, conectores y protección de `.env`/`.key`/`.pem`.
+- **Base de Conocimiento Local e Investigación Profunda (`jarvis/core/knowledge_base.py`):** motor RAG 100% Python puro con **SQLite FTS5 BM25** + embeddings locales opcionales en Ollama (`nomic-embed-text`, `all-minilm`, `mxbai-embed-large`) sin requerir compilar Rust; indexa `.pdf`, `.docx`, `.md`, `.txt` y código con citas y consultas analíticas `kb_sql_query`.
+- **Cápsula HUD Piloto + Parada física `Esc×2` / Ratón (`jarvis/ui/pilot_hud.py`):** cápsula translúcida *click-through* con retícula animada, vuelo suave del cursor y parada inmediata al pulsar `Esc` dos veces o tomar el ratón.
+- **Guardia anti-bucles (`jarvis/core/loop_guard.py`):** detección de llamadas idénticas, ciclos *ping-pong*, compresión de contexto en 4 etapas y cancelación de eco TTS (`EchoFilter`).
+- **Enrutador inteligente, Benchmark local y Recetas (`smart_router.py`, `benchmark.py`, `recipes.py`):** enrutamiento opcional rápido/pesado/visión, benchmark de velocidad/energía (`tok/s`, `TTFT`, `tok/Wh`), minero local de rutinas y 7 recetas preconfiguradas editables.
+- **Cuidado del PC, Visión por Cámara Privada y Conectores sin API Key (`pc_care.py`, `local_connectors.py`):** volumen/brillo/bloqueo instantáneos, salud del PC, limpieza de temporales, recordatorios hablados, visión por cámara web efímera 100% local, clima Open-Meteo, noticias RSS, calendario `.ics` y Resumen Matutino.
 - **Rutinas multi-frase y macros cero-LLM:** pasos `open_app`, `open_url`, `wait`, `hotkey`, `type`, `release_vram`, `powershell`.
 
 ---

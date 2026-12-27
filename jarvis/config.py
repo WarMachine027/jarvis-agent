@@ -93,6 +93,32 @@ class EngineConfig(BaseModel):
     openai_model: str = ""
     openai_api_key_env: str = "JARVIS_OPENAI_API_KEY"
     fallback_to_local: bool = True
+    smart_routing: bool = False
+    fast_model: str = ""
+    heavy_model: str = ""
+    vision_model: str = ""
+
+
+class CapabilitiesConfig(BaseModel):
+    """Control soberano del usuario sobre qué dominios de herramientas puede usar la IA."""
+
+    allow_powershell: bool = True
+    allow_file_write: bool = True
+    allow_desktop_pilot: bool = True
+    allow_browser: bool = True
+    allow_web_access: bool = True
+    allow_whatsapp: bool = True
+    allow_webcam: bool = True
+    allow_connectors: bool = True
+    protect_sensitive_files: bool = True
+
+
+class ConnectorsConfig(BaseModel):
+    home_city: str = "Bogotá"
+    calendar_ics: str = ""
+    telegram_enabled: bool = False
+    telegram_bot_token_env: str = "JARVIS_TELEGRAM_BOT_TOKEN"
+    telegram_allowed_chat_ids: list[str] = Field(default_factory=list)
 
 
 class APIServerConfig(BaseModel):
@@ -199,6 +225,8 @@ class UIConfig(BaseModel):
     hotkey_cancel: str = "ctrl+alt+c"
     silent_mode: bool = False
     show_orb: bool = False
+    pilot_hud_enabled: bool = True
+    remember_session_summaries: bool = False
     first_run_hw_checked: bool = False
 
 
@@ -217,6 +245,8 @@ class JarvisConfig(BaseModel):
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
+    capabilities: CapabilitiesConfig = Field(default_factory=CapabilitiesConfig)
+    connectors: ConnectorsConfig = Field(default_factory=ConnectorsConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     api_server: APIServerConfig = Field(default_factory=APIServerConfig)

@@ -48,15 +48,18 @@ from jarvis.core.model_catalog import (
     ModelCatalogItem,
     recommend_for_vram,
 )
+from jarvis.core.benchmark import mine_routine_suggestions, run_local_benchmark
 from jarvis.core.command_history import clear_command_history, load_command_history
 from jarvis.core.doctor import run_doctor
 from jarvis.core.engine import detect_hardware_profile
+from jarvis.core.recipes import AgentRecipe, load_recipes, save_recipes
 from jarvis.core.routines import VoiceRoutine, load_routines, save_routines
 from jarvis.core.scheduler import ScheduledTask, load_schedules, save_schedules
 from jarvis.core.telemetry import clear_traces, get_telemetry_summary
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.ui.hotkeys import GlobalHotkeyManager
 from jarvis.ui.orb import FloatingOrbWidget
+from jarvis.ui.pilot_hud import PilotHudOverlay
 from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
 from jarvis.ui.win_dnd import Win32DropTarget
 from jarvis.voice.audio import list_audio_devices, record_command
@@ -1191,6 +1194,19 @@ class JarvisChatWindow:
             self._hotkeys.start()
         except Exception:
             pass
+        # Cápsula HUD Piloto + monitor físico Esc×2 / movimiento de ratón
+        self._pilot_hud: Optional[PilotHudOverlay] = None
+        try:
+            self._pilot_hud = PilotHudOverlay(self.root, accent_hex=self.app.config.theme.accent)
+            self._pilot_hud.enabled = bool(getattr(self.app.config.ui, "pilot_hud_enabled", True))
+            if hasattr(self.app, "pilot_monitor") and self.app.pilot_monitor is not None:
+                self.app.pilot_monitor.enabled = self._pilot_hud.enabled
+                self.app.pilot_monitor.on_stop = lambda reason: self.root.after(
+                    0, lambda: (self._cancel_operation(), self._log_console(f"🛑 {reason}", "warn"))
+                )
+                self.app.pilot_monitor.start()
+        except Exception:
+            pass
 
     @property
     def assistant_name(self) -> str:
@@ -1554,6 +1570,10 @@ class JarvisChatWindow:
         )
         self.silent_btn.pack(side=tk.LEFT, padx=2)
         _HoverTooltip(self.silent_btn, "Modo Silencio / Solo Texto: silencia voz TTS, chimes y pulso de pensamiento al instante.")
+
+        rec_btn = self._make_btn(right, "📋 Recetas", self._open_recipes_dialog, padx=8, pady=4)
+        rec_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(rec_btn, "Flujos locales preconfigurados y editables (Resumen Matutino, RAG Local, Cuidado PC, Piloto, Cámara).")
 
         vram_btn = self._make_soft_btn(right, "⏻ VRAM", self._release_vram_async, padx=8, pady=4)
         vram_btn.pack(side=tk.LEFT, padx=2)
@@ -1978,8 +1998,30 @@ class JarvisChatWindow:
         ], start=1):
             self._make_label_with_info(eg, lbl, tip).grid(row=r_i, column=0, sticky="w", pady=2, padx=(0, 6))
             self._make_entry(eg, var, font=("Consolas", 8)).grid(row=r_i, column=1, sticky="ew", pady=2, ipady=2)
-        _ModernToggle(c_eng, "Fallback automático a Ollama local", self.oai_fallback_var, bg=BG_SURFACE).pack(anchor="w", pady=(5, 4))
-        self._make_btn(c_eng, "Guardar modo de inferencia", self._save_engine_settings).pack(fill=tk.X)
+        _ModernToggle(c_eng, "Fallback automático a Ollama local", self.oai_fallback_var, bg=BG_SURFACE).pack(anchor="w", pady=(5, 2))
+        self.smart_route_var = tk.BooleanVar(value=bool(getattr(eng_cfg, "smart_routing", False)))
+        self.fast_model_var = tk.StringVar(value=getattr(eng_cfg, "fast_model", ""))
+        self.heavy_model_var = tk.StringVar(value=getattr(eng_cfg, "heavy_model", ""))
+        self.vision_model_var = tk.StringVar(value=getattr(eng_cfg, "vision_model", ""))
+        _ModernToggle(
+            c_eng,
+            "Smart Router local (rápido / pesado / visión)",
+            self.smart_route_var,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(2, 4))
+        rg = tk.Frame(c_eng, bg=BG_SURFACE)
+        rg.pack(fill=tk.X, pady=(0, 5))
+        rg.columnconfigure(1, weight=1)
+        for r_j, (lbl_r, var_r, tip_r) in enumerate([
+            ("Rápido:", self.fast_model_var, "Modelo ligero local para saludos/consultas cortas (ej. qwen3:1.7b)."),
+            ("Pesado:", self.heavy_model_var, "Modelo potente local para código/investigación (ej. gemma4:e4b o gemma4:12b)."),
+            ("Visión:", self.vision_model_var, "Modelo multimodal local para capturas/cámara (ej. qwen3-vl:4b)."),
+        ]):
+            self._make_label_with_info(rg, lbl_r, tip_r).grid(row=r_j, column=0, sticky="w", pady=1, padx=(0, 6))
+            self._make_entry(rg, var_r, font=("Consolas", 8)).grid(row=r_j, column=1, sticky="ew", pady=1, ipady=2)
+
+        self._make_btn(c_eng, "Guardar modo y enrutador", self._save_engine_settings).pack(fill=tk.X, pady=(0, 4))
+        self._make_soft_btn(c_eng, "⚡ Benchmark local y Minero de Rutinas...", self._open_benchmark_dialog).pack(fill=tk.X)
 
         c_params = self._make_card(
             f,
@@ -2224,7 +2266,7 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
 
     def _build_skills_tab(self) -> None:
-        f = self.tab_skills
+        f = self._make_scrollable_tab(self.tab_skills)
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
         c_gem = self._make_card(
@@ -2267,6 +2309,8 @@ class JarvisChatWindow:
         )
         self.skills_compat_lbl.pack(fill=tk.X, pady=(0, 4))
         self._make_soft_btn(c_ext, "? Cómo añadir Skills y MCP...", self._open_skills_mcp_guide_dialog).pack(fill=tk.X, pady=(0, 3))
+        self._make_soft_btn(c_ext, "📚 Base de Conocimiento Local (RAG FTS5)...", self._open_knowledge_base_dialog).pack(fill=tk.X, pady=(0, 3))
+        self._make_btn(c_ext, "📋 Recetas y Agentes Locales...", self._open_recipes_dialog).pack(fill=tk.X, pady=(0, 3))
         self._make_btn(c_ext, "🧠 Gestionar Memoria y Playbooks...", self._open_memory_manager_dialog).pack(fill=tk.X, pady=(0, 3))
         self._make_primary_btn(c_ext, "⚡ Gestionar Rutinas por Voz...", self._open_routines_manager_dialog).pack(fill=tk.X)
 
@@ -2304,10 +2348,13 @@ class JarvisChatWindow:
         row2 = tk.Frame(sbtns, bg=BG_SIDEBAR)
         row2.pack(fill=tk.X)
         self._make_btn(row2, "Ver SKILL.md", self._view_selected_skill).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2)
+        )
+        self._make_btn(row2, "🛡 Auditar", self._audit_selected_skill).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=2
         )
         self._make_btn(row2, "↻ Refrescar", self._refresh_skills).pack(
-            side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
+            side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0)
         )
 
     # ------------------------------------------------------------------
@@ -2531,6 +2578,12 @@ class JarvisChatWindow:
         ).pack(anchor="w")
 
         c_acts = self._make_card(f, "Acciones rápidas")
+        self._make_primary_btn(
+            c_acts, "🔒 Privacidad, Permisos y Conectores (Control Total)...", self._open_privacy_sovereignty_dialog
+        ).pack(fill=tk.X, pady=2)
+        self._make_soft_btn(
+            c_acts, "📚 Base de Conocimiento Local (RAG FTS5)...", self._open_knowledge_base_dialog
+        ).pack(fill=tk.X, pady=2)
         self._make_soft_btn(
             c_acts, "🩺 Diagnóstico del sistema (Doctor)...", self._open_doctor_dialog
         ).pack(fill=tk.X, pady=2)
@@ -4796,6 +4849,15 @@ class JarvisChatWindow:
                         parent=self.root,
                     )
                     event.set()
+                elif kind == "pilot_step":
+                    step_n, lbl_p = payload
+                    if self._pilot_hud is not None:
+                        self._pilot_hud.accent_hex = self.app.config.theme.accent
+                        self._pilot_hud.show_step(step_n, lbl_p)
+                elif kind == "pilot_done":
+                    lbl_d, kind_d = payload
+                    if self._pilot_hud is not None:
+                        self._pilot_hud.show_done(lbl_d, state_kind=kind_d)
                 elif kind == "update_check":
                     info, silent = payload
                     self._apply_update_badge(info, silent=silent)
@@ -5281,8 +5343,11 @@ class JarvisChatWindow:
                         self._enqueue("console", ("think", f"THINK: {txt[:420]}"))
                 elif kind == "tool_call":
                     args = payload.get("arguments", {})
-                    self._enqueue("status", (ACCENT, f"Ejecutando: {payload.get('name')}"))
-                    self._enqueue("console", ("tool", f"▸ {payload.get('name')}({args})"))
+                    t_name = str(payload.get("name", ""))
+                    self._enqueue("status", (ACCENT, f"Ejecutando: {t_name}"))
+                    self._enqueue("console", ("tool", f"▸ {t_name}({args})"))
+                    if t_name.startswith(("desktop_", "browser_", "whatsapp_")):
+                        self._enqueue("pilot_step", (int(payload.get("step") or 1), t_name))
                 elif kind == "tool_result":
                     ok = bool(payload.get("ok"))
                     self._enqueue(
@@ -5308,6 +5373,9 @@ class JarvisChatWindow:
                 self._enqueue("add_bubble", ("err", "ERROR", str(exc)))
                 self._enqueue("console", ("err", f"Error: {exc}"))
             finally:
+                if hasattr(self.app, "pilot_monitor") and self.app.pilot_monitor is not None:
+                    self.app.pilot_monitor.end_desktop_run()
+                self._enqueue("pilot_done", ("Cancelado" if self.app.agent.cancel_event.is_set() else "Listo", "halt" if self.app.agent.cancel_event.is_set() else "done"))
                 if tts_thread is not None:
                     tts_q.put(None)
                 self._enqueue("busy", False)
@@ -5609,9 +5677,489 @@ class JarvisChatWindow:
         ec.openai_model = self.oai_model_var.get().strip()
         ec.openai_api_key_env = self.oai_key_env_var.get().strip() or "JARVIS_OPENAI_API_KEY"
         ec.fallback_to_local = bool(self.oai_fallback_var.get())
+        ec.smart_routing = bool(self.smart_route_var.get())
+        ec.fast_model = self.fast_model_var.get().strip()
+        ec.heavy_model = self.heavy_model_var.get().strip()
+        ec.vision_model = self.vision_model_var.get().strip()
         self.app.llm.engine_config = ec
         save_config(self.app.config, self.config_path)
-        self._log_console(f"✓ Motor guardado: modo={ec.mode} | fallback_local={ec.fallback_to_local}", "ok")
+        self._log_console(
+            f"✓ Motor guardado: modo={ec.mode} | smart_router={ec.smart_routing} | fallback_local={ec.fallback_to_local}",
+            "ok",
+        )
+
+    def _audit_selected_skill(self) -> None:
+        item = self._get_selected_skill()
+        if not item:
+            return
+        res = self.app.skills.scan_skill(item["id"])
+        if not res.ok:
+            messagebox.showerror("Error", str(res.output), parent=self.root)
+            return
+        rep = res.output if isinstance(res.output, dict) else {}
+        findings = rep.get("findings") or []
+        if not findings:
+            msg = f"✓ Skill '{item['name']}' auditada localmente:\n\nRiesgo: BAJO (0 patrones peligrosos ni prompt injection detectados)."
+        else:
+            lines = [f"• [{f['severity'].upper()}] {f['reason']}" for f in findings]
+            msg = f"⚠ Resultado de auditoría local en '{item['name']}' (Riesgo: {rep.get('risk_level','').upper()}):\n\n" + "\n".join(lines)
+        self._ask_rounded_confirm("Auditoría de Seguridad Local (Skill)", msg, parent=self.root, yes_text="Entendido", no_text="Cerrar")
+
+    def _open_knowledge_base_dialog(self) -> None:
+        """Gestor 100% local de Base de Conocimiento (SQLite FTS5 + Embeddings Ollama opcionales)."""
+        win = _DarkModal(self.root, "Base de Conocimiento Local (RAG 100% Privado)", width=820, height=580)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="📚 Base de Conocimiento Local (SQLite FTS5 + Embeddings Locales)", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Indexa tus PDFs, Word (.docx), Markdown, notas y carpetas de código en tu propio PC (data/knowledge.db). Cero nube, archivos .env/.key excluidos.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "🗑 Vaciar índice", lambda: _clear_kb(), bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d").pack(side=tk.LEFT, padx=(0, 8))
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        top_bar = tk.Frame(body, bg=BG_CANVAS)
+        top_bar.pack(fill=tk.X, pady=(0, 6))
+        self._make_primary_btn(top_bar, "＋ Indexar archivo(s)...", lambda: _pick_files(), padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_soft_btn(top_bar, "📁 Indexar carpeta...", lambda: _pick_folder(), padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 12))
+        q_var = tk.StringVar()
+        self._make_entry(top_bar, q_var, font=("Segoe UI", 9)).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6), ipady=3)
+        self._make_btn(top_bar, "🔎 Probar búsqueda", lambda: _test_search(), padx=10, pady=4).pack(side=tk.RIGHT)
+
+        rc = _RoundedCard(body, bg=BG_INPUT, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        rc.pack(fill=tk.BOTH, expand=True)
+        wrap, txt = self._make_scrollable_text(rc.body, bg=BG_INPUT, fg=FG_PRIMARY, font=("Consolas", 9), padx=10, pady=8)
+        wrap.pack(fill=tk.BOTH, expand=True)
+
+        kb = self.app.knowledge_base
+
+        def _set_txt(content: str) -> None:
+            txt.config(state=tk.NORMAL)
+            txt.delete("1.0", tk.END)
+            txt.insert("1.0", content)
+            txt.config(state=tk.DISABLED)
+
+        def _refresh_stats() -> None:
+            s = kb.stats()
+            lines = [
+                f"Documentos indexados: {s['total_documents']}  |  Fragmentos (chunks): {s['total_chunks']}  |  FTS5: {'Activo' if s['fts5_enabled'] else 'Fallback'}",
+                f"Modelo de embeddings local detectado: {s['embed_model']}",
+                "-" * 74,
+            ]
+            for d in s["documents"]:
+                lines.append(f"• [{d['doc_type'].upper()}] {d['title']} ({d['chunks']} fragmentos) — {d['source']}")
+            if not s["documents"]:
+                lines.append("(Aún no has indexado documentos. Pulsa '＋ Indexar archivo(s)' o '📁 Indexar carpeta'.)")
+            _set_txt("\n".join(lines))
+            st_lbl.config(text=f"{s['total_documents']} documento(s) · {s['total_chunks']} fragmentos locales", fg=GREEN)
+
+        def _pick_files() -> None:
+            paths = filedialog.askopenfilenames(title="Seleccionar documentos para indexar en local", parent=win)
+            if not paths:
+                return
+            st_lbl.config(text="Indexando archivos en segundo plano...", fg=BLUE_INFO)
+            def _w() -> None:
+                ok_c, ch_c = 0, 0
+                for p in paths:
+                    ok, n_c, _ = kb.index_file(p)
+                    if ok:
+                        ok_c += 1
+                        ch_c += n_c
+                win.after(0, lambda: (_refresh_stats(), st_lbl.config(text=f"✓ Indexados {ok_c} archivo(s) ({ch_c} fragmentos).", fg=GREEN)))
+            threading.Thread(target=_w, daemon=True).start()
+
+        def _pick_folder() -> None:
+            folder = filedialog.askdirectory(title="Seleccionar carpeta para indexar en local", parent=win)
+            if not folder:
+                return
+            st_lbl.config(text=f"Indexando carpeta {folder}...", fg=BLUE_INFO)
+            def _w() -> None:
+                res = kb.index_path(folder, recursive=True)
+                win.after(0, lambda: (_refresh_stats(), st_lbl.config(text=f"✓ Carpeta indexada: {res.get('files_indexed',0)} archivos ({res.get('chunks_indexed',0)} fragmentos).", fg=GREEN)))
+            threading.Thread(target=_w, daemon=True).start()
+
+        def _test_search() -> None:
+            q = q_var.get().strip()
+            if not q:
+                _refresh_stats()
+                return
+            hits = kb.search(q, top_k=6)
+            lines = [f"Resultados locales para: «{q}» ({len(hits)} fragmentos)", "=" * 74]
+            for h in hits:
+                lines.append(f"\n{h['citation']}  (score={h['score']}) — {h['source']}\n{h['content'][:450]}")
+            if not hits:
+                lines.append("\n(Sin coincidencias en los documentos indexados.)")
+            _set_txt("\n".join(lines))
+
+        def _clear_kb() -> None:
+            if self._ask_rounded_confirm("Vaciar Base de Conocimiento", "¿Eliminar todos los fragmentos indexados en data/knowledge.db? (Tus archivos originales NO se tocan).", parent=win):
+                kb.clear_all()
+                _refresh_stats()
+
+        _refresh_stats()
+
+    def _open_recipes_dialog(self) -> None:
+        """Biblioteca local de Recetas / Agentes preconfigurados (100% editables por el usuario)."""
+        win = _DarkModal(self.root, "Recetas y Agentes Locales (1 Clic)", width=820, height=560)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="📋 Biblioteca de Recetas y Flujos Locales (Editables)", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Inspirado en los presets de OpenJarvis y OpenUltron: ejecuta con 1 clic o personaliza cada prompt a tu gusto.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        left_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        left_rc.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        left = left_rc.body
+        left.configure(width=250)
+        left.pack_propagate(False)
+        r_list = tk.Listbox(left, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, font=("Segoe UI", 9))
+        r_list.pack(fill=tk.BOTH, expand=True, padx=8, pady=(8, 6))
+        lb = tk.Frame(left, bg=BG_SURFACE)
+        lb.pack(fill=tk.X, padx=8, pady=(0, 8))
+
+        right_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        right_rc.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+        right = right_rc.body
+
+        n_var = tk.StringVar()
+        c_var = tk.StringVar()
+        d_var = tk.StringVar()
+        for lbl, v in (("NOMBRE", n_var), ("CATEGORÍA", c_var), ("DESCRIPCIÓN BREVE", d_var)):
+            tk.Label(right, text=lbl, bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(8, 1))
+            self._make_entry(right, v, font=("Segoe UI", 9)).pack(fill=tk.X, padx=12, ipady=2)
+
+        tk.Label(right, text="PROMPT / INSTRUCCIÓN DE LA RECETA", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(8, 1))
+        p_txt = tk.Text(right, height=6, bg=BG_INPUT, fg=FG_PRIMARY, insertbackground=ACCENT, relief=tk.FLAT, font=("Segoe UI", 9), padx=8, pady=6, highlightthickness=1, highlightbackground=BORDER, wrap=tk.WORD)
+        p_txt.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 8))
+
+        bot = tk.Frame(right, bg=BG_SURFACE)
+        bot.pack(fill=tk.X, padx=12, pady=(0, 10))
+
+        box: dict[str, Any] = {"recipes": load_recipes(), "idx": 0}
+
+        def _ref(sel_i: Optional[int] = None) -> None:
+            r_list.delete(0, tk.END)
+            for r in box["recipes"]:
+                r_list.insert(tk.END, f"{r.name}")
+            if sel_i is not None and 0 <= sel_i < len(box["recipes"]):
+                r_list.selection_set(sel_i)
+
+        def _load(idx: Optional[int]) -> None:
+            box["idx"] = idx
+            p_txt.delete("1.0", tk.END)
+            if idx is None or idx >= len(box["recipes"]):
+                n_var.set("")
+                c_var.set("Personalizada")
+                d_var.set("")
+                return
+            r = box["recipes"][idx]
+            n_var.set(r.name)
+            c_var.set(r.category)
+            d_var.set(r.description)
+            p_txt.insert("1.0", r.prompt)
+
+        def _save() -> None:
+            nm = n_var.get().strip()
+            pr = p_txt.get("1.0", tk.END).strip()
+            if not nm or not pr:
+                st_lbl.config(text="⚠ Nombre y prompt son obligatorios.", fg=ACCENT)
+                return
+            rid = re.sub(r"[^a-z0-9]+", "_", nm.lower()).strip("_") or "receta"
+            rec = AgentRecipe(id=rid, name=nm, category=c_var.get().strip() or "General", description=d_var.get().strip(), prompt=pr)
+            if box["idx"] is not None and 0 <= box["idx"] < len(box["recipes"]):
+                box["recipes"][box["idx"]] = rec
+                si = box["idx"]
+            else:
+                box["recipes"].append(rec)
+                si = len(box["recipes"]) - 1
+            save_recipes(box["recipes"])
+            _ref(si)
+            st_lbl.config(text=f"✓ Receta '{nm}' guardada.", fg=GREEN)
+
+        def _del() -> None:
+            idx = box["idx"]
+            if idx is None or idx >= len(box["recipes"]):
+                return
+            del box["recipes"][idx]
+            save_recipes(box["recipes"])
+            _ref()
+            _load(None)
+
+        def _run_now() -> None:
+            pr = p_txt.get("1.0", tk.END).strip()
+            if not pr:
+                return
+            win.destroy()
+            self.input_box.delete("1.0", tk.END)
+            self.input_box.insert("1.0", pr)
+            if not pr.endswith(":"):
+                self._send_text_message()
+            else:
+                self.input_box.focus_set()
+
+        r_list.bind("<<ListboxSelect>>", lambda _e: r_list.curselection() and _load(r_list.curselection()[0]))
+        self._make_primary_btn(lb, "＋ Nueva receta", lambda: (r_list.selection_clear(0, tk.END), _load(None))).pack(fill=tk.X, pady=(0, 3))
+        self._make_btn(lb, "🗑 Eliminar", _del, bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d").pack(fill=tk.X)
+        self._make_soft_btn(bot, "💾 Guardar cambios", _save, padx=10, pady=4).pack(side=tk.LEFT)
+        self._make_primary_btn(bot, "▶ Ejecutar en el chat", _run_now, padx=14, pady=4).pack(side=tk.RIGHT)
+        _ref(0 if box["recipes"] else None)
+        _load(0 if box["recipes"] else None)
+
+    def _open_benchmark_dialog(self) -> None:
+        """Benchmark local de modelos (tok/s, TTFT, Wh, Tool Calling) y Minero de Rutinas desde trazas locales."""
+        win = _DarkModal(self.root, "Benchmark Local (Inteligencia por Watt) y Minero de Rutinas", width=800, height=540)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="⚡ Benchmark Local de Modelos & Minero de Patrones", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Mide velocidad real (TTFT, tok/s, tok/Wh y precisión Tools) en tu propio PC y descubre comandos repetidos para crear Rutinas.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="Listo.", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        bar = tk.Frame(body, bg=BG_CANVAS)
+        bar.pack(fill=tk.X, pady=(0, 6))
+        self._make_primary_btn(bar, "▶ Evaluar modelo activo", lambda: _bench([self.app.config.llm.model]), padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_soft_btn(bar, "▶ Evaluar TODOS los instalados", lambda: _bench([m["name"] for m in self._installed_models if m.get("name")]), padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(bar, "⛏ Minar patrones → Sugerir Rutinas", lambda: _mine(), padx=10, pady=4).pack(side=tk.RIGHT)
+
+        rc = _RoundedCard(body, bg=BG_INPUT, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        rc.pack(fill=tk.BOTH, expand=True)
+        wrap, txt = self._make_scrollable_text(rc.body, bg=BG_INPUT, fg=FG_PRIMARY, font=("Consolas", 9), padx=10, pady=8)
+        wrap.pack(fill=tk.BOTH, expand=True)
+
+        def _show(content: str) -> None:
+            txt.config(state=tk.NORMAL)
+            txt.delete("1.0", tk.END)
+            txt.insert("1.0", content)
+            txt.config(state=tk.DISABLED)
+
+        def _bench(models: list[str]) -> None:
+            if not models:
+                _show("No hay modelos instalados en Ollama para evaluar.")
+                return
+            st_lbl.config(text=f"Evaluando {len(models)} modelo(s) localmente...", fg=BLUE_INFO)
+            def _w() -> None:
+                res = run_local_benchmark(
+                    self.app.config.llm.base_url,
+                    models,
+                    progress_cb=lambda m: win.winfo_exists() and win.after(0, lambda: st_lbl.config(text=m)),
+                )
+                lines = [
+                    f"{'MODELO':<24} {'TTFT (ms)':>10} {'TOK/S':>8} {'ENERGÍA (Wh)':>13} {'TOK/Wh':>9} {'TOOLS':>7}",
+                    "=" * 78,
+                ]
+                for r in res:
+                    if not r.get("ok"):
+                        lines.append(f"{r['model']:<24} ERROR: {r.get('error')}")
+                    else:
+                        lines.append(
+                            f"{r['model']:<24} {r['ttft_ms']:>10.1f} {r['tokens_per_sec']:>8.1f} "
+                            f"{r['energy_wh']:>13.5f} {r['tokens_per_wh']:>9.1f} {'✓ OK' if r['tool_calling_ok'] else '✗ NO':>7}"
+                        )
+                if win.winfo_exists():
+                    win.after(0, lambda: (_show("\n".join(lines)), st_lbl.config(text="✓ Benchmark local completado.", fg=GREEN)))
+            threading.Thread(target=_w, daemon=True).start()
+
+        def _mine() -> None:
+            suggs = mine_routine_suggestions(min_occurrences=2)
+            if not suggs:
+                _show("Aún no hay suficientes comandos repetidos en tu historial local (data/command_history.jsonl) para sugerir rutinas automáticas.")
+                return
+            lines = ["PATRONES REPETIDOS DETECTADOS EN TU HISTORIAL LOCAL:", "=" * 72]
+            for s in suggs:
+                lines.append(f"• «{s['phrase']}» ({s['count']} veces via {s['tool']})  -->  Acción sugerida: {s['suggested_action']}")
+            lines.append("\nPuedes convertirlos en Rutinas instantáneas (<0.5s) desde '⚡ Gestionar Rutinas por Voz'.")
+            _show("\n".join(lines))
+            st_lbl.config(text=f"{len(suggs)} sugerencia(s) encontradas localmente.", fg=GREEN)
+
+        _show("Selecciona '▶ Evaluar modelo activo' o '⛏ Minar patrones' arriba.\nTodo se ejecuta 100% en tu PC sin enviar datos afuera.")
+
+    def _open_privacy_sovereignty_dialog(self) -> None:
+        """Centro de Soberanía del Usuario: Permisos por dominio, Privacidad 0% Telemetría y Conectores Locales."""
+        win = _DarkModal(self.root, "Centro de Privacidad, Permisos y Conectores Locales", width=780, height=620)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="🔒 Soberanía Total del Usuario — 0% Telemetría Externa", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Tú decides exactamente qué puede hacer el asistente en tu PC. Ningún dato ni métrica se envía jamás a PostHog ni servidores nuestros.",
+            bg=BG_SURFACE,
+            fg=GREEN,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(
+            foot,
+            "🗑 Borrar trazas e historial local",
+            lambda: (clear_traces(), clear_command_history(), self._refresh_telemetry_card(), st_lbl.config(text="✓ Trazas e historial locales eliminados.", fg=GREEN)),
+            bg=RED_SOFT,
+            fg="#fda4af",
+            hover_bg=RED_HOVER,
+            border_color="#5b1f2d",
+        ).pack(side=tk.LEFT, padx=(0, 8))
+        self._make_primary_btn(foot, "💾 Guardar todo", lambda: _save_all(), padx=14, pady=4).pack(side=tk.RIGHT, padx=(6, 0))
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        caps = self.app.config.capabilities
+        ui_cfg = self.app.config.ui
+        conn_cfg = self.app.config.connectors
+
+        left_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=8, expand_height=True)
+        left_rc.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 8))
+        lf = left_rc.body
+        tk.Label(lf, text="PERMISOS DE HERRAMIENTAS (ON / OFF)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", pady=(0, 6))
+
+        v_ps = tk.BooleanVar(value=caps.allow_powershell)
+        v_fw = tk.BooleanVar(value=caps.allow_file_write)
+        v_dp = tk.BooleanVar(value=caps.allow_desktop_pilot)
+        v_br = tk.BooleanVar(value=caps.allow_browser)
+        v_wb = tk.BooleanVar(value=caps.allow_web_access)
+        v_wa = tk.BooleanVar(value=caps.allow_whatsapp)
+        v_wc = tk.BooleanVar(value=caps.allow_webcam)
+        v_cn = tk.BooleanVar(value=caps.allow_connectors)
+        v_sf = tk.BooleanVar(value=caps.protect_sensitive_files)
+        v_ph = tk.BooleanVar(value=ui_cfg.pilot_hud_enabled)
+        v_ss = tk.BooleanVar(value=ui_cfg.remember_session_summaries)
+        v_tr = tk.BooleanVar(value=self.app.config.telemetry.enabled)
+
+        for label_t, var_t in (
+            ("Permitir PowerShell (con guardia destructiva)", v_ps),
+            ("Permitir crear / editar / borrar archivos", v_fw),
+            ("Permitir Modo Piloto (clics y teclado en escritorio)", v_dp),
+            ("Mostrar cápsula HUD Piloto + parada Esc×2 / ratón", v_ph),
+            ("Permitir control de navegador Microsoft Edge", v_br),
+            ("Permitir búsqueda web y lectura de URLs públicas", v_wb),
+            ("Permitir control de WhatsApp Desktop", v_wa),
+            ("Permitir visión privada local por cámara web", v_wc),
+            ("Permitir conectores (Clima, RSS, Calendario .ics)", v_cn),
+            ("Bloquear lectura/escritura de archivos .env / .key / .pem", v_sf),
+            ("Guardar trazas locales de rendimiento (data/traces.jsonl)", v_tr),
+            ("Recordar resúmenes cortos de sesiones previas (opt-in)", v_ss),
+        ):
+            _ModernToggle(lf, label_t, var_t, bg=BG_SURFACE, font=("Segoe UI", 8)).pack(anchor="w", pady=2)
+
+        right_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=8, expand_height=True)
+        right_rc.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+        rf = right_rc.body
+        tk.Label(rf, text="CONECTORES LOCALES Y PUENTE MÓVIL (OPCIONAL)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", pady=(0, 6))
+
+        city_var = tk.StringVar(value=conn_cfg.home_city)
+        ics_var = tk.StringVar(value=conn_cfg.calendar_ics)
+        tg_en_var = tk.BooleanVar(value=conn_cfg.telegram_enabled)
+        tg_env_var = tk.StringVar(value=conn_cfg.telegram_bot_token_env)
+        tg_ids_var = tk.StringVar(value=",".join(conn_cfg.telegram_allowed_chat_ids))
+
+        for lbl_c, var_c in (
+            ("Ciudad para Clima / Resumen Matutino (Open-Meteo, 0 keys):", city_var),
+            ("Calendario .ics (ruta local o URL iCal privada):", ics_var),
+            ("Variable de entorno del Bot Token de Telegram:", tg_env_var),
+            ("Chat IDs autorizados en Telegram (separados por coma):", tg_ids_var),
+        ):
+            tk.Label(rf, text=lbl_c, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(anchor="w", pady=(4, 1))
+            self._make_entry(rf, var_c, font=("Consolas", 8)).pack(fill=tk.X, ipady=2)
+
+        self._make_btn(
+            rf,
+            "📁 Elegir archivo .ics local...",
+            lambda: (lambda p: ics_var.set(p) if p else None)(filedialog.askopenfilename(filetypes=[("iCalendar", "*.ics"), ("Todos", "*.*")], parent=win)),
+        ).pack(fill=tk.X, pady=(6, 10))
+
+        _ModernToggle(rf, "Activar puente Telegram local (polling, 0 puertos abiertos)", tg_en_var, bg=BG_SURFACE, font=("Segoe UI", 8)).pack(anchor="w", pady=4)
+        tk.Label(
+            rf,
+            text="Nota de privacidad: el token de Telegram se lee solo desde tu variable de entorno de Windows; nunca se escribe en config.yaml.",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7),
+            justify=tk.LEFT,
+            wraplength=310,
+        ).pack(anchor="w", pady=(6, 0))
+
+        def _save_all() -> None:
+            caps.allow_powershell = bool(v_ps.get())
+            caps.allow_file_write = bool(v_fw.get())
+            caps.allow_desktop_pilot = bool(v_dp.get())
+            caps.allow_browser = bool(v_br.get())
+            caps.allow_web_access = bool(v_wb.get())
+            caps.allow_whatsapp = bool(v_wa.get())
+            caps.allow_webcam = bool(v_wc.get())
+            caps.allow_connectors = bool(v_cn.get())
+            caps.protect_sensitive_files = bool(v_sf.get())
+            ui_cfg.pilot_hud_enabled = bool(v_ph.get())
+            ui_cfg.remember_session_summaries = bool(v_ss.get())
+            self.app.config.telemetry.enabled = bool(v_tr.get())
+
+            if self._pilot_hud is not None:
+                self._pilot_hud.enabled = ui_cfg.pilot_hud_enabled
+            if hasattr(self.app, "pilot_monitor") and self.app.pilot_monitor is not None:
+                self.app.pilot_monitor.enabled = ui_cfg.pilot_hud_enabled
+
+            conn_cfg.home_city = city_var.get().strip() or "Bogotá"
+            conn_cfg.calendar_ics = ics_var.get().strip()
+            conn_cfg.telegram_enabled = bool(tg_en_var.get())
+            conn_cfg.telegram_bot_token_env = tg_env_var.get().strip() or "JARVIS_TELEGRAM_BOT_TOKEN"
+            conn_cfg.telegram_allowed_chat_ids = [x.strip() for x in tg_ids_var.get().split(",") if x.strip()]
+
+            save_config(self.app.config, self.config_path)
+            if conn_cfg.telegram_enabled:
+                ok_tg, msg_tg = self.app.start_telegram_bridge()
+                st_lbl.config(text=f"✓ Guardado | Telegram: {msg_tg}", fg=GREEN if ok_tg else ACCENT)
+            else:
+                self.app.stop_telegram_bridge()
+                st_lbl.config(text="✓ Permisos, privacidad y conectores guardados localmente.", fg=GREEN)
+            self._log_console("✓ Configuración de privacidad, permisos y conectores actualizada.", "ok")
 
     def _save_speaker_id_settings(self) -> None:
         sp = self.app.config.voice.speaker_id
@@ -6668,6 +7216,8 @@ class JarvisChatWindow:
         self._on_close()
 
     def _on_close(self) -> None:
+        if getattr(self, "_pilot_hud", None) is not None and self._pilot_hud is not None:
+            self._pilot_hud.destroy()
         if self._orb is not None:
             self._orb.hide()
         if self._hotkeys is not None:

@@ -15,9 +15,11 @@ from jarvis.config import JarvisConfig
 from jarvis.core.attachments import prepare_attachments
 from jarvis.core.command_history import record_command_event
 from jarvis.core.llm import LocalLLMClient
+from jarvis.core.loop_guard import LoopGuard, compress_messages_for_context
 from jarvis.core.memory import MemoryManager
 from jarvis.core.routines import execute_routine, match_routine
 from jarvis.core.skills import SkillManager
+from jarvis.core.smart_router import choose_routed_model
 from jarvis.core.state import AgentState, StateManager
 from jarvis.core.telemetry import record_trace
 from jarvis.tools.registry import ToolRegistry
@@ -173,11 +175,13 @@ def _select_relevant_tool_schemas(
     if any(k in q for k in ("app", "programa", "abre", "abrir", "cierra", "cerrar", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
         selected.update({"open_app", "close_app", "list_apps", "list_recent_files", "focus_window", "desktop_list_windows"})
 
-    if any(k in q for k in ("recuerda", "recuerdame", "aprende", "guarda", "siempre", "cuando te pida", "regla", "preferencia", "playbook", "skill", "gem", "mcp", "memoria")):
+    if any(k in q for k in ("recuerda", "recuerdame", "olvida", "olvidar", "aprende", "guarda", "siempre", "cuando te pida", "regla", "preferencia", "playbook", "skill", "gem", "mcp", "memoria")):
         selected.update({
             "remember_fact",
+            "forget_fact",
             "recall_memory",
             "save_app_playbook",
+            "scan_skill",
             "list_skills",
             "search_skills",
             "read_skill",
@@ -190,6 +194,21 @@ def _select_relevant_tool_schemas(
             "create_or_update_gem",
             "mcp_list_servers",
         })
+
+    if any(k in q for k in ("base de conocimiento", "indexa", "indexar", "kb_", "documento", "pdf", "tesis", "apuntes", "investiga", "cita", "fuente")):
+        selected.update({"kb_index_path", "kb_search", "kb_sql_query", "kb_stats", "kb_remove_source", "web_search"})
+
+    if any(k in q for k in ("clima", "tiempo", "lluvia", "temperatura", "noticias", "titulares", "calendario", "agenda", "reunión", "reunion", "evento", "resumen matutino", "morning brief", "buenos días", "buenos dias", "mi día", "mi dia")):
+        selected.update({"weather_forecast", "news_briefing", "calendar_ics_events", "morning_brief", "list_reminders"})
+
+    if any(k in q for k in ("recordatorio", "recuérdame en", "recuerdame en", "alarma", "temporizador", "avísame", "avisame", "en 10 minutos", "en 20 minutos", "a las ")):
+        selected.update({"set_reminder", "list_reminders", "cancel_reminder"})
+
+    if any(k in q for k in ("volumen", "silencia", "mute", "brillo", "batería", "bateria", "cpu", "ram", "salud del pc", "temporales", "limpia", "inicio de windows", "bloquea", "bloquear", "suspende", "apaga el pc", "reinicia el pc")):
+        selected.update({"pc_volume_brightness", "pc_system_health", "pc_startup_apps", "pc_clean_temp_files", "pc_lock_or_power"})
+
+    if any(k in q for k in ("cámara", "camara", "webcam", "qué tengo en la mano", "que tengo en la mano", "mira por la cámara", "mira esto")):
+        selected.update({"webcam_look"})
 
     if any(k in q for k in ("vram", "gpu", "memoria de video", "modo juego", "libera")):
         selected.update({"get_vram_status", "release_vram"})
@@ -324,7 +343,42 @@ def _try_fast_direct_action(
                 if res.ok:
                     return f"Abriendo {saved_web}."
 
-    # 1. Control rápido de música Spotify
+    # 1. Control rápido de música Spotify y controles instantáneos 0.1s del PC (volumen, brillo, bloqueo)
+    if low in ("sube el volumen", "subir volumen", "más volumen", "mas volumen"):
+        res = tools.execute("pc_volume_brightness", {"action": "volume_up", "level": 10})
+        emit("tool_result", {"name": "pc_volume_brightness", "ok": res.ok, "preview": str(res.output)})
+        if res.ok:
+            return "Volumen subido."
+    if low in ("baja el volumen", "bajar volumen", "menos volumen"):
+        res = tools.execute("pc_volume_brightness", {"action": "volume_down", "level": 10})
+        emit("tool_result", {"name": "pc_volume_brightness", "ok": res.ok, "preview": str(res.output)})
+        if res.ok:
+            return "Volumen bajado."
+    if low in ("silencia el pc", "quitar sonido", "mute"):
+        res = tools.execute("pc_volume_brightness", {"action": "mute"})
+        emit("tool_result", {"name": "pc_volume_brightness", "ok": res.ok, "preview": str(res.output)})
+        if res.ok:
+            return "Audio alternado."
+    m_vol = re.match(r"^(?:pon\s+el\s+|ajusta\s+el\s+)?volumen\s+(?:al?\s+)?(\d{1,3})\s*%?$", low)
+    if m_vol:
+        lvl = max(0, min(100, int(m_vol.group(1))))
+        res = tools.execute("pc_volume_brightness", {"action": "set_volume", "level": lvl})
+        emit("tool_result", {"name": "pc_volume_brightness", "ok": res.ok, "preview": str(res.output)})
+        if res.ok:
+            return f"Volumen al {lvl}%."
+    m_bri = re.match(r"^(?:pon\s+el\s+|ajusta\s+el\s+)?brillo\s+(?:al?\s+)?(\d{1,3})\s*%?$", low)
+    if m_bri:
+        lvl = max(0, min(100, int(m_bri.group(1))))
+        res = tools.execute("pc_volume_brightness", {"action": "set_brightness", "level": lvl})
+        emit("tool_result", {"name": "pc_volume_brightness", "ok": res.ok, "preview": str(res.output)})
+        if res.ok:
+            return f"Brillo al {lvl}%."
+    if low in ("bloquea el pc", "bloquear pc", "bloquea la pantalla"):
+        res = tools.execute("pc_lock_or_power", {"action": "lock"})
+        emit("tool_result", {"name": "pc_lock_or_power", "ok": res.ok, "preview": str(res.output)})
+        if res.ok:
+            return "Equipo bloqueado."
+
     if low in _FAST_MEDIA_CTRL:
         action = _FAST_MEDIA_CTRL[low]
         state.set_state(AgentState.EXECUTING, f"Ejecutando: spotify_control ({action})")
@@ -461,6 +515,10 @@ class JarvisAgent:
             prof = self.memory.get_user_profile_summary(max_chars=900)
             if prof:
                 user_profile_block = f"=== CONTEXTO DEL USUARIO ===\n{prof}"
+            if getattr(getattr(self.config, "ui", None), "remember_session_summaries", False):
+                sess_blk = self.memory.get_recent_session_summaries(max_items=4)
+                if sess_blk:
+                    user_profile_block += f"\n\n=== RESÚMENES DE SESIONES PREVIAS ===\n{sess_blk}"
             gem_txt = self.memory.get_active_gem_instructions(max_chars=900)
             if gem_txt:
                 active_gem_block = f"\n=== GEM ACTIVO ({self.memory.active_gem_name}) ===\n{gem_txt}"
@@ -615,12 +673,34 @@ class JarvisAgent:
         last_model_used = self.config.llm.model
         tools_used_names: list[str] = []
         turn_ok = True
+        loop_guard = LoopGuard(max_identical_calls=3, max_calls_per_tool=7, warn_before_block=True)
+        orig_cfg_model = self.config.llm.model
+        max_chars_budget = max(8000, int(self.config.llm.num_ctx * 2.6))
+
+        # Enrutamiento inteligente opcional por complejidad de tarea (100% local, controlado por el usuario)
+        eng_cfg = getattr(self.config, "engine", None)
+        if eng_cfg and getattr(eng_cfg, "smart_routing", False):
+            inst_set = {m.get("name", "") for m in self.llm.list_models() if m.get("name")}
+            route = choose_routed_model(
+                user_text=user_text,
+                default_model=orig_cfg_model,
+                installed_models=inst_set,
+                smart_routing_enabled=True,
+                fast_model=eng_cfg.fast_model,
+                heavy_model=eng_cfg.heavy_model,
+                vision_model=eng_cfg.vision_model,
+                has_images=bool(images_b64),
+            )
+            if route.selected_model and route.selected_model != orig_cfg_model:
+                self.config.llm.model = route.selected_model
+                _emit("status", {"state": "thinking", "detail": f"Router -> {route.selected_model} ({route.tier})"})
 
         try:
             for step in range(1, max_steps + 1):
                 if self.cancel_event.is_set():
                     final_reply = "Operación cancelada."
                     break
+                messages = compress_messages_for_context(messages, max_chars_budget=max_chars_budget)
                 logger.info("Paso agéntico %d/%d", step, max_steps)
                 self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
                 _emit("status", {"state": "thinking", "detail": f"Razonando (paso {step}/{max_steps})..."})
@@ -705,9 +785,20 @@ class JarvisAgent:
                 pending_images: list[str] = []
 
                 for tc in resp.tool_calls:
+                    verdict = loop_guard.check_call(tc.name, tc.arguments)
+                    if verdict.blocked:
+                        logger.warning("LoopGuard bloqueó llamada en bucle a %s: %s", tc.name, verdict.reason)
+                        messages.append(
+                            {
+                                "role": "tool",
+                                "tool_name": tc.name,
+                                "content": f'{{"ok": false, "error": "LoopGuard: {verdict.reason} No repitas esta llamada; responde al usuario con lo que ya tienes."}}',
+                            }
+                        )
+                        continue
                     tools_used_names.append(tc.name)
                     self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
-                    _emit("tool_call", {"name": tc.name, "arguments": tc.arguments})
+                    _emit("tool_call", {"name": tc.name, "arguments": tc.arguments, "step": step})
                     result = self.tools.execute(tc.name, tc.arguments)
                     record_command_event(
                         user_query=user_text,
@@ -716,16 +807,19 @@ class JarvisAgent:
                         args_preview=str(tc.arguments),
                         output_preview=str(result.output),
                     )
-                    _emit("tool_result", {"name": tc.name, "ok": result.ok, "preview": str(result.output)[:240]})
+                    _emit("tool_result", {"name": tc.name, "ok": result.ok, "preview": str(result.output)[:240], "step": step})
                     # Guardar el último mensaje de WhatsApp enviado en memoria interna limpia (sin contaminar el historial con sintaxis de herramientas)
                     if tc.name == "whatsapp_write_message" and result.ok and tc.arguments.get("message"):
                         dest = tc.arguments.get("contact_name") or "chat abierto"
                         self._last_sent_whatsapp = f"Destinatario: {dest} | Texto: {tc.arguments['message']}"
+                    tool_msg_txt = result.to_message_text()
+                    if verdict.warned:
+                        tool_msg_txt += f"\n[AVISO LoopGuard: {verdict.reason} Cambia de estrategia o finaliza la respuesta.]"
                     messages.append(
                         {
                             "role": "tool",
                             "tool_name": tc.name,
-                            "content": result.to_message_text(),
+                            "content": tool_msg_txt,
                         }
                     )
                     if result.image_path and Path(result.image_path).exists():
@@ -758,6 +852,7 @@ class JarvisAgent:
                     "Puedes decirme si deseas que continúe desde donde quedé."
                 )
         finally:
+            self.config.llm.model = orig_cfg_model
             if getattr(getattr(self.config, "telemetry", None), "enabled", True):
                 record_trace(
                     model=last_model_used,

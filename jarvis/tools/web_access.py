@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
-from jarvis.core.redact import validate_public_url
+from jarvis.core.redact import is_sensitive_file, validate_public_url
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -148,7 +148,7 @@ def search_files(
         for p in root.rglob(pattern or "*"):
             if any(part.lower() in skip_dirs for part in p.parts):
                 continue
-            if not p.is_file():
+            if not p.is_file() or is_sensitive_file(p):
                 continue
             if not needle:
                 matches.append({"path": str(p), "size": p.stat().st_size})

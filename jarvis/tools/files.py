@@ -13,6 +13,7 @@ import winreg
 from pathlib import Path
 from typing import Any
 
+from jarvis.core.redact import is_sensitive_file, redact_secrets
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -474,8 +475,13 @@ def read_text_file(path: str, max_chars: int = 4000) -> ToolResult:
     target = Path(path).expanduser()
     if not target.exists() or not target.is_file():
         return ToolResult(ok=False, output=f"El archivo '{target}' no existe.")
+    if is_sensitive_file(target):
+        return ToolResult(
+            ok=False,
+            output=f"Lectura bloqueada por política de privacidad sobre archivo sensible: '{target.name}'.",
+        )
     try:
-        content = target.read_text(encoding="utf-8", errors="replace")
+        content = redact_secrets(target.read_text(encoding="utf-8", errors="replace"))
         if len(content) > max_chars:
             content = content[:max_chars] + "\n... [truncado]"
         return ToolResult(ok=True, output={"path": str(target), "content": content})
