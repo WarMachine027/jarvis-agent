@@ -1,0 +1,284 @@
+"""Servidor HTTP local compatible con OpenAI (/health, /v1/models, /v1/chat/completions).
+
+Diseñado para evitar las fallas comunes reportadas en OpenJarvis:
+- Cero dependencias extra (solo `http.server` de la biblioteca estándar).
+- Se enlaza ESTRICTAMENTE a loopback (`127.0.0.1` / `::1`) salvo autorización explícita.
+- Hilo daemon con cierre limpio (`shutdown()` + `server_close()`) para no dejar puertos huérfanos.
+- Soporte opcional de Bearer token leído desde variable de entorno (nunca en config.yaml).
+- Soporta tanto modo agente completo (`model="asistente-local"`) como respuesta directa y SSE streaming.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+import os
+import threading
+import time
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import TYPE_CHECKING, Any, Optional
+
+from jarvis.core.engine import is_local_url
+from jarvis.core.redact import redact_secrets
+from jarvis.core.telemetry import get_telemetry_summary
+
+if TYPE_CHECKING:
+    from jarvis.app import JarvisApplication
+
+logger = logging.getLogger(__name__)
+
+
+class LocalOpenAIAPIServer:
+    """Servidor OpenAI-compatible en 127.0.0.1 con streaming SSE y autenticación opcional."""
+
+    def __init__(
+        self,
+        app: "JarvisApplication",
+        host: str = "127.0.0.1",
+        port: int = 8765,
+        api_key_env: str = "JARVIS_API_KEY",
+        allow_remote: bool = False,
+    ) -> None:
+        self.app = app
+        self.host = (host or "127.0.0.1").strip()
+        self.port = int(port or 8765)
+        self.api_key_env = (api_key_env or "JARVIS_API_KEY").strip()
+        self.allow_remote = bool(allow_remote)
+        self._server: Optional[ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+
+    @property
+    def is_running(self) -> bool:
+        return self._server is not None and self._thread is not None and self._thread.is_alive()
+
+    @property
+    def base_url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def _is_authorized(self, auth_header: str) -> bool:
+        expected = os.environ.get(self.api_key_env, "").strip()
+        if not expected:
+            return True
+        if not auth_header.lower().startswith("bearer "):
+            return False
+        supplied = auth_header[7:].strip()
+        return hmac.compare_digest(supplied, expected)
+
+    def start(self) -> tuple[bool, str]:
+        if self.is_running:
+            return True, f"Ya activo en {self.base_url}"
+
+        if not self.allow_remote and not is_local_url(f"http://{self.host}:{self.port}"):
+            msg = (
+                f"Bloqueado por seguridad: '{self.host}' no es una dirección loopback (127.0.0.1/::1). "
+                "Usa 127.0.0.1 para evitar exponer el agente en la red."
+            )
+            logger.error(msg)
+            return False, msg
+
+        parent = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A002
+                logger.debug("API %s - %s", self.address_string(), redact_secrets(fmt % args))
+
+            def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+                raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _check_auth(self) -> bool:
+                if not parent._is_authorized(self.headers.get("Authorization", "")):
+                    self._send_json(401, {"error": {"message": "Unauthorized (Bearer token inválido).", "type": "auth_error"}})
+                    return False
+                return True
+
+            def do_GET(self) -> None:  # noqa: N802
+                path = self.path.split("?", 1)[0].rstrip("/") or "/"
+                if path == "/health":
+                    self._send_json(
+                        200,
+                        {
+                            "status": "ok",
+                            "assistant": parent.app.config.identity.name,
+                            "model": parent.app.config.llm.model,
+                            "engine_mode": getattr(getattr(parent.app.config, "engine", None), "mode", "local"),
+                            "telemetry": get_telemetry_summary(),
+                        },
+                    )
+                    return
+                if not self._check_auth():
+                    return
+                if path == "/v1/models":
+                    now = int(time.time())
+                    models = [
+                        {"id": "asistente-local", "object": "model", "created": now, "owned_by": "local-agent"},
+                    ]
+                    for m in parent.app.llm.list_models():
+                        if m.get("name"):
+                            models.append({"id": m["name"], "object": "model", "created": now, "owned_by": "ollama"})
+                    self._send_json(200, {"object": "list", "data": models})
+                    return
+                self._send_json(404, {"error": {"message": f"Ruta no encontrada: {path}"}})
+
+            def do_POST(self) -> None:  # noqa: N802
+                path = self.path.split("?", 1)[0].rstrip("/")
+                if path != "/v1/chat/completions":
+                    self._send_json(404, {"error": {"message": f"Ruta no encontrada: {path}"}})
+                    return
+                if not self._check_auth():
+                    return
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    length = 0
+                if length <= 0 or length > 2_000_000:
+                    self._send_json(400, {"error": {"message": "Cuerpo JSON inválido o demasiado grande."}})
+                    return
+                try:
+                    body = json.loads(self.rfile.read(length).decode("utf-8"))
+                except Exception as exc:
+                    self._send_json(400, {"error": {"message": f"JSON inválido: {exc}"}})
+                    return
+
+                messages = body.get("messages") or []
+                if not isinstance(messages, list) or not messages:
+                    self._send_json(400, {"error": {"message": "Se requiere una lista 'messages' no vacía."}})
+                    return
+                model_req = str(body.get("model") or "asistente-local").strip()
+                stream = bool(body.get("stream", False))
+                req_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
+                created = int(time.time())
+
+                try:
+                    if model_req in ("asistente-local", "jarvis", "default"):
+                        # Último mensaje del usuario pasa por el agente completo (rutinas + herramientas + memoria)
+                        user_msg = ""
+                        for m in reversed(messages):
+                            if m.get("role") == "user":
+                                c = m.get("content")
+                                user_msg = c if isinstance(c, str) else str(c)
+                                break
+                        if stream:
+                            self.send_response(200)
+                            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                            self.send_header("Cache-Control", "no-cache")
+                            self.send_header("Connection", "close")
+                            self.end_headers()
+                            self.close_connection = True
+
+                            emitted_any = False
+
+                            def _sse_tok(kind: str, payload: dict[str, Any]) -> None:
+                                nonlocal emitted_any
+                                if kind == "token" and payload.get("text"):
+                                    emitted_any = True
+                                    evt = {
+                                        "id": req_id,
+                                        "object": "chat.completion.chunk",
+                                        "created": created,
+                                        "model": model_req,
+                                        "choices": [{"index": 0, "delta": {"content": payload["text"]}, "finish_reason": None}],
+                                    }
+                                    self.wfile.write(f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8"))
+                                    self.wfile.flush()
+
+                            reply = parent.app.agent.run(user_msg, on_event=_sse_tok)
+                            if not emitted_any and reply:
+                                evt = {
+                                    "id": req_id,
+                                    "object": "chat.completion.chunk",
+                                    "created": created,
+                                    "model": model_req,
+                                    "choices": [{"index": 0, "delta": {"content": reply}, "finish_reason": None}],
+                                }
+                                self.wfile.write(f"data: {json.dumps(evt, ensure_ascii=False)}\n\n".encode("utf-8"))
+                            done_evt = {
+                                "id": req_id,
+                                "object": "chat.completion.chunk",
+                                "created": created,
+                                "model": model_req,
+                                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                            }
+                            self.wfile.write(f"data: {json.dumps(done_evt)}\n\n".encode("utf-8"))
+                            self.wfile.write(b"data: [DONE]\n\n")
+                            self.wfile.flush()
+                            return
+
+                        reply = parent.app.agent.run(user_msg)
+                        self._send_json(
+                            200,
+                            {
+                                "id": req_id,
+                                "object": "chat.completion",
+                                "created": created,
+                                "model": model_req,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "message": {"role": "assistant", "content": reply},
+                                        "finish_reason": "stop",
+                                    }
+                                ],
+                            },
+                        )
+                        return
+
+                    # Llamada directa al modelo LLM sin agente
+                    resp = parent.app.llm.chat(messages=messages, tools=None)
+                    self._send_json(
+                        200,
+                        {
+                            "id": req_id,
+                            "object": "chat.completion",
+                            "created": created,
+                            "model": parent.app.config.llm.model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "message": {"role": "assistant", "content": resp.content},
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                        },
+                    )
+                except Exception as exc:
+                    logger.exception("Error en /v1/chat/completions")
+                    if not stream:
+                        self._send_json(500, {"error": {"message": redact_secrets(str(exc))}})
+
+        try:
+            ThreadingHTTPServer.allow_reuse_address = True
+            srv = ThreadingHTTPServer((self.host, self.port), _Handler)
+            self._server = srv
+            self._thread = threading.Thread(target=srv.serve_forever, name="JarvisLocalAPIServer", daemon=True)
+            self._thread.start()
+            logger.info("Servidor API local OpenAI-compatible activo en %s", self.base_url)
+            return True, f"Activo en {self.base_url}"
+        except OSError as exc:
+            msg = f"No se pudo iniciar servidor API en {self.host}:{self.port} ({exc})"
+            logger.error(msg)
+            return False, msg
+
+    def stop(self) -> None:
+        srv = self._server
+        self._server = None
+        if srv is not None:
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+            try:
+                srv.server_close()
+            except Exception:
+                pass
+            logger.info("Servidor API local detenido limpiamente.")
+        self._thread = None

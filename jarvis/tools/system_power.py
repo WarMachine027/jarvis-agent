@@ -11,18 +11,31 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from typing import Optional
+
 import pyperclip
 
+from jarvis.core.redact import build_scrubbed_env, is_destructive_powershell, redact_secrets
+from jarvis.core.safety import ConfirmationGuard
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
+_SAFETY_GUARD: Optional[ConfirmationGuard] = None
 
 
 def run_powershell(command: str, timeout: int = 30) -> ToolResult:
-    """Ejecuta un comando de PowerShell localmente en Windows 11 y devuelve su salida."""
+    """Ejecuta un comando de PowerShell localmente en Windows 11 con filtro destructivo y entorno sin secretos."""
     cmd = command.strip()
     if not cmd:
         return ToolResult(ok=False, output="El comando está vacío.")
+    danger = is_destructive_powershell(cmd)
+    if danger:
+        summary = f"Ejecutar comando PowerShell riesgoso ({danger}):\n{cmd[:220]}"
+        if _SAFETY_GUARD is None or not _SAFETY_GUARD.request_confirmation(summary):
+            return ToolResult(
+                ok=False,
+                output=f"Comando bloqueado por seguridad ({danger}). Requiere confirmación explícita.",
+            )
     try:
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd],
@@ -31,9 +44,11 @@ def run_powershell(command: str, timeout: int = 30) -> ToolResult:
             timeout=max(5, min(120, int(timeout))),
             encoding="utf-8",
             errors="replace",
+            env=build_scrubbed_env(),
+            creationflags=0x08000000,
         )
-        stdout = (proc.stdout or "").strip()
-        stderr = (proc.stderr or "").strip()
+        stdout = redact_secrets((proc.stdout or "").strip())
+        stderr = redact_secrets((proc.stderr or "").strip())
         if len(stdout) > 6000:
             stdout = stdout[:6000] + "\n... [salida truncada]"
         if len(stderr) > 2000:
@@ -123,6 +138,8 @@ def clipboard_set(text: str) -> ToolResult:
 
 
 def register_system_power_tools(registry: ToolRegistry) -> None:
+    global _SAFETY_GUARD
+    _SAFETY_GUARD = registry.safety_guard
     registry.register(
         ToolSpec(
             name="run_powershell",

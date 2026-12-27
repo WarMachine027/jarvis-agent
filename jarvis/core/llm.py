@@ -18,7 +18,8 @@ from typing import Any, Optional
 import httpx
 import ollama
 
-from jarvis.config import LLMConfig
+from jarvis.config import EngineConfig, LLMConfig
+from jarvis.core.engine import OpenAICompatClient
 from jarvis.core.model_catalog import MODEL_CATALOG
 
 logger = logging.getLogger(__name__)
@@ -56,15 +57,66 @@ class LLMResponse:
     thinking: str = ""
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
     raw: dict[str, Any] = field(default_factory=dict)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    latency_ms: float = 0.0
+    backend: str = "ollama"
+    model_used: str = ""
 
 
 class LocalLLMClient:
-    """Wrapper sobre el servidor local Ollama sin ninguna dependencia en la nube."""
+    """Wrapper multi-backend: Ollama local por defecto + OpenAI-compatible/híbrido opcional con respaldo local."""
 
-    def __init__(self, config: LLMConfig) -> None:
+    def __init__(self, config: LLMConfig, engine_config: Optional[EngineConfig] = None) -> None:
         self.config = config
+        self.engine_config: EngineConfig = engine_config or EngineConfig()
         self.client = ollama.Client(host=config.base_url, timeout=config.timeout_seconds)
         self._caps_cache: dict[str, ModelCapabilities] = {}
+
+    def _build_openai_compat(self) -> Optional[OpenAICompatClient]:
+        ec = self.engine_config
+        if ec.mode not in ("hybrid", "openai_compat"):
+            return None
+        if not ec.openai_base_url or not ec.openai_model:
+            return None
+        return OpenAICompatClient(
+            base_url=ec.openai_base_url,
+            model=ec.openai_model,
+            api_key_env=ec.openai_api_key_env,
+            timeout_seconds=self.config.timeout_seconds,
+        )
+
+    def _parse_oai_response(self, data: dict[str, Any], oai: OpenAICompatClient) -> LLMResponse:
+        parsed_calls: list[ToolCallRequest] = []
+        for idx, tc in enumerate(data.get("tool_calls") or []):
+            fn = tc.get("function") or {}
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except json.JSONDecodeError:
+                    args = {"raw": args}
+            if not isinstance(args, dict):
+                args = {}
+            if fn.get("name"):
+                parsed_calls.append(
+                    ToolCallRequest(
+                        id=tc.get("id") or f"call_{idx}",
+                        name=fn["name"],
+                        arguments=args,
+                    )
+                )
+        backend_tag = "openai_compat_local" if oai.is_local else "openai_compat_cloud"
+        return LLMResponse(
+            content=str(data.get("content") or "").strip(),
+            thinking=str(data.get("thinking") or "").strip(),
+            tool_calls=parsed_calls,
+            prompt_tokens=int(data.get("prompt_tokens") or 0),
+            completion_tokens=int(data.get("completion_tokens") or 0),
+            latency_ms=float(data.get("latency_ms") or 0.0),
+            backend=backend_tag,
+            model_used=oai.model,
+        )
 
     def is_server_running(self) -> bool:
         try:
@@ -358,7 +410,23 @@ class LocalLLMClient:
         temperature: Optional[float] = None,
         num_ctx: Optional[int] = None,
     ) -> LLMResponse:
-        """Envía una conversación al modelo local adaptándose automáticamente a sus capacidades."""
+        """Envía una conversación al motor activo (Ollama local o OpenAI-compatible con respaldo local)."""
+        oai = self._build_openai_compat()
+        if oai is not None:
+            try:
+                data = oai.chat(
+                    messages=messages,
+                    tools=tools,
+                    temperature=self.config.temperature if temperature is None else temperature,
+                    max_tokens=self.config.num_predict,
+                )
+                return self._parse_oai_response(data, oai)
+            except Exception as exc:
+                if not self.engine_config.fallback_to_local:
+                    raise
+                logger.warning("Backend '%s' falló (%s); usando respaldo automático Ollama local.", oai.base_url, exc)
+
+        t0 = time.monotonic()
         caps = self.get_capabilities(self.config.model)
         options = {
             "num_ctx": num_ctx or self.config.num_ctx,
@@ -456,11 +524,23 @@ class LocalLLMClient:
                 parsed_calls = recovered
                 content = ""
 
+        raw_dump = response.model_dump() if hasattr(response, "model_dump") else {}
+        p_tok = int(getattr(response, "prompt_eval_count", None) or raw_dump.get("prompt_eval_count") or 0)
+        c_tok = int(getattr(response, "eval_count", None) or raw_dump.get("eval_count") or 0)
+        if p_tok == 0:
+            p_tok = sum(len(str(m.get("content") or "")) for m in safe_messages) // 4
+        if c_tok == 0 and content:
+            c_tok = max(1, len(content) // 4)
         return LLMResponse(
             content=content,
             thinking=thinking,
             tool_calls=parsed_calls,
-            raw=response.model_dump() if hasattr(response, "model_dump") else {},
+            raw=raw_dump,
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            latency_ms=(time.monotonic() - t0) * 1000.0,
+            backend="ollama",
+            model_used=self.config.model,
         )
 
     def chat_stream(
@@ -473,6 +553,24 @@ class LocalLLMClient:
         cancel_event: Optional[Any] = None,
     ) -> LLMResponse:
         """Envía una conversación en modo streaming (stream=True) reportando cada token en vivo y soportando cancelación."""
+        oai = self._build_openai_compat()
+        if oai is not None:
+            try:
+                data = oai.chat(
+                    messages=messages,
+                    tools=tools,
+                    temperature=self.config.temperature if temperature is None else temperature,
+                    max_tokens=self.config.num_predict,
+                    on_token=on_token,
+                    cancel_event=cancel_event,
+                )
+                return self._parse_oai_response(data, oai)
+            except Exception as exc:
+                if not self.engine_config.fallback_to_local:
+                    raise
+                logger.warning("Backend streaming '%s' falló (%s); usando respaldo automático Ollama local.", oai.base_url, exc)
+
+        t0 = time.monotonic()
         caps = self.get_capabilities(self.config.model)
         options = {
             "num_ctx": num_ctx or self.config.num_ctx,
@@ -495,6 +593,8 @@ class LocalLLMClient:
         content_parts: list[str] = []
         think_parts: list[str] = []
         raw_calls: list[Any] = []
+        p_tok = 0
+        c_tok = 0
 
         for _attempt in range(3):
             try:
@@ -502,6 +602,12 @@ class LocalLLMClient:
                 for chunk in stream:
                     if cancel_event is not None and cancel_event.is_set():
                         break
+                    pe = getattr(chunk, "prompt_eval_count", None)
+                    ev = getattr(chunk, "eval_count", None)
+                    if pe:
+                        p_tok = int(pe)
+                    if ev:
+                        c_tok = int(ev)
                     msg = getattr(chunk, "message", None)
                     if msg is None:
                         continue
@@ -568,7 +674,20 @@ class LocalLLMClient:
                 parsed_calls = recovered
                 content = ""
 
-        return LLMResponse(content=content, thinking=thinking, tool_calls=parsed_calls)
+        if p_tok == 0:
+            p_tok = sum(len(str(m.get("content") or "")) for m in safe_messages) // 4
+        if c_tok == 0 and content:
+            c_tok = max(1, len(content) // 4)
+        return LLMResponse(
+            content=content,
+            thinking=thinking,
+            tool_calls=parsed_calls,
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            latency_ms=(time.monotonic() - t0) * 1000.0,
+            backend="ollama",
+            model_used=self.config.model,
+        )
 
     @staticmethod
     def _recover_text_tool_calls(content: str, valid_names: set[str]) -> list[ToolCallRequest]:

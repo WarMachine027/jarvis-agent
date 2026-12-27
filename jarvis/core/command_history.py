@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from jarvis.config import PROJECT_ROOT
+from jarvis.core.redact import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -28,11 +29,11 @@ def record_command_event(
         HISTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
         entry = {
             "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "query": (user_query or "")[:180],
+            "query": redact_secrets(user_query or "")[:180],
             "tool": tool_name,
             "ok": bool(ok),
-            "args": (args_preview or "")[:200],
-            "output": (output_preview or "")[:360],
+            "args": redact_secrets(args_preview or "")[:200],
+            "output": redact_secrets(output_preview or "")[:360],
         }
         with HISTORY_FILE.open("a", encoding="utf-8") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")

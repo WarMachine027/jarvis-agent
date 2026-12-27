@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -27,7 +28,7 @@ def _norm(text: str) -> str:
 
 @dataclass
 class RoutineAction:
-    kind: str  # "release_vram" | "open_app" | "open_url" | "close_app" | "powershell"
+    kind: str  # "release_vram" | "open_app" | "open_url" | "close_app" | "powershell" | "wait" | "hotkey" | "type"
     target: str = ""
 
 
@@ -162,6 +163,25 @@ def execute_routine(
                 emit("tool_call", {"name": "run_powershell", "arguments": {"command": target}})
                 res = tools.execute("run_powershell", {"command": target})
                 emit("tool_result", {"name": "run_powershell", "ok": res.ok, "preview": str(res.output)[:180]})
+            elif kind == "wait":
+                try:
+                    secs = max(0.1, min(15.0, float(target or "1")))
+                except ValueError:
+                    secs = 1.0
+                emit("tool_call", {"name": "desktop_wait", "arguments": {"seconds": secs}})
+                time.sleep(secs)
+                emit("tool_result", {"name": "desktop_wait", "ok": True, "preview": f"{secs:.1f}s"})
+                ok_count += 1
+                continue
+            elif kind == "hotkey" and target:
+                keys = [k.strip().lower() for k in re.split(r"[+,]", target) if k.strip()]
+                emit("tool_call", {"name": "desktop_hotkey", "arguments": {"keys": keys}})
+                res = tools.execute("desktop_hotkey", {"keys": keys})
+                emit("tool_result", {"name": "desktop_hotkey", "ok": res.ok, "preview": "+".join(keys)})
+            elif kind == "type" and target:
+                emit("tool_call", {"name": "desktop_type", "arguments": {"text": target}})
+                res = tools.execute("desktop_type", {"text": target, "press_enter": False})
+                emit("tool_result", {"name": "desktop_type", "ok": res.ok, "preview": f"{len(target)} chars"})
             else:
                 continue
             if res.ok:

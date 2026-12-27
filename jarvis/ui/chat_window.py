@@ -49,13 +49,18 @@ from jarvis.core.model_catalog import (
     recommend_for_vram,
 )
 from jarvis.core.command_history import clear_command_history, load_command_history
+from jarvis.core.doctor import run_doctor
+from jarvis.core.engine import detect_hardware_profile
 from jarvis.core.routines import VoiceRoutine, load_routines, save_routines
+from jarvis.core.scheduler import ScheduledTask, load_schedules, save_schedules
+from jarvis.core.telemetry import clear_traces, get_telemetry_summary
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.ui.hotkeys import GlobalHotkeyManager
 from jarvis.ui.orb import FloatingOrbWidget
 from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
 from jarvis.ui.win_dnd import Win32DropTarget
 from jarvis.voice.audio import list_audio_devices, record_command
+from jarvis.voice.speaker_verify import clear_owner_voiceprint, enroll_owner_voiceprint, load_owner_voiceprint
 from jarvis.voice.tts import is_xtts_installed, list_cloned_voices
 from jarvis.voice.tts_installer import (
     EDGE_SPANISH_VOICES,
@@ -1946,6 +1951,35 @@ class JarvisChatWindow:
         self._make_btn(hw_row, "🖥 Escritorio GPU", lambda: self._apply_hw_profile("desktop"), padx=8, pady=4).pack(
             side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
         )
+        self._make_soft_btn(c_hw, "⚡ Auto-calibrar según este PC", self._auto_calibrate_hw).pack(fill=tk.X, pady=(4, 0))
+
+        # Modo de inferencia multi-backend (Ollama local / Híbrido / OpenAI-compatible)
+        c_eng = self._make_card(
+            f,
+            "Motor de inferencia (Multi-Backend)",
+            info="local = 100% Ollama. hybrid = usa OpenAI-compatible (llama.cpp, LM Studio, vLLM, NIM, OpenRouter) y cae a Ollama si falla.",
+        )
+        eng_cfg = self.app.config.engine
+        self.engine_mode_var = tk.StringVar(value=eng_cfg.mode)
+        self.oai_url_var = tk.StringVar(value=eng_cfg.openai_base_url)
+        self.oai_model_var = tk.StringVar(value=eng_cfg.openai_model)
+        self.oai_key_env_var = tk.StringVar(value=eng_cfg.openai_api_key_env)
+        self.oai_fallback_var = tk.BooleanVar(value=bool(eng_cfg.fallback_to_local))
+
+        eg = tk.Frame(c_eng, bg=BG_SURFACE)
+        eg.pack(fill=tk.X)
+        eg.columnconfigure(1, weight=1)
+        tk.Label(eg, text="Modo:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).grid(row=0, column=0, sticky="w", pady=2, padx=(0, 6))
+        ttk.Combobox(eg, textvariable=self.engine_mode_var, values=["local", "hybrid", "openai_compat"], state="readonly").grid(row=0, column=1, sticky="ew", pady=2)
+        for r_i, (lbl, var, tip) in enumerate([
+            ("URL OAI:", self.oai_url_var, "Ej.: http://127.0.0.1:1234/v1 o https://integrate.api.nvidia.com/v1"),
+            ("Modelo:", self.oai_model_var, "ID del modelo remoto/local en el endpoint /v1/chat/completions"),
+            ("Var. clave:", self.oai_key_env_var, "Nombre de la variable de entorno que guarda tu API key (nunca se guarda la clave en config.yaml)."),
+        ], start=1):
+            self._make_label_with_info(eg, lbl, tip).grid(row=r_i, column=0, sticky="w", pady=2, padx=(0, 6))
+            self._make_entry(eg, var, font=("Consolas", 8)).grid(row=r_i, column=1, sticky="ew", pady=2, ipady=2)
+        _ModernToggle(c_eng, "Fallback automático a Ollama local", self.oai_fallback_var, bg=BG_SURFACE).pack(anchor="w", pady=(5, 4))
+        self._make_btn(c_eng, "Guardar modo de inferencia", self._save_engine_settings).pack(fill=tk.X)
 
         c_params = self._make_card(
             f,
@@ -2120,6 +2154,41 @@ class JarvisChatWindow:
 
         self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X, pady=(0, 3))
         self._make_btn(c_tts, "🎙 Clonar / Importar mi voz...", self._open_voice_clone_dialog).pack(fill=tk.X)
+
+        # Verificación opcional de identidad vocal (Voice ID estilo OpenUltron, 0 MB extra)
+        sp_cfg = self.app.config.voice.speaker_id
+        c_vid = self._make_card(
+            f,
+            "Verificación de voz (Voice ID · opcional)",
+            info="Compara tu huella vocal local (NumPy/SciPy, 0 MB extra) para ignorar otras voces o la TV. Desactivado por defecto.",
+        )
+        self.speaker_id_var = tk.BooleanVar(value=bool(sp_cfg.enabled))
+        self.speaker_thr_var = tk.DoubleVar(value=float(sp_cfg.threshold))
+        _ModernToggle(
+            c_vid,
+            "Responder solo a mi voz registrada",
+            self.speaker_id_var,
+            command=self._save_speaker_id_settings,
+            bg=BG_SURFACE,
+        ).pack(anchor="w", pady=(0, 4))
+        _ModernSlider(c_vid, self.speaker_thr_var, from_=0.55, to=0.95, resolution=0.02, fmt="Umbral: {:.2f}", bg=BG_SURFACE).pack(
+            fill=tk.X, pady=(0, 4)
+        )
+        self.voice_id_status_lbl = tk.Label(
+            c_vid,
+            text="Huella vocal: registrada ✓" if load_owner_voiceprint() is not None else "Huella vocal: sin registrar",
+            bg=BG_SURFACE,
+            fg=GREEN if load_owner_voiceprint() is not None else FG_MUTED,
+            font=("Segoe UI", 8),
+            anchor="w",
+        )
+        self.voice_id_status_lbl.pack(fill=tk.X, pady=(0, 4))
+        vid_row = tk.Frame(c_vid, bg=BG_SURFACE)
+        vid_row.pack(fill=tk.X)
+        self._make_soft_btn(vid_row, "🎤 Registrar mi voz (5s)", self._enroll_voice_id_async, padx=6, pady=4).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
+        )
+        self._make_btn(vid_row, "Borrar", self._clear_voice_id, padx=8, pady=4).pack(side=tk.RIGHT)
 
         c_io = self._make_card(
             f,
@@ -2417,7 +2486,57 @@ class JarvisChatWindow:
         self._make_entry(hk_grid, self.hk_cancel_var, font=("Consolas", 8)).grid(row=1, column=1, sticky="ew", pady=2, ipady=2)
         self._make_soft_btn(c_hk, "Guardar atajos globales", self._save_hotkeys_settings).pack(fill=tk.X, pady=(6, 0))
 
+        c_tel = self._make_card(
+            f,
+            "Ahorro y rendimiento (OpenJarvis)",
+            info="Trazas locales sin secretos (data/traces.jsonl): latencia, tok/s, energía (Wh) y ahorro estimado frente a APIs cloud.",
+        )
+        self.telemetry_summary_lbl = tk.Label(
+            c_tel,
+            text="Cargando métricas...",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Consolas", 8),
+            justify=tk.LEFT,
+            anchor="w",
+        )
+        self.telemetry_summary_lbl.pack(fill=tk.X, pady=(0, 6))
+        tel_btns = tk.Frame(c_tel, bg=BG_SURFACE)
+        tel_btns.pack(fill=tk.X)
+        self._make_btn(tel_btns, "↻ Actualizar", self._refresh_telemetry_card, padx=8, pady=3).pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3))
+        self._make_btn(tel_btns, "Reiniciar contador", lambda: (clear_traces(), self._refresh_telemetry_card()), padx=8, pady=3).pack(side=tk.RIGHT, padx=(3, 0))
+        self._refresh_telemetry_card()
+
+        c_api = self._make_card(
+            f,
+            "Servidor API local (OpenAI-compatible)",
+            info="Expone /health, /v1/models y /v1/chat/completions (con SSE) SOLO en loopback 127.0.0.1 para evitar exposición de red.",
+        )
+        api_row = tk.Frame(c_api, bg=BG_SURFACE)
+        api_row.pack(fill=tk.X, pady=(0, 4))
+        tk.Label(api_row, text="Puerto:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(0, 6))
+        self.api_port_var = tk.StringVar(value=str(self.app.config.api_server.port))
+        api_port_ent = self._make_entry(api_row, self.api_port_var, font=("Consolas", 8))
+        api_port_ent.configure(width=8)
+        api_port_ent.pack(side=tk.LEFT, ipady=2)
+        self.api_status_lbl = tk.Label(api_row, text="Inactivo", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8, "bold"))
+        self.api_status_lbl.pack(side=tk.RIGHT)
+        self.api_toggle_var = tk.BooleanVar(value=bool(self.app.config.api_server.enabled))
+        _ModernToggle(
+            c_api,
+            "Activar servidor en 127.0.0.1",
+            self.api_toggle_var,
+            command=self._toggle_api_server_ui,
+            bg=BG_SURFACE,
+        ).pack(anchor="w")
+
         c_acts = self._make_card(f, "Acciones rápidas")
+        self._make_soft_btn(
+            c_acts, "🩺 Diagnóstico del sistema (Doctor)...", self._open_doctor_dialog
+        ).pack(fill=tk.X, pady=2)
+        self._make_soft_btn(
+            c_acts, "⏰ Programador de tareas (Cron)...", self._open_scheduler_dialog
+        ).pack(fill=tk.X, pady=2)
         self._make_soft_btn(
             c_acts, "⟳ Buscar e instalar actualizaciones (GitHub)", self._open_updater_dialog
         ).pack(fill=tk.X, pady=2)
@@ -2883,14 +3002,14 @@ class JarvisChatWindow:
             cb.pack()
             cb.bind("<<ComboboxSelected>>", lambda _e: _render_catalog())
 
-        _make_filter_combo("CREADOR", provider_var, ALL_PROVIDERS, 12)
-        _make_filter_combo("PESO MÁX.", size_var, ("Cualquiera", "≤ 2 GB", "≤ 4 GB", "≤ 8 GB", "≤ 12 GB", "≤ 20 GB"), 9)
-        _make_filter_combo("CAPACIDAD", cap_var, ("Todas", "Visión", "Tools", "Código", "Razonamiento", "Solo CPU"), 10)
-        _make_filter_combo("ORDENAR", sort_var, ("Recomendado", "Menor peso", "Mayor capacidad", "Mejor para portátil (CPU)", "Alfabético (A–Z)"), 14)
+        _make_filter_combo("CREADOR", provider_var, ALL_PROVIDERS, 10)
+        _make_filter_combo("PESO MÁX.", size_var, ("Cualquiera", "≤ 2 GB", "≤ 4 GB", "≤ 8 GB", "≤ 12 GB", "≤ 20 GB"), 8)
+        _make_filter_combo("CAPACIDAD", cap_var, ("Todas", "Visión", "Tools", "Código", "Razonamiento", "Solo CPU"), 9)
+        _make_filter_combo("ORDENAR", sort_var, ("Recomendado", "Menor peso", "Mayor capacidad", "Mejor para portátil (CPU)", "Alfabético (A–Z)"), 12)
 
         sgrp = tk.Frame(fbar, bg=BG_CANVAS)
         sgrp.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        tk.Label(sgrp, text="BUSCAR (NOMBRE, USO, HW)", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+        tk.Label(sgrp, text="BUSCAR", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
         sent = self._make_entry(sgrp, search_var, font=("Segoe UI", 8))
         sent.pack(fill=tk.X, ipady=3)
 
@@ -3811,7 +3930,7 @@ class JarvisChatWindow:
                     fg=FG_PRIMARY,
                     font=("Segoe UI", 9, "bold"),
                     justify=tk.LEFT,
-                    wraplength=460,
+                    wraplength=370,
                     anchor="w",
                 ).pack(fill=tk.X, anchor="w")
                 tk.Label(
@@ -3821,7 +3940,7 @@ class JarvisChatWindow:
                     fg=FG_MUTED,
                     font=("Segoe UI", 7),
                     justify=tk.LEFT,
-                    wraplength=460,
+                    wraplength=370,
                     anchor="w",
                 ).pack(fill=tk.X, anchor="w")
 
@@ -5462,6 +5581,279 @@ class JarvisChatWindow:
             self._hotkeys.reload("", can)
         self._log_console(f"✓ Atajos globales guardados: Invocar='{inv}' | Cancelar='{can}' (sincronizado con voz 24/7).", "ok")
 
+    def _auto_calibrate_hw(self) -> None:
+        hw = detect_hardware_profile()
+        cfg = self.app.config
+        cfg.llm.num_ctx = hw.recommended_num_ctx
+        cfg.llm.num_predict = hw.recommended_num_predict
+        cfg.llm.keep_alive = hw.recommended_keep_alive
+        cfg.llm.think = hw.recommended_think
+        cfg.voice.stt.beam_size = hw.recommended_stt_beam
+        save_config(cfg, self.config_path)
+        self.app.llm.config = cfg.llm
+        self.ctx_var.set(str(cfg.llm.num_ctx))
+        self.predict_var.set(str(cfg.llm.num_predict))
+        self.keep_alive_var.set(str(cfg.llm.keep_alive))
+        self.think_var.set(cfg.llm.think)
+        self._log_console(
+            f"⚡ Auto-calibrado para {hw.label}: num_ctx={hw.recommended_num_ctx}, "
+            f"think={hw.recommended_think}, keep_alive={hw.recommended_keep_alive}, "
+            f"modelos sugeridos: {', '.join(hw.recommended_models[:3])}",
+            "ok",
+        )
+
+    def _save_engine_settings(self) -> None:
+        ec = self.app.config.engine
+        ec.mode = self.engine_mode_var.get().strip() or "local"
+        ec.openai_base_url = self.oai_url_var.get().strip()
+        ec.openai_model = self.oai_model_var.get().strip()
+        ec.openai_api_key_env = self.oai_key_env_var.get().strip() or "JARVIS_OPENAI_API_KEY"
+        ec.fallback_to_local = bool(self.oai_fallback_var.get())
+        self.app.llm.engine_config = ec
+        save_config(self.app.config, self.config_path)
+        self._log_console(f"✓ Motor guardado: modo={ec.mode} | fallback_local={ec.fallback_to_local}", "ok")
+
+    def _save_speaker_id_settings(self) -> None:
+        sp = self.app.config.voice.speaker_id
+        sp.enabled = bool(self.speaker_id_var.get())
+        sp.threshold = float(self.speaker_thr_var.get())
+        save_config(self.app.config, self.config_path)
+        self._log_console(f"Voice ID {'activado' if sp.enabled else 'desactivado'} (umbral {sp.threshold:.2f}).", "info")
+
+    def _enroll_voice_id_async(self) -> None:
+        self.voice_id_status_lbl.config(text="Escuchando 5 s... habla normal.", fg=BLUE_INFO)
+
+        def _worker() -> None:
+            try:
+                audio = record_command(
+                    sample_rate=self.app.config.voice.sample_rate,
+                    input_device=self.app.config.voice.input_device,
+                    rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.6),
+                    silence_duration_sec=2.0,
+                    max_duration_sec=6.0,
+                    initial_wait_sec=5.0,
+                )
+                ok, msg = enroll_owner_voiceprint(audio, sample_rate=self.app.config.voice.sample_rate)
+                self.root.after(
+                    0,
+                    lambda: (
+                        self.voice_id_status_lbl.config(text=msg, fg=GREEN if ok else RED),
+                        self._save_speaker_id_settings() if ok else None,
+                    ),
+                )
+            except Exception as exc:
+                self.root.after(0, lambda: self.voice_id_status_lbl.config(text=f"Error: {exc}", fg=RED))
+
+        threading.Thread(target=_worker, name="JarvisEnrollVoiceID", daemon=True).start()
+
+    def _clear_voice_id(self) -> None:
+        clear_owner_voiceprint()
+        self.speaker_id_var.set(False)
+        self._save_speaker_id_settings()
+        self.voice_id_status_lbl.config(text="Huella vocal: sin registrar", fg=FG_MUTED)
+
+    def _refresh_telemetry_card(self) -> None:
+        if not hasattr(self, "telemetry_summary_lbl"):
+            return
+        t = get_telemetry_summary()
+        txt = (
+            f"Turnos: {t.get('turns', 0)} ({t.get('ok_rate_pct', 100)}% OK · {t.get('fast_path_pct', 0)}% vía rápida)\n"
+            f"Latencia media: {t.get('avg_latency_ms', 0)} ms | Vel.: {t.get('avg_tokens_per_sec', 0)} tok/s\n"
+            f"Tokens: {t.get('total_prompt_tokens', 0)} in / {t.get('total_completion_tokens', 0)} out\n"
+            f"Energía: {t.get('total_energy_wh', 0):.4f} Wh ({t.get('power_source', 'est')})\n"
+            f"Ahorro est. vs Cloud: ${t.get('total_saved_usd', 0):.4f} USD"
+        )
+        self.telemetry_summary_lbl.config(text=txt)
+
+    def _toggle_api_server_ui(self) -> None:
+        cfg = self.app.config.api_server
+        try:
+            cfg.port = max(1024, min(65535, int(self.api_port_var.get().strip())))
+        except ValueError:
+            cfg.port = 8765
+            self.api_port_var.set("8765")
+        want_on = bool(self.api_toggle_var.get())
+        cfg.host = "127.0.0.1"
+        cfg.enabled = want_on
+        save_config(self.app.config, self.config_path)
+        if want_on:
+            ok, msg = self.app.start_api_server()
+            self.api_status_lbl.config(text=f"ON :{cfg.port}" if ok else "Error", fg=GREEN if ok else RED)
+            self._log_console(f"Servidor API local: {msg}", "ok" if ok else "err")
+        else:
+            self.app.stop_api_server()
+            self.api_status_lbl.config(text="Inactivo", fg=FG_MUTED)
+            self._log_console("Servidor API local detenido.", "info")
+
+    def _open_doctor_dialog(self) -> None:
+        """Modal interactivo de diagnóstico completo ('Doctor') para portátil CPU y escritorio RTX."""
+        win = _DarkModal(self.root, "Diagnóstico del Sistema (Doctor)", width=760, height=560)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="🩺 Diagnóstico Integral del Sistema (Doctor)", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Verifica hardware (CPU vs RTX GPU), Ollama, voces, STT, puerto API local y postura de seguridad.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="Analizando...", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "↻ Re-analizar", lambda: _run(), padx=10).pack(side=tk.RIGHT, padx=(6, 0))
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        rc = _RoundedCard(body, bg=BG_INPUT, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        rc.pack(fill=tk.BOTH, expand=True)
+        wrap, txt = self._make_scrollable_text(rc.body, bg=BG_INPUT, fg=FG_PRIMARY, font=("Consolas", 9), padx=10, pady=8)
+        wrap.pack(fill=tk.BOTH, expand=True)
+
+        def _run() -> None:
+            st_lbl.config(text="Ejecutando diagnóstico...")
+            def _w() -> None:
+                rep = run_doctor(self.app.config)
+                out = rep.format_text()
+                def _show() -> None:
+                    if not win.winfo_exists():
+                        return
+                    txt.config(state=tk.NORMAL)
+                    txt.delete("1.0", tk.END)
+                    txt.insert("1.0", out)
+                    txt.config(state=tk.DISABLED)
+                    st_lbl.config(
+                        text=f"{rep.ok_count} OK · {rep.warn_count} advertencias · {rep.fail_count} fallos",
+                        fg=GREEN if rep.fail_count == 0 else RED,
+                    )
+                win.after(0, _show)
+            threading.Thread(target=_w, daemon=True).start()
+
+        _run()
+
+    def _open_scheduler_dialog(self) -> None:
+        """Gestor de tareas programadas (Cron) en segundo plano (`data/schedules.json`)."""
+        win = _DarkModal(self.root, "Programador de Tareas (Cron 24/7)", width=800, height=540)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(hdr, text="⏰ Programador de Automatizaciones 24/7", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=16, pady=(10, 2)
+        )
+        tk.Label(
+            hdr,
+            text="Disparadores: 'daily:08:30' (hora diaria) o 'interval:60m' (cada N minutos). Acciones: 'routine:id', 'prompt:texto', 'release_vram', 'health_check'.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        left_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        left_rc.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
+        left = left_rc.body
+        left.configure(width=250)
+        left.pack_propagate(False)
+        s_list = tk.Listbox(left, bg=BG_INPUT, fg=FG_PRIMARY, selectbackground=ACCENT_SOFT, selectforeground=ACCENT_TEXT, relief=tk.FLAT, bd=0, font=("Segoe UI", 9))
+        s_list.pack(fill=tk.BOTH, expand=True, padx=8, pady=(8, 6))
+        lb = tk.Frame(left, bg=BG_SURFACE)
+        lb.pack(fill=tk.X, padx=8, pady=(0, 8))
+
+        right_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        right_rc.pack(side=tk.RIGHT, fill=tk.BOTH, expand=True)
+        right = right_rc.body
+
+        n_var = tk.StringVar()
+        t_var = tk.StringVar()
+        a_var = tk.StringVar()
+        d_var = tk.StringVar()
+        en_var = tk.BooleanVar(value=True)
+        for lbl, v in (
+            ("NOMBRE", n_var),
+            ("DISPARADOR (daily:HH:MM o interval:Nm)", t_var),
+            ("ACCIÓN (routine:id | prompt:... | release_vram | health_check)", a_var),
+            ("DÍAS (mon,tue,wed,thu,fri,sat,sun)", d_var),
+        ):
+            tk.Label(right, text=lbl, bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(8, 1))
+            self._make_entry(right, v, font=("Consolas", 9)).pack(fill=tk.X, padx=12, ipady=3)
+        bot = tk.Frame(right, bg=BG_SURFACE)
+        bot.pack(fill=tk.X, padx=12, pady=12)
+        _ModernToggle(bot, "Tarea activa", en_var, bg=BG_SURFACE).pack(side=tk.LEFT)
+
+        box: dict[str, Any] = {"tasks": load_schedules(), "idx": None}
+
+        def _ref(sel_i: Optional[int] = None) -> None:
+            s_list.delete(0, tk.END)
+            for t in box["tasks"]:
+                s_list.insert(tk.END, f"{'● ' if t.enabled else '○ '}{t.name} ({t.trigger})")
+            if sel_i is not None and 0 <= sel_i < len(box["tasks"]):
+                s_list.selection_set(sel_i)
+
+        def _load(idx: Optional[int]) -> None:
+            box["idx"] = idx
+            if idx is None or idx >= len(box["tasks"]):
+                n_var.set("")
+                t_var.set("daily:08:30")
+                a_var.set("health_check")
+                d_var.set("mon,tue,wed,thu,fri,sat,sun")
+                en_var.set(True)
+                return
+            t = box["tasks"][idx]
+            n_var.set(t.name)
+            t_var.set(t.trigger)
+            a_var.set(t.action)
+            d_var.set(",".join(t.days))
+            en_var.set(t.enabled)
+
+        def _save() -> None:
+            name = n_var.get().strip()
+            if not name:
+                st_lbl.config(text="⚠ Escribe un nombre.", fg=ACCENT)
+                return
+            tid = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "tarea"
+            days = [x.strip().lower()[:3] for x in d_var.get().split(",") if x.strip()] or ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            task = ScheduledTask(id=tid, name=name, trigger=t_var.get().strip() or "daily:09:00", action=a_var.get().strip() or "health_check", days=days, enabled=bool(en_var.get()))
+            if box["idx"] is not None and 0 <= box["idx"] < len(box["tasks"]):
+                task.last_run_iso = box["tasks"][box["idx"]].last_run_iso
+                box["tasks"][box["idx"]] = task
+                sel_i = box["idx"]
+            else:
+                box["tasks"].append(task)
+                sel_i = len(box["tasks"]) - 1
+            save_schedules(box["tasks"])
+            _ref(sel_i)
+            st_lbl.config(text=f"✓ Tarea '{name}' guardada.", fg=GREEN)
+
+        def _del() -> None:
+            idx = box["idx"]
+            if idx is None or idx >= len(box["tasks"]):
+                return
+            nm = box["tasks"][idx].name
+            del box["tasks"][idx]
+            save_schedules(box["tasks"])
+            _ref()
+            _load(None)
+            st_lbl.config(text=f"🗑 Tarea '{nm}' eliminada.", fg=GREEN)
+
+        s_list.bind("<<ListboxSelect>>", lambda _e: s_list.curselection() and _load(s_list.curselection()[0]))
+        self._make_primary_btn(lb, "＋ Nueva", lambda: (s_list.selection_clear(0, tk.END), _load(None))).pack(fill=tk.X, pady=(0, 3))
+        self._make_btn(lb, "🗑 Eliminar", _del, bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d").pack(fill=tk.X)
+        self._make_primary_btn(bot, "💾 Guardar tarea", _save, padx=12, pady=4).pack(side=tk.RIGHT)
+        _ref(0 if box["tasks"] else None)
+        _load(0 if box["tasks"] else None)
+
     def _open_routines_manager_dialog(self) -> None:
         """Gestor completo de rutinas por voz multi-frase (crear, editar, activar/desactivar, eliminar)."""
         win = _DarkModal(self.root, "Gestor de Rutinas por Voz (Multi-frase)", width=820, height=580)
@@ -5507,9 +5899,35 @@ class JarvisChatWindow:
         phrases_txt = tk.Text(right, height=4, bg=BG_INPUT, fg=FG_PRIMARY, insertbackground=ACCENT, relief=tk.FLAT, font=("Segoe UI", 9), padx=8, pady=4, highlightthickness=1, highlightbackground=BORDER)
         phrases_txt.pack(fill=tk.X, padx=12, pady=(0, 5))
 
-        tk.Label(right, text="ACCIONES (UNA POR LÍNEA: release_vram | open_app:SolidWorks | open_url:https://... | close_app:Discord | powershell:...)", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(0, 1))
+        tk.Label(
+            right,
+            text="ACCIONES (release_vram | open_app:X | open_url:... | wait:1.5 | hotkey:ctrl+t | type:texto | powershell:...)",
+            bg=BG_SURFACE,
+            fg=FG_MUTED,
+            font=("Segoe UI", 7, "bold"),
+        ).pack(anchor="w", padx=12, pady=(0, 1))
+        macro_bar = tk.Frame(right, bg=BG_SURFACE)
+        macro_bar.pack(fill=tk.X, padx=12, pady=(0, 3))
         actions_txt = tk.Text(right, height=5, bg=BG_INPUT, fg=FG_PRIMARY, insertbackground=ACCENT, relief=tk.FLAT, font=("Consolas", 8), padx=8, pady=4, highlightthickness=1, highlightbackground=BORDER)
         actions_txt.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 5))
+
+        def _append_macro_step(line: str) -> None:
+            cur = actions_txt.get("1.0", tk.END).strip()
+            if cur:
+                actions_txt.insert(tk.END, "\n" + line)
+            else:
+                actions_txt.insert("1.0", line)
+
+        for lbl_m, step_m in (
+            ("＋ App", "open_app:SolidWorks"),
+            ("＋ URL", "open_url:https://open.spotify.com/"),
+            ("＋ Espera", "wait:1.5"),
+            ("＋ Atajo", "hotkey:ctrl+alt+t"),
+            ("＋ Texto", "type:Hola"),
+            ("＋ VRAM 0", "release_vram"),
+        ):
+            self._make_btn(macro_bar, lbl_m, lambda s=step_m: _append_macro_step(s), padx=6, pady=2).pack(side=tk.LEFT, padx=(0, 3))
+        self._make_soft_btn(macro_bar, "⏰ Programar", self._open_scheduler_dialog, padx=6, pady=2).pack(side=tk.RIGHT)
 
         tk.Label(right, text="RESPUESTA AL EJECUTAR", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w", padx=12, pady=(0, 1))
         reply_var = tk.StringVar()

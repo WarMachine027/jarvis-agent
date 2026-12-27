@@ -7,10 +7,11 @@ import logging
 import re
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
+from jarvis.core.redact import validate_public_url
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -85,17 +86,31 @@ def web_search(query: str, max_results: int = 6) -> ToolResult:
 
 
 def fetch_url(url: str, max_chars: int = 8000) -> ToolResult:
-    """Descarga y extrae texto legible de una URL pública (HTTP/HTTPS)."""
+    """Descarga y extrae texto legible de una URL pública (HTTP/HTTPS) con protección SSRF en cada redirección."""
     u = url.strip()
     if not u.startswith(("http://", "https://")):
         return ToolResult(ok=False, output="La URL debe comenzar con http:// o https://")
+    ok_url, reason = validate_public_url(u, resolve_dns=True)
+    if not ok_url:
+        return ToolResult(ok=False, output=f"URL bloqueada por seguridad SSRF: {reason}")
     try:
-        r = httpx.get(
-            u,
-            headers={"User-Agent": _UA},
-            timeout=15.0,
-            follow_redirects=True,
-        )
+        current = u
+        r = None
+        with httpx.Client(headers={"User-Agent": _UA}, timeout=15.0, follow_redirects=False) as client:
+            for _hop in range(6):
+                r = client.get(current)
+                if r.status_code in (301, 302, 303, 307, 308):
+                    loc = (r.headers.get("location") or "").strip()
+                    if not loc:
+                        break
+                    nxt = urljoin(current, loc)
+                    ok_hop, reason_hop = validate_public_url(nxt, resolve_dns=True)
+                    if not ok_hop:
+                        return ToolResult(ok=False, output=f"Redirección bloqueada por seguridad SSRF: {reason_hop}")
+                    current = nxt
+                    continue
+                break
+        assert r is not None
         r.raise_for_status()
         ctype = r.headers.get("content-type", "").lower()
         text = r.text

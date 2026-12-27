@@ -11,11 +11,16 @@ from typing import Optional
 
 from jarvis.config import PROJECT_ROOT, JarvisConfig, load_config
 from jarvis.core.agent import JarvisAgent
+from jarvis.core.api_server import LocalOpenAIAPIServer
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.memory import MemoryManager, register_memory_tools
+from jarvis.core.redact import RedactingLogFilter
+from jarvis.core.routines import execute_routine, load_routines
 from jarvis.core.safety import ConfirmationGuard, evaluate_confirmation_reply
+from jarvis.core.scheduler import BackgroundScheduler, ScheduledTask
 from jarvis.core.skills import SkillManager, register_skill_tools
 from jarvis.core.state import AgentState, StateManager
+from jarvis.voice.speaker_verify import verify_speaker
 from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
 from jarvis.tools.desktop import register_desktop_tools
 from jarvis.tools.files import register_file_tools
@@ -52,11 +57,13 @@ def setup_logging(config: JarvisConfig, verbose_console: bool = False) -> Path:
         encoding="utf-8",
     )
     fh.setFormatter(fmt)
+    fh.addFilter(RedactingLogFilter())
     root.addHandler(fh)
 
     if verbose_console:
         ch = logging.StreamHandler()
         ch.setFormatter(fmt)
+        ch.addFilter(RedactingLogFilter())
         root.addHandler(ch)
 
     return log_path
@@ -73,8 +80,10 @@ class JarvisApplication:
         self.state = StateManager()
         self.hotkeys: Optional[GlobalHotkeyManager] = None
 
-        # 1. Cliente LLM local (Ollama + Gemma 4)
-        self.llm = LocalLLMClient(config.llm)
+        # 1. Cliente LLM multi-backend (Ollama local por defecto + OpenAI-compatible híbrido opcional)
+        self.llm = LocalLLMClient(config.llm, engine_config=config.engine)
+        self.api_server: Optional[LocalOpenAIAPIServer] = None
+        self.scheduler = BackgroundScheduler(on_execute=self._run_scheduled_task)
 
         # 2. Guardia de seguridad (callback conectado según modo voz o CLI)
         self.safety = ConfirmationGuard(
@@ -159,6 +168,9 @@ class JarvisApplication:
             self.config = fresh
             self.agent.config = fresh
             self.llm.config = fresh.llm
+            self.llm.engine_config = fresh.engine
+            if self.stt is not None:
+                self.stt.assistant_name = fresh.identity.name
             if self.tts is not None:
                 self.tts.config = fresh.voice.tts
                 self.tts.output_device = fresh.voice.output_device
@@ -228,11 +240,57 @@ class JarvisApplication:
     def _release_vram_now(self) -> None:
         threading.Thread(target=self.llm.unload_vram, name="JarvisUnloadVRAM", daemon=True).start()
 
+    def _run_scheduled_task(self, task: ScheduledTask) -> None:
+        """Ejecuta una tarea del programador (rutina cero-LLM, prompt, release_vram o health_check)."""
+        act = (task.action or "").strip()
+        if act == "release_vram":
+            self._release_vram_now()
+            return
+        if act == "health_check":
+            from jarvis.core.doctor import run_doctor
+
+            rep = run_doctor(self.config)
+            logger.info("Chequeo programado: %d OK, %d warn, %d fail", rep.ok_count, rep.warn_count, rep.fail_count)
+            return
+        if act.startswith("routine:"):
+            target = act.split(":", 1)[1].strip().lower()
+            for r in load_routines():
+                if r.id.lower() == target or r.name.lower() == target:
+                    execute_routine(r, self.registry, self.state, lambda _k, _p: None)
+                    return
+            logger.warning("Rutina programada no encontrada: %s", target)
+            return
+        if act.startswith("prompt:"):
+            prompt_txt = act.split(":", 1)[1].strip()
+            if prompt_txt:
+                reply = self.agent.run(prompt_txt)
+                logger.info("Respuesta de tarea programada '%s': %s", task.name, reply[:200])
+                if self.tts is not None and not getattr(self.config.ui, "silent_mode", False) and reply:
+                    self.tts.speak(reply)
+
+    def start_api_server(self) -> tuple[bool, str]:
+        cfg = self.config.api_server
+        if self.api_server is not None and self.api_server.is_running:
+            return True, f"Ya activo en {self.api_server.base_url}"
+        self.api_server = LocalOpenAIAPIServer(
+            app=self,
+            host=cfg.host,
+            port=cfg.port,
+            api_key_env=cfg.api_key_env,
+        )
+        return self.api_server.start()
+
+    def stop_api_server(self) -> None:
+        if self.api_server is not None:
+            self.api_server.stop()
+            self.api_server = None
+
     def _init_voice_stack(self) -> None:
         self.stt = LocalSTT(
             config=self.config.voice.stt,
             language=self.config.voice.language,
             download_root=self.config.resolve_path("models/whisper"),
+            assistant_name=self.config.identity.name,
         )
         self.tts = LocalTTS(
             config=self.config.voice.tts,
@@ -378,6 +436,14 @@ class JarvisApplication:
                         logger.info("No se detectó comando tras wake word.")
                         continue
 
+                    # Verificación opcional de identidad vocal (Voice ID opt-in)
+                    sp_cfg = getattr(self.config.voice, "speaker_id", None)
+                    if sp_cfg and sp_cfg.enabled:
+                        ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
+                        if not ok_spk:
+                            logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f)", sim, sp_cfg.threshold)
+                            continue
+
                     self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
                     command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
                 else:
@@ -416,6 +482,9 @@ class JarvisApplication:
 
     def shutdown(self) -> None:
         self.state.request_stop()
+        if hasattr(self, "scheduler") and self.scheduler is not None:
+            self.scheduler.stop()
+        self.stop_api_server()
         if self.hotkeys is not None:
             self.hotkeys.stop()
         self._heartbeat.stop()
@@ -429,6 +498,10 @@ class JarvisApplication:
 
     def run_voice_tray(self, use_tray: bool = True) -> None:
         log_path = setup_logging(self.config, verbose_console=not use_tray)
+        if getattr(self.config, "scheduler", None) and self.config.scheduler.enabled:
+            self.scheduler.start()
+        if getattr(self.config, "api_server", None) and self.config.api_server.enabled:
+            self.start_api_server()
         self._voice_thread = threading.Thread(target=self._voice_loop, name="JarvisVoiceLoop", daemon=True)
         self._voice_thread.start()
 

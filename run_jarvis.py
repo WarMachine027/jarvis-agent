@@ -83,6 +83,9 @@ def main() -> int:
         help="Abrir Microsoft Edge con el perfil persistente de Jarvis para iniciar sesión en webmail y tiendas",
     )
     parser.add_argument("--list-mics", action="store_true", help="Listar micrófonos y salidas de audio disponibles")
+    parser.add_argument("--doctor", action="store_true", help="Ejecutar diagnóstico completo del sistema y hardware")
+    parser.add_argument("--serve", action="store_true", help="Iniciar servidor HTTP local OpenAI-compatible en 127.0.0.1")
+    parser.add_argument("--port", type=int, default=None, help="Puerto opcional para --serve (predeterminado 8765)")
     args = parser.parse_args()
 
     if args.list_mics:
@@ -98,7 +101,30 @@ def main() -> int:
         return 0
 
     config = load_config(args.config)
+    if args.doctor:
+        from jarvis.core.doctor import run_doctor
+
+        print(run_doctor(config).format_text())
+        return 0
+
     app = JarvisApplication(config=config, cli_mode=args.cli, config_path=args.config)
+
+    if args.serve:
+        import time
+
+        if args.port:
+            app.config.api_server.port = args.port
+        ok, msg = app.start_api_server()
+        print(f"Servidor API local OpenAI-compatible: {msg}")
+        if not ok:
+            return 1
+        print("Endpoints: /health | /v1/models | /v1/chat/completions (Ctrl+C para detener)")
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            app.shutdown()
+        return 0
 
     if args.setup_browser:
         app.run_setup_browser()

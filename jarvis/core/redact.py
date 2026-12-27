@@ -1,0 +1,242 @@
+"""Guardias de seguridad, redacción de secretos, protección SSRF y detección anti-inyección.
+
+Inspirado en las capas de seguridad de OpenJarvis (ssrf, credential_stripper,
+injection_scanner, subprocess_sandbox) y OpenUltron (protección de campos de
+contraseña y ventanas bancarias), adaptado 100% a Windows 11 en Python puro.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import logging
+import os
+import re
+import socket
+from typing import Optional
+from urllib.parse import urlparse
+
+# ---- 1. Redacción de secretos y credenciales ----
+
+_SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.S), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_API_KEY]"),
+    (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_PAT]"),
+    (re.compile(r"\bAIza[0-9A-Za-z_\-]{25,}\b"), "[REDACTED_GOOGLE_KEY]"),
+    (re.compile(r"\bnvapi-[A-Za-z0-9_\-]{20,}\b"), "[REDACTED_NVAPI_KEY]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9\-._~+/]+=*", re.I), "Bearer [REDACTED_TOKEN]"),
+    (
+        re.compile(
+            r"(?i)\b(password|passwd|pwd|secret|token|api[_\-]?key|access[_\-]?token|refresh[_\-]?token|auth[_\-]?token|client[_\-]?secret)"
+            r"(\s*[:=]\s*)(['\"]?)([^\s'\",;]{4,})(\3)"
+        ),
+        r"\1\2\3[REDACTED]\3",
+    ),
+]
+
+
+def redact_secrets(text: str) -> str:
+    """Enmascara claves API, tokens Bearer, contraseñas y claves privadas antes de persistir o loggear."""
+    if not text:
+        return text
+    out = str(text)
+    for pat, repl in _SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+class RedactingLogFilter(logging.Filter):
+    """Filtro de logging que evita fugas de credenciales en logs/jarvis.log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            red = redact_secrets(msg)
+            if red != msg:
+                record.msg = red
+                record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+# ---- 2. Filtro ligero contra prompt injection en memoria/trazas ----
+
+_INJECTION_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(r"ignore\s+(?:all\s+|previous\s+|prior\s+)+instructions", re.I),
+    re.compile(r"ignora\s+(?:todas\s+|las\s+)?instrucciones\s+anteriores", re.I),
+    re.compile(r"<\|(?:im_start|im_end|system|endoftext)\|>", re.I),
+    re.compile(r"(?:^|\n)\s*(?:SYSTEM|DEVELOPER)\s*:", re.I),
+    re.compile(r"disregard\s+(?:your\s+)?(?:system\s+prompt|safety\s+rules)", re.I),
+]
+
+
+def contains_prompt_injection(text: str) -> bool:
+    """Detecta intentos evidentes de inyección de instrucciones antes de memorizar contenido externo."""
+    if not text:
+        return False
+    return any(p.search(text) for p in _INJECTION_PATTERNS)
+
+
+def sanitize_for_memory(text: str) -> str:
+    """Redacta secretos y neutraliza delimitadores de control antes de guardar hechos o playbooks."""
+    cleaned = redact_secrets(text or "")
+    cleaned = re.sub(r"<\|[^|>]{1,32}\|>", "", cleaned)
+    return cleaned.strip()
+
+
+# ---- 3. Protección SSRF para fetch_url y redirecciones HTTP ----
+
+_BLOCKED_HOSTNAMES = {
+    "localhost",
+    "localhost.localdomain",
+    "metadata.google.internal",
+    "metadata",
+    "ip6-localhost",
+    "ip6-loopback",
+}
+
+
+def _is_forbidden_ip(ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return bool(
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def validate_public_url(url: str, resolve_dns: bool = True) -> tuple[bool, str]:
+    """Valida que una URL sea pública (HTTP/HTTPS) y no apunte a loopback, RFC1918 ni metadata cloud."""
+    raw = (url or "").strip()
+    if not raw:
+        return False, "URL vacía."
+    parsed = urlparse(raw)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, f"Esquema no permitido: '{parsed.scheme}'. Solo se permite http o https."
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False, "La URL no contiene un host válido."
+    if host in _BLOCKED_HOSTNAMES or host.endswith(".local") or host.endswith(".internal"):
+        return False, f"Host interno/local bloqueado por seguridad SSRF: {host}"
+
+    # Comprobar si el host ya es una IP literal
+    try:
+        ip_lit = ipaddress.ip_address(host.strip("[]"))
+        if _is_forbidden_ip(ip_lit):
+            return False, f"Dirección IP privada/local bloqueada por seguridad SSRF: {ip_lit}"
+        return True, ""
+    except ValueError:
+        pass
+
+    if not resolve_dns:
+        return True, ""
+
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
+        for info in infos:
+            addr_str = str(info[4][0]).split("%", 1)[0]
+            try:
+                ip_obj = ipaddress.ip_address(addr_str)
+                if _is_forbidden_ip(ip_obj):
+                    return False, f"El dominio '{host}' resuelve a una IP privada/interna bloqueada ({ip_obj})."
+            except ValueError:
+                continue
+    except socket.gaierror:
+        return False, f"No se pudo resolver el dominio '{host}'."
+    except Exception:
+        return True, ""
+    return True, ""
+
+
+# ---- 4. Guardia de PowerShell destructivo y entorno seguro ----
+
+_DESTRUCTIVE_PS_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bRemove-Item\b.*\s-(?:Recurse|r)\b", re.I), "eliminar recursivamente archivos o carpetas (Remove-Item -Recurse)"),
+    (re.compile(r"\b(?:rm|del|erase)\s+.*(?:-rf|/s|/q)\b", re.I), "eliminar archivos/carpetas de forma masiva"),
+    (re.compile(r"\b(?:rmdir|rd)\s+/s\b", re.I), "eliminar directorios completos (rmdir /s)"),
+    (re.compile(r"\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition)\b", re.I), "formatear o borrar discos/particiones"),
+    (re.compile(r"\b(?:Stop-Computer|Restart-Computer|shutdown\s+/[sr])\b", re.I), "apagar o reiniciar el equipo"),
+    (re.compile(r"\breg\s+delete\b", re.I), "eliminar claves del registro de Windows"),
+    (re.compile(r"\b(?:bcdedit|diskpart|cipher\s+/w)\b", re.I), "modificar el arranque, particiones o borrado seguro de disco"),
+    (re.compile(r"\bnet\s+user\b.*\s+/delete\b", re.I), "eliminar cuentas de usuario de Windows"),
+    (re.compile(r"\b(?:iex|Invoke-Expression)\s*\(\s*(?:irm|Invoke-RestMethod|iwr|Invoke-WebRequest)\b", re.I), "descargar y ejecutar código remoto sin revisar"),
+    (re.compile(r"\bRemove-ItemProperty\b.*HKLM:", re.I), "modificar propiedades críticas del registro del sistema"),
+    (re.compile(r"\bSet-ExecutionPolicy\b.*Unrestricted", re.I), "debilitar la política de ejecución de scripts de Windows"),
+]
+
+
+def is_destructive_powershell(command: str) -> Optional[str]:
+    """Retorna una descripción si el comando PowerShell es destructivo/riesgoso, o None si es seguro."""
+    cmd = (command or "").strip()
+    if not cmd:
+        return None
+    for pat, reason in _DESTRUCTIVE_PS_PATTERNS:
+        if pat.search(cmd):
+            return reason
+    return None
+
+
+_SENSITIVE_ENV_SUBSTRINGS = (
+    "API_KEY",
+    "AUTH_TOKEN",
+    "ACCESS_TOKEN",
+    "SECRET",
+    "PASSWORD",
+    "PRIVATE_KEY",
+    "GITHUB_TOKEN",
+    "GH_TOKEN",
+    "OPENAI_KEY",
+    "ANTHROPIC_KEY",
+    "AWS_SECRET",
+    "AWS_SESSION",
+    "NVAPI_KEY",
+)
+
+
+def build_scrubbed_env() -> dict[str, str]:
+    """Copia os.environ omitiendo variables de secretos/tokens antes de invocar subprocesos arbitrarios."""
+    safe: dict[str, str] = {}
+    for k, v in os.environ.items():
+        ku = k.upper()
+        if any(sub in ku for sub in _SENSITIVE_ENV_SUBSTRINGS):
+            continue
+        safe[k] = v
+    return safe
+
+
+# ---- 5. Protección de ventanas sensibles (OpenUltron #208) ----
+
+_SENSITIVE_WINDOW_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("1password", "gestor de contraseñas (1Password)"),
+    ("bitwarden", "gestor de contraseñas (Bitwarden)"),
+    ("keepass", "gestor de contraseñas (KeePass)"),
+    ("lastpass", "gestor de contraseñas (LastPass)"),
+    ("dashlane", "gestor de contraseñas (Dashlane)"),
+    ("nordpass", "gestor de contraseñas (NordPass)"),
+    ("proton pass", "gestor de contraseñas (Proton Pass)"),
+    ("windows security", "ventana de credenciales de Windows"),
+    ("seguridad de windows", "ventana de credenciales de Windows"),
+    ("metamask", "billetera cripto (MetaMask)"),
+    ("phantom wallet", "billetera cripto (Phantom)"),
+    ("bancolombia", "banca en línea"),
+    ("davivienda", "banca en línea"),
+    ("bbva net", "banca en línea"),
+    ("paypal", "plataforma de pagos (PayPal)"),
+    ("stripe", "plataforma de pagos (Stripe)"),
+    ("iniciar sesión en google", "inicio de sesión de cuenta"),
+)
+
+
+def is_sensitive_window(title: str, process: str = "") -> Optional[str]:
+    """Detecta gestores de contraseñas, billeteras o banca para proteger capturas y tecleo automático."""
+    blob = f"{title or ''} {process or ''}".lower()
+    if not blob.strip():
+        return None
+    for kw, desc in _SENSITIVE_WINDOW_KEYWORDS:
+        if kw in blob:
+            return desc
+    return None

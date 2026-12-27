@@ -19,6 +19,36 @@ Agente de voz y panel **Asistente de IA Local** completamente local para Windows
 
 ---
 
+### Solución rápida de problemas y diagnóstico automático (`--doctor`)
+
+Puedes auditar tu hardware (portátil CPU vs escritorio GPU RTX 5070), Ollama, modelos, audio, voces, STT, seguridad y puerto local en cualquier momento:
+
+```powershell
+.\.venv\Scripts\python.exe run_jarvis.py --doctor
+```
+
+También puedes iniciar el **Servidor API local compatible con OpenAI** (estrictamente en `127.0.0.1`, con `/health`, `/v1/models`, `/v1/chat/completions` y SSE streaming):
+
+```powershell
+.\.venv\Scripts\python.exe run_jarvis.py --serve --port 8765
+```
+
+### Arquitectura de nivel OpenJarvis / OpenUltron (100% Python, cero Node/Rust/Docker)
+
+- **Seguridad y privacidad reforzadas (`jarvis/core/redact.py`):**
+  - Redacción automática de API keys, tokens `Bearer` y contraseñas en logs, `data/command_history.jsonl`, `data/traces.jsonl` y memoria.
+  - Protección **SSRF** en `fetch_url` validando IPs privadas, loopback, metadata y **cada salto de redirección**.
+  - Filtro anti-inyección antes de persistir hechos/playbooks y limpieza de variables sensibles en `run_powershell`.
+  - Confirmación obligatoria en comandos PowerShell destructivos (`Remove-Item -Recurse`, `Format-Volume`, `reg delete`, etc.).
+  - Privacidad en modo escritorio: ocultación automática de capturas y bloqueo de escritura en gestores de contraseñas y banca.
+- **Motor multi-backend e híbrido (`jarvis/core/engine.py`):** Ollama local por defecto + soporte opcional OpenAI-compatible (llama.cpp, LM Studio, vLLM, SGLang, NVIDIA NIM, OpenRouter) con **respaldo automático a Ollama local** si falla la red o una cuota.
+- **Telemetría, energía y ahorro (`jarvis/core/telemetry.py`):** latencia, tok/s, Wh (`nvidia-smi` en RTX 5070 o TDP estimado en CPU) y ahorro estimado frente a APIs cloud.
+- **Programador 24/7 (`jarvis/core/scheduler.py`):** automatizaciones `daily:HH:MM` e `interval:Nm` en `data/schedules.json`.
+- **Voice ID local opcional (`jarvis/voice/speaker_verify.py`):** huella espectral NumPy/SciPy (0 MB extra, desactivada por defecto).
+- **Rutinas multi-frase y macros cero-LLM:** pasos `open_app`, `open_url`, `wait`, `hotkey`, `type`, `release_vram`, `powershell`.
+
+---
+
 ## 1. Requisitos previos
 
 - **Sistema Operativo:** Windows 11 (64 bits).

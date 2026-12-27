@@ -70,6 +70,11 @@ class TTSConfig(BaseModel):
     volume: float = 1.0
 
 
+class SpeakerIDConfig(BaseModel):
+    enabled: bool = False
+    threshold: float = 0.78
+
+
 class VoiceConfig(BaseModel):
     language: str = "es"
     input_device: Optional[int] = None
@@ -78,6 +83,31 @@ class VoiceConfig(BaseModel):
     wake_word: WakeWordConfig = Field(default_factory=WakeWordConfig)
     stt: STTConfig = Field(default_factory=STTConfig)
     tts: TTSConfig = Field(default_factory=TTSConfig)
+    speaker_id: SpeakerIDConfig = Field(default_factory=SpeakerIDConfig)
+
+
+class EngineConfig(BaseModel):
+    mode: str = "local"  # "local" | "hybrid" | "openai_compat"
+    provider: str = "ollama"  # "ollama" | "openai_compat"
+    openai_base_url: str = ""
+    openai_model: str = ""
+    openai_api_key_env: str = "JARVIS_OPENAI_API_KEY"
+    fallback_to_local: bool = True
+
+
+class APIServerConfig(BaseModel):
+    enabled: bool = False
+    host: str = "127.0.0.1"
+    port: int = 8765
+    api_key_env: str = "JARVIS_API_KEY"
+
+
+class SchedulerConfig(BaseModel):
+    enabled: bool = True
+
+
+class TelemetryConfig(BaseModel):
+    enabled: bool = True
 
 
 class BrowserConfig(BaseModel):
@@ -183,11 +213,15 @@ class JarvisConfig(BaseModel):
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     theme: ThemeConfig = Field(default_factory=ThemeConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
+    engine: EngineConfig = Field(default_factory=EngineConfig)
     voice: VoiceConfig = Field(default_factory=VoiceConfig)
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     safety: SafetyConfig = Field(default_factory=SafetyConfig)
     skills: SkillsConfig = Field(default_factory=SkillsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
+    api_server: APIServerConfig = Field(default_factory=APIServerConfig)
+    scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
+    telemetry: TelemetryConfig = Field(default_factory=TelemetryConfig)
     ui: UIConfig = Field(default_factory=UIConfig)
     logging: LoggingConfig = Field(default_factory=LoggingConfig)
 

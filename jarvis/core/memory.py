@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from jarvis.core.redact import contains_prompt_injection, sanitize_for_memory
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -62,13 +63,19 @@ class MemoryManager:
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     def remember_fact(self, category: str, fact: str) -> ToolResult:
+        raw_fact = (fact or "").strip()
+        if contains_prompt_injection(raw_fact):
+            return ToolResult(ok=False, output="Hecho rechazado por contener instrucciones de control sospechosas (anti-inyección).")
+        clean_fact = sanitize_for_memory(raw_fact)
+        if not clean_fact:
+            return ToolResult(ok=False, output="El hecho está vacío tras sanitizar.")
         facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
         entry = {
-            "category": category.strip() or "general",
-            "fact": fact.strip(),
+            "category": (category or "").strip() or "general",
+            "fact": clean_fact,
             "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         }
-        # Evitar duplicados exactos
+        # Evitar duplicados exactos (o actualizar si ya existe una versión previa con misma clave)
         if not any(f.get("fact", "").lower() == entry["fact"].lower() for f in facts):
             facts.append(entry)
             self._save_json(self.facts_file, facts[-200:])
@@ -78,15 +85,18 @@ class MemoryManager:
 
     def save_app_playbook(self, app_name: str, task: str, steps: str) -> ToolResult:
         """Guarda un procedimiento aprendido sobre cómo usar una app para reutilizarlo en el futuro."""
+        if contains_prompt_injection(steps or ""):
+            return ToolResult(ok=False, output="Procedimiento rechazado por contener instrucciones de control sospechosas.")
         playbooks: list[dict[str, str]] = self._load_json(self.playbooks_file, [])
-        key_app = app_name.strip()
-        key_task = task.strip()
+        key_app = sanitize_for_memory(app_name)
+        key_task = sanitize_for_memory(task)
+        clean_steps = sanitize_for_memory(steps)
         now = datetime.now().strftime("%Y-%m-%d %H:%M")
 
         updated = False
         for pb in playbooks:
             if pb.get("app", "").lower() == key_app.lower() and pb.get("task", "").lower() == key_task.lower():
-                pb["steps"] = steps.strip()
+                pb["steps"] = clean_steps
                 pb["updated_at"] = now
                 updated = True
                 break
@@ -95,7 +105,7 @@ class MemoryManager:
                 {
                     "app": key_app,
                     "task": key_task,
-                    "steps": steps.strip(),
+                    "steps": clean_steps,
                     "updated_at": now,
                 }
             )

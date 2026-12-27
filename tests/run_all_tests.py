@@ -8,7 +8,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from tests import test_automation, test_llm_tools, test_voice_pipeline
+from tests import test_automation, test_llm_tools, test_openjarvis_upgrades, test_voice_pipeline
 
 
 def main() -> int:
@@ -16,6 +16,7 @@ def main() -> int:
         ("Pipeline de Voz (Mic / Piper TTS / Whisper STT / WakeWord)", test_voice_pipeline.run_tests),
         ("Modelo Local (Ollama Gemma 4 E4B / Tool Calling / Visión)", test_llm_tools.run_tests),
         ("Automatización (Windows / UIA / Edge Persistente / Seguridad / Tray)", test_automation.run_tests),
+        ("Mejoras OpenJarvis / OpenUltron (Seguridad / SSRF / API / Telemetría / Doctor / VoiceID)", test_openjarvis_upgrades.run_tests),
     ]
 
     all_ok = True

@@ -6,6 +6,7 @@ import base64
 import logging
 import re
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -18,6 +19,7 @@ from jarvis.core.memory import MemoryManager
 from jarvis.core.routines import execute_routine, match_routine
 from jarvis.core.skills import SkillManager
 from jarvis.core.state import AgentState, StateManager
+from jarvis.core.telemetry import record_trace
 from jarvis.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -519,12 +521,7 @@ class JarvisAgent:
         if not user_text and not att_paths:
             return ""
         self.cancel_event.clear()
-
-        # Auto-aprendizaje general: si el usuario enseña un hecho, regla, ruta o enlace, guardarlo SIEMPRE de inmediato
-        if not att_paths:
-            learned = _auto_learn_from_user_message(user_text, self.memory)
-            if learned:
-                _emit("tool_result", {"name": "memoria_profunda", "ok": True, "preview": f"Guardado: {learned[:140]}"})
+        turn_t0 = time.monotonic()
 
         def _emit(kind: str, payload: dict[str, Any]) -> None:
             if on_event is not None:
@@ -532,6 +529,12 @@ class JarvisAgent:
                     on_event(kind, payload)
                 except Exception:
                     pass
+
+        # Auto-aprendizaje general: si el usuario enseña un hecho, regla, ruta o enlace, guardarlo SIEMPRE de inmediato
+        if not att_paths:
+            learned = _auto_learn_from_user_message(user_text, self.memory)
+            if learned:
+                _emit("tool_result", {"name": "memoria_profunda", "ok": True, "preview": f"Guardado: {learned[:140]}"})
 
         caps = self.llm.get_capabilities()
         images_b64: list[str] = []
@@ -562,6 +565,15 @@ class JarvisAgent:
 
                 fast_reply = _try_fast_direct_action(user_text, self.tools, self.state, _emit_and_log, memory=self.memory)
                 if fast_reply is not None:
+                    if getattr(getattr(self.config, "telemetry", None), "enabled", True):
+                        record_trace(
+                            model="fast_path",
+                            backend="fast_path",
+                            latency_ms=(time.monotonic() - turn_t0) * 1000.0,
+                            ok=True,
+                            fast_path=True,
+                            query_preview=user_text,
+                        )
                     self.history.append({"role": "user", "content": history_user_text})
                     self.history.append({"role": "assistant", "content": fast_reply})
                     if len(self.history) > self._max_history_turns * 2:
@@ -597,6 +609,12 @@ class JarvisAgent:
 
         empty_retries = 0
         had_tool_calls = False
+        total_p_tok = 0
+        total_c_tok = 0
+        last_backend = "ollama"
+        last_model_used = self.config.llm.model
+        tools_used_names: list[str] = []
+        turn_ok = True
 
         try:
             for step in range(1, max_steps + 1):
@@ -619,8 +637,16 @@ class JarvisAgent:
                     else:
                         resp = self.llm.chat(messages=messages, tools=tool_schemas)
                 except Exception as exc:
+                    turn_ok = False
                     logger.exception("Fallo al consultar el modelo local Ollama")
                     return f"Tuve un problema al comunicarme con el modelo local: {exc}"
+
+                total_p_tok += int(getattr(resp, "prompt_tokens", 0) or 0)
+                total_c_tok += int(getattr(resp, "completion_tokens", 0) or 0)
+                if getattr(resp, "backend", ""):
+                    last_backend = resp.backend
+                if getattr(resp, "model_used", ""):
+                    last_model_used = resp.model_used
 
                 if self.cancel_event.is_set():
                     final_reply = (resp.content or "").strip() or "Operación cancelada."
@@ -679,6 +705,7 @@ class JarvisAgent:
                 pending_images: list[str] = []
 
                 for tc in resp.tool_calls:
+                    tools_used_names.append(tc.name)
                     self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
                     _emit("tool_call", {"name": tc.name, "arguments": tc.arguments})
                     result = self.tools.execute(tc.name, tc.arguments)
@@ -731,6 +758,18 @@ class JarvisAgent:
                     "Puedes decirme si deseas que continúe desde donde quedé."
                 )
         finally:
+            if getattr(getattr(self.config, "telemetry", None), "enabled", True):
+                record_trace(
+                    model=last_model_used,
+                    backend=last_backend,
+                    latency_ms=(time.monotonic() - turn_t0) * 1000.0,
+                    prompt_tokens=total_p_tok,
+                    completion_tokens=total_c_tok,
+                    tools_used=tools_used_names,
+                    ok=turn_ok and not self.cancel_event.is_set(),
+                    fast_path=False,
+                    query_preview=history_user_text,
+                )
             # Garantizar que el estado (y el audio ThinkingHeartbeat) siempre se detengan al terminar o fallar
             if not self.state.should_stop and self.state.state in (AgentState.THINKING, AgentState.EXECUTING):
                 next_state = AgentState.PAUSED if self.state.is_paused else AgentState.LISTENING

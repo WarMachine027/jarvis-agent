@@ -21,10 +21,17 @@ logger = logging.getLogger(__name__)
 class LocalSTT:
     """Transcribe audio PCM a texto en español sin ninguna llamada a la nube."""
 
-    def __init__(self, config: STTConfig, language: str = "es", download_root: Optional[Path] = None) -> None:
+    def __init__(
+        self,
+        config: STTConfig,
+        language: str = "es",
+        download_root: Optional[Path] = None,
+        assistant_name: str = "Jarvis",
+    ) -> None:
         self.config = config
         self.language = language
         self.download_root = str(download_root) if download_root else None
+        self.assistant_name = (assistant_name or "Jarvis").strip()
         self._model: Optional[WhisperModel] = None
 
     def load(self) -> None:
@@ -72,11 +79,11 @@ class LocalSTT:
         assert self._model is not None
 
         audio_f32 = audio_int16.astype(np.float32) / 32768.0
-        prompt = initial_prompt or (
-            "Jarvis. Comandos de voz en español para Windows: Jarvis, abre SolidWorks, abre Spotify, "
-            "abre Microsoft Edge, abre la calculadora, cierra, busca, compara precios, "
-            "añade al carrito, lee mis correos, envía un correo, sí confirma, cancela."
-        )
+        # Prompt mínimo y dinámico con el nombre real del asistente (evita alucinaciones tipo OpenUltron #111)
+        prompt = initial_prompt
+        if prompt is None:
+            name = (self.assistant_name or "Jarvis").strip()
+            prompt = f"{name}. Comandos en español para Windows."
 
         # No aplicamos VAD agresivo sobre comandos ya recortados para no mutilar la primera palabra ("Abre...")
         segments, _info = self._model.transcribe(

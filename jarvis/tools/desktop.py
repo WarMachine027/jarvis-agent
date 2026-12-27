@@ -24,6 +24,7 @@ import pyperclip
 import win32gui
 from PIL import Image, ImageDraw, ImageFont
 
+from jarvis.core.redact import is_sensitive_window
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.windows_apps import _enum_visible_windows, focus_window, open_app
 
@@ -212,6 +213,24 @@ def desktop_screenshot(window_title: str = "", show_grid: bool = True) -> ToolRe
         except Exception:
             pass
 
+        # Privacidad estilo OpenUltron #208: ocultar contenido si la ventana activa es un gestor de contraseñas / banca
+        sens_reason = is_sensitive_window(active_title)
+        privacy_note = ""
+        if sens_reason:
+            draw_p = ImageDraw.Draw(img)
+            draw_p.rectangle([(0, 0), img.size], fill=(15, 18, 26))
+            try:
+                f_p = ImageFont.truetype("segoeui.ttf", 26)
+            except Exception:
+                f_p = ImageFont.load_default()
+            draw_p.text(
+                (40, max(40, img.size[1] // 2 - 20)),
+                f"Captura ocultada por privacidad ({sens_reason})",
+                fill=(248, 113, 113),
+                font=f_p,
+            )
+            privacy_note = f"Contenido ocultado automáticamente por seguridad ({sens_reason})."
+
         out_dir = Path(tempfile.gettempdir()) / "jarvis_screenshots"
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"screen_{int(time.time() * 1000)}.jpg"
@@ -220,14 +239,21 @@ def desktop_screenshot(window_title: str = "", show_grid: bool = True) -> ToolRe
         return ToolResult(
             ok=True,
             output={
-                "message": "Captura de pantalla lista con cuadrícula de píxeles reales (cada 200 px)."
-                if show_grid
-                else "Captura de pantalla limpia lista para leer texto e interfaz.",
+                "message": privacy_note
+                or (
+                    "Captura de pantalla lista con cuadrícula de píxeles reales (cada 200 px)."
+                    if show_grid
+                    else "Captura de pantalla limpia lista para leer texto e interfaz."
+                ),
                 "active_window": active_title,
+                "privacy_redacted": bool(sens_reason),
                 "screen_resolution": {"width": orig_w, "height": orig_h},
-                "note": "Usa los números amarillos de la cuadrícula como coordenadas (x, y) exactas para desktop_click."
-                if show_grid
-                else "Lee directamente el contenido visible. Si necesitas el texto literal exacto, usa desktop_read_screen_ocr.",
+                "note": privacy_note
+                or (
+                    "Usa los números amarillos de la cuadrícula como coordenadas (x, y) exactas para desktop_click."
+                    if show_grid
+                    else "Lee directamente el contenido visible. Si necesitas el texto literal exacto, usa desktop_read_screen_ocr."
+                ),
             },
             image_path=str(out_path),
             requires_followup_vision=True,
@@ -495,8 +521,19 @@ def desktop_click(
 
 
 def desktop_type(text: str, press_enter: bool = False) -> ToolResult:
-    """Escribe texto en el campo enfocado soportando acentos, ñ y símbolos del español."""
+    """Escribe texto en el campo enfocado soportando acentos, ñ y símbolos del español (con guardia de ventanas sensibles)."""
     try:
+        active_title = ""
+        try:
+            active_title = win32gui.GetWindowText(win32gui.GetForegroundWindow())
+        except Exception:
+            pass
+        sens = is_sensitive_window(active_title)
+        if sens:
+            return ToolResult(
+                ok=False,
+                output=f"Escritura automática bloqueada por seguridad en ventana sensible ({sens}: '{active_title}').",
+            )
         try:
             prev_clip = pyperclip.paste()
         except Exception:
