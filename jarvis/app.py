@@ -28,6 +28,7 @@ from jarvis.ui.pilot_hud import PilotSafetyMonitor, set_global_pilot_monitor
 from jarvis.voice.speaker_verify import verify_speaker
 from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
 from jarvis.tools.desktop import register_desktop_tools
+from jarvis.tools.engineering_utils import register_engineering_tools
 from jarvis.tools.files import register_file_tools
 from jarvis.tools.mcp_bridge import MCPBridge, register_mcp_meta_tools
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
@@ -118,6 +119,7 @@ class JarvisApplication:
         register_desktop_tools(self.registry)
         register_browser_tools(self.registry, self.browser)
         register_file_tools(self.registry)
+        register_engineering_tools(self.registry)
         register_web_and_search_tools(self.registry)
         register_system_power_tools(self.registry)
         register_memory_tools(self.registry, self.memory)

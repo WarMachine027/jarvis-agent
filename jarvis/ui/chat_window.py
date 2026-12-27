@@ -56,8 +56,11 @@ from jarvis.core.recipes import AgentRecipe, load_recipes, save_recipes
 from jarvis.core.routines import VoiceRoutine, load_routines, save_routines
 from jarvis.core.scheduler import ScheduledTask, load_schedules, save_schedules
 from jarvis.core.telemetry import clear_traces, get_telemetry_summary
+from jarvis.ui.audio_reactive import AUDIO_BUS
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
+from jarvis.ui.help_center import QA_CATALOG, QA_CATEGORIES
 from jarvis.ui.hotkeys import GlobalHotkeyManager
+from jarvis.ui.neural_mandala import NeuralMandalaVisualizer, blend_hex
 from jarvis.ui.orb import FloatingOrbWidget
 from jarvis.ui.pilot_hud import PilotHudOverlay
 from jarvis.ui.logo_theme import ensure_themed_icon_file, recolor_logo_image
@@ -588,6 +591,8 @@ class _RoundedButton(tk.Canvas):
         self._state = tk.NORMAL
         self._hovered = False
         self._pressed = False
+        self._hover_t = 0.0
+        self._hover_job: Optional[str] = None
 
         f_obj = tkfont.Font(font=font)
         req_w = max(30, f_obj.measure(text) + padx * 2 + 4)
@@ -616,15 +621,31 @@ class _RoundedButton(tk.Canvas):
         req_h = max(24, f_obj.metrics("linespace") + self._pady * 2 + 2)
         super().configure(width=req_w, height=req_h)
 
+    def _animate_hover(self) -> None:
+        self._hover_job = None
+        if not self.winfo_exists():
+            return
+        target = 1.0 if (self._hovered and self._state != tk.DISABLED) else 0.0
+        diff = target - self._hover_t
+        if abs(diff) < 0.06:
+            self._hover_t = target
+            self._redraw()
+            return
+        self._hover_t += diff * 0.36
+        self._redraw()
+        self._hover_job = self.after(16, self._animate_hover)
+
     def _on_enter(self, _e: Any = None) -> None:
         if self._state != tk.DISABLED:
             self._hovered = True
-            self._redraw()
+            if self._hover_job is None:
+                self._animate_hover()
 
     def _on_leave(self, _e: Any = None) -> None:
         self._hovered = False
         self._pressed = False
-        self._redraw()
+        if self._hover_job is None:
+            self._animate_hover()
 
     def _on_press(self, _e: Any = None) -> None:
         if self._state != tk.DISABLED:
@@ -649,12 +670,17 @@ class _RoundedButton(tk.Canvas):
             fill = _mix_hex(BG_CANVAS, BG_SURFACE, 0.5)
             border = _mix_hex(BG_CANVAS, BORDER, 0.55)
             fg = FG_MUTED
+            y_off = 0.0
         else:
-            fill = _mix_hex(self._hover_bg, "#ffffff", 0.08) if self._pressed else (self._hover_bg if self._hovered else self._btn_bg)
-            border = BORDER_FOCUS if self._hovered else self._border_col
+            ht = max(0.0, min(1.0, self._hover_t))
+            base_fill = _mix_hex(self._btn_bg, self._hover_bg, ht)
+            fill = _mix_hex(base_fill, "#ffffff", 0.10) if self._pressed else base_fill
+            border = _mix_hex(self._border_col, BORDER_FOCUS, ht)
             fg = self._btn_fg
-        _draw_rounded_rect(self, 1, 1, w - 2, h - 2, radius=self._radius, fill=fill, outline=border, width=1)
-        self.create_text(w / 2.0, h / 2.0, text=self._text, fill=fg, font=self._font)
+            y_off = 0.8 if self._pressed else 0.0
+        inset = 1.6 if self._pressed else 1.0
+        _draw_rounded_rect(self, inset, inset, w - 1 - inset, h - 1 - inset, radius=self._radius, fill=fill, outline=border, width=1)
+        self.create_text(w / 2.0, h / 2.0 + y_off, text=self._text, fill=fg, font=self._font)
 
     def configure(self, cnf: Any = None, **kw: Any) -> Any:  # type: ignore[override]
         if isinstance(cnf, dict):
@@ -812,8 +838,9 @@ class _RoundedCard(tk.Canvas):
 
     def _on_body_cfg(self, _e: Any = None) -> None:
         if not self._expand_height:
-            target_h = max(24, self.body.winfo_reqheight() + self._inset * 2)
-            if abs(self.winfo_reqheight() - target_h) > 1:
+            self.body.update_idletasks()
+            target_h = max(36, self.body.winfo_reqheight() + self._inset * 2)
+            if abs(self.winfo_reqheight() - target_h) > 1 or abs(self.winfo_height() - target_h) > 2:
                 super().configure(height=target_h)
         self._redraw()
 
@@ -999,16 +1026,42 @@ class _ModernToggle(tk.Frame):
         self._base_fg = resolved_fg
         self._base_text = text
         self._enabled = True
+        self._anim_t: float = 1.0 if bool(variable.get()) else 0.0
+        self._anim_job: Optional[str] = None
 
-        self.canvas = tk.Canvas(self, width=36, height=20, bg=resolved_bg, highlightthickness=0, bd=0, cursor="hand2")
+        self.canvas = tk.Canvas(self, width=38, height=20, bg=resolved_bg, highlightthickness=0, bd=0, cursor="hand2")
         self.canvas.pack(side=tk.LEFT, padx=(0, 7))
         self.label = tk.Label(self, text=text, bg=resolved_bg, fg=resolved_fg, font=font, cursor="hand2")
         self.label.pack(side=tk.LEFT)
 
         for w in (self, self.canvas, self.label):
             w.bind("<Button-1>", self._toggle)
-        self.var.trace_add("write", lambda *_: self._draw())
+        self.var.trace_add("write", lambda *_: self._start_switch_anim())
         self._draw()
+
+    def _start_switch_anim(self) -> None:
+        if self._anim_job is not None:
+            try:
+                self.after_cancel(self._anim_job)
+            except Exception:
+                pass
+            self._anim_job = None
+        self._step_switch_anim()
+
+    def _step_switch_anim(self) -> None:
+        self._anim_job = None
+        if not self.winfo_exists():
+            return
+        target = 1.0 if (bool(self.var.get()) and self._enabled) else 0.0
+        diff = target - self._anim_t
+        if abs(diff) < 0.04:
+            self._anim_t = target
+            self._draw()
+            return
+        # Easing elástico suave (estilo iOS / Material 3)
+        self._anim_t += diff * 0.34
+        self._draw()
+        self._anim_job = self.after(15, self._step_switch_anim)
 
     def set_enabled(self, enabled: bool, disabled_note: str = " (No compatible)") -> None:
         self._enabled = bool(enabled)
@@ -1033,25 +1086,33 @@ class _ModernToggle(tk.Frame):
     def _draw(self) -> None:
         c = self.canvas
         c.delete("all")
-        on = bool(self.var.get()) and self._enabled
+        t = max(0.0, min(1.0, self._anim_t))
         if not self._enabled:
             track_col = _mix_hex(BG_CANVAS, BG_SURFACE, 0.5)
             outline_col = _mix_hex(BG_CANVAS, BORDER, 0.5)
             knob_col = _mix_hex(BG_CANVAS, FG_MUTED, 0.55)
+            kx = 4.0
+            kw = 12.0
         else:
-            track_col = ACCENT if on else BG_ELEVATED
-            outline_col = ACCENT_HOVER if on else BORDER
-            knob_col = "#ffffff" if on else FG_MUTED
-        _draw_rounded_rect(c, 1, 2, 34, 18, radius=8, fill=track_col, outline=outline_col, width=1)
-        kx = 19 if on else 4
-        c.create_oval(kx, 4, kx + 12, 16, fill=knob_col, outline="")
+            import math
+
+            track_col = _mix_hex(BG_ELEVATED, ACCENT, t)
+            outline_col = _mix_hex(BORDER, ACCENT_HOVER, t)
+            knob_col = _mix_hex(FG_MUTED, "#ffffff", t)
+            # Estiramiento líquido sutil en mitad del recorrido (squish/stretch)
+            stretch = 2.8 * math.sin(math.pi * t)
+            kw = 12.0 + stretch
+            kx = 4.0 + (20.0 - 4.0) * t - stretch * 0.5
+        _draw_rounded_rect(c, 1, 2, 36, 18, radius=8, fill=track_col, outline=outline_col, width=1)
+        c.create_oval(kx, 4, kx + kw, 16, fill=knob_col, outline="")
 
 
 class _DarkModal(tk.Toplevel):
-    """Ventana emergente modal oscura con estética uniforme y ajuste automático a pantallas con escala DPI (portátiles)."""
+    """Ventana emergente modal oscura con animación fluida de paneo + difuminado (fade-in / fade-out)."""
 
     def __init__(self, parent: tk.Tk, title: str, width: int = 680, height: int = 560) -> None:
         super().__init__(parent)
+        self._closing_anim = False
         self.title(title)
         self.configure(bg=BG_CANVAS)
         self.transient(parent)
@@ -1064,8 +1125,19 @@ class _DarkModal(tk.Toplevel):
         fit_h = min(height, sh - 76)
         x = max(16, min(sw - fit_w - 16, parent.winfo_rootx() + (parent.winfo_width() - fit_w) // 2))
         y = max(16, min(sh - fit_h - 52, parent.winfo_rooty() + (parent.winfo_height() - fit_h) // 2))
-        self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
+        self._target_geom = (fit_w, fit_h, x, y)
         self.minsize(min(420, fit_w), min(300, fit_h))
+
+        animate_open = bool(parent.winfo_ismapped())
+        if animate_open:
+            try:
+                self.attributes("-alpha", 0.0)
+                self.geometry(f"{fit_w}x{fit_h}+{x}+{y + 14}")
+            except Exception:
+                self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
+                animate_open = False
+        else:
+            self.geometry(f"{fit_w}x{fit_h}+{x}+{y}")
 
         ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
         if not ico_path.exists():
@@ -1077,9 +1149,61 @@ class _DarkModal(tk.Toplevel):
             except Exception:
                 pass
         _apply_dark_titlebar(self)
-        self.bind("<Escape>", lambda _e: self.destroy())
+        self.protocol("WM_DELETE_WINDOW", self.close_animated)
+        self.bind("<Escape>", lambda _e: self.close_animated())
         self.grab_set()
         self.focus_set()
+        if animate_open:
+            self._run_open_anim(0)
+
+    def _run_open_anim(self, step: int) -> None:
+        if self._closing_anim or not self.winfo_exists():
+            return
+        total = 10
+        t = min(1.0, (step + 1) / float(total))
+        ease = 1.0 - (1.0 - t) ** 3
+        fw, fh, tx, ty = self._target_geom
+        cur_y = round(ty + 14 * (1.0 - ease))
+        try:
+            self.attributes("-alpha", round(ease, 3))
+            self.geometry(f"{fw}x{fh}+{tx}+{cur_y}")
+        except Exception:
+            return
+        if step + 1 < total:
+            self.after(15, lambda: self._run_open_anim(step + 1))
+
+    def close_animated(self) -> None:
+        if self._closing_anim or not self.winfo_exists():
+            return
+        if not self.winfo_ismapped():
+            super().destroy()
+            return
+        self._closing_anim = True
+        try:
+            self.grab_release()
+        except Exception:
+            pass
+        x0, y0 = self.winfo_x(), self.winfo_y()
+        w0, h0 = self.winfo_width(), self.winfo_height()
+
+        def _step_out(idx: int) -> None:
+            if not self.winfo_exists():
+                return
+            total = 7
+            t = min(1.0, (idx + 1) / float(total))
+            ease = t * t
+            try:
+                self.attributes("-alpha", round(max(0.0, 1.0 - ease), 3))
+                self.geometry(f"{w0}x{h0}+{x0}+{round(y0 + 10 * ease)}")
+            except Exception:
+                super().destroy()
+                return
+            if idx + 1 < total:
+                self.after(14, lambda: _step_out(idx + 1))
+            else:
+                super().destroy()
+
+        _step_out(0)
 
 
 class JarvisChatWindow:
@@ -1109,11 +1233,23 @@ class JarvisChatWindow:
         self._latest_update_info: Optional[UpdateInfo] = None
         self._checking_updates: bool = False
         self._chat_messages: list[dict[str, str]] = []
-        self._streaming_lbl: Optional[tk.Label] = None
-        self._streaming_hdr_lbl: Optional[tk.Label] = None
-        self._streaming_bubble: Optional[tk.Frame] = None
+        self._streaming_lbl: Optional[Any] = None
+        self._streaming_hdr_lbl: Optional[Any] = None
+        self._streaming_bubble: Optional[Any] = None
         self._streaming_text: str = ""
         self._streaming_active: bool = False
+        self._chat_bubbles_visible: bool = bool(getattr(app.config.ui, "chat_bubbles_visible", True))
+        self._chat_alpha: float = 1.0 if self._chat_bubbles_visible else 0.0
+        self._chat_pan_y: float = 0.0 if self._chat_bubbles_visible else 26.0
+        self._chat_fade_job: Optional[str] = None
+        self._entry_offset_y: float = 0.0
+        self._entry_alpha: float = 1.0
+        self._entry_anim_job: Optional[str] = None
+        self._panel_animating: bool = False
+        self._console_animating: bool = False
+        self._mandala: Optional[NeuralMandalaVisualizer] = None
+        self._mandala_job: Optional[str] = None
+        self._content_bottom_y: int = 80
         self._hotkeys: Optional[GlobalHotkeyManager] = None
         self._orb: Optional[FloatingOrbWidget] = None
 
@@ -1575,6 +1711,10 @@ class JarvisChatWindow:
         rec_btn.pack(side=tk.LEFT, padx=2)
         _HoverTooltip(rec_btn, "Flujos locales preconfigurados y editables (Resumen Matutino, RAG Local, Cuidado PC, Piloto, Cámara).")
 
+        help_btn = self._make_soft_btn(right, "❓ Ayuda", self._open_help_qa_dialog, padx=8, pady=4)
+        help_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(help_btn, "Centro de Ayuda y Preguntas Frecuentes (Q&A): modelos, motores, voces, Modo Piloto, RAG y trucos.")
+
         vram_btn = self._make_soft_btn(right, "⏻ VRAM", self._release_vram_async, padx=8, pady=4)
         vram_btn.pack(side=tk.LEFT, padx=2)
         _HoverTooltip(vram_btn, "Libera toda la memoria VRAM (0 MB) al instante para Modo Juego.")
@@ -1633,26 +1773,29 @@ class JarvisChatWindow:
             self.body,
             orient=tk.HORIZONTAL,
             bg=BG_CANVAS,
-            sashwidth=6,
+            sashwidth=7,
             sashrelief=tk.FLAT,
             bd=0,
             showhandle=False,
+            opaqueresize=False,
         )
         self.h_pane.pack(fill=tk.BOTH, expand=True, padx=10, pady=(8, 6))
 
         # ---- Área izquierda: Chat arriba + Compositor + Consola ABAJO ----
         self.left_area = tk.Frame(self.h_pane, bg=BG_CANVAS)
-        self.h_pane.add(self.left_area, stretch="always", minsize=340)
+        self.h_pane.add(self.left_area, stretch="always", minsize=460)
 
-        # ---- Panel derecho: Inspector Studio redondeado (redimensionable arrastrando el borde) ----
+        # ---- Panel derecho: Inspector Studio redondeado (redimensionable sin rastros con repintado fluido 60 FPS) ----
         self.side_panel_card = _RoundedCard(
             self.h_pane, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
         )
         self.side_panel = self.side_panel_card.body
-        self.h_pane.add(self.side_panel_card, stretch="never", minsize=310, width=396)
+        self.h_pane.add(self.side_panel_card, stretch="never", minsize=356, width=404)
+        self._bind_fluid_paned_resize(self.h_pane, horizontal=True)
 
         self.notebook = ttk.Notebook(self.side_panel)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+        self.notebook.bind("<<NotebookTabChanged>>", self._on_notebook_tab_changed)
 
         self.tab_model = ttk.Frame(self.notebook)
         self.tab_voice = ttk.Frame(self.notebook)
@@ -1676,12 +1819,14 @@ class JarvisChatWindow:
             self.left_area,
             orient=tk.VERTICAL,
             bg=BG_CANVAS,
-            sashwidth=5,
+            sashwidth=6,
             sashrelief=tk.FLAT,
             bd=0,
             showhandle=False,
+            opaqueresize=False,
         )
         self.v_pane.pack(fill=tk.BOTH, expand=True)
+        self._bind_fluid_paned_resize(self.v_pane, horizontal=False)
 
         # --- Mitad superior: Chat en burbujas reales (compositor y barra anclados ABAJO para que la consola nunca los tape) ---
         chat_top = tk.Frame(self.v_pane, bg=BG_CANVAS)
@@ -1737,8 +1882,20 @@ class JarvisChatWindow:
         self._make_btn(chat_tools, "A-", lambda: self._adjust_chat_zoom(-1), bg=BG_SURFACE, padx=6, pady=2).pack(
             side=tk.RIGHT, padx=1
         )
+        self.chat_vis_btn = self._make_soft_btn(
+            chat_tools,
+            "👁 Ocultar chat" if self._chat_bubbles_visible else "✦ Mostrar chat",
+            self._toggle_chat_bubbles_animated,
+            padx=8,
+            pady=2,
+        )
+        self.chat_vis_btn.pack(side=tk.RIGHT, padx=(2, 4))
+        _HoverTooltip(
+            self.chat_vis_btn,
+            "Oculta o muestra suavemente las burbujas con paneo y difuminado para contemplar el Mandala / Caleidoscopio Neural de fondo.",
+        )
 
-        # Área de burbujas scrollable dentro de tarjeta redondeada
+        # Área de conversación + Mandala / Caleidoscopio Neural de fondo en un único Canvas fluido (cero HWNDs opacos)
         chat_wrap_card = _RoundedCard(
             chat_top, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
         )
@@ -1755,29 +1912,36 @@ class JarvisChatWindow:
         )
         self.chat_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         chat_sb.config(command=self.chat_canvas.yview)
-        self.chat_inner = tk.Frame(self.chat_canvas, bg=BG_SIDEBAR)
-        self._chat_win_id = self.chat_canvas.create_window((0, 0), window=self.chat_inner, anchor="nw")
-        self.chat_inner.bind(
-            "<Configure>",
-            lambda _e: self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all")),
-        )
         self._chat_wrap_job: Optional[str] = None
 
-        def _on_chat_canvas_cfg(e: tk.Event) -> None:
-            self.chat_canvas.itemconfig(self._chat_win_id, width=max(160, e.width))
+        self._mandala = NeuralMandalaVisualizer(
+            self.chat_canvas,
+            bg_hex=BG_SIDEBAR,
+            accent_hex=ACCENT,
+            mode=str(getattr(self.app.config.ui, "mandala_mode", "jarvis_ultron") or "jarvis_ultron"),
+            intensity=float(getattr(self.app.config.ui, "mandala_intensity", 0.60) or 0.60),
+        )
+        self._mandala.set_showcase(not self._chat_bubbles_visible)
+
+        def _on_chat_canvas_cfg(_e: tk.Event) -> None:
             if self._chat_wrap_job is not None:
                 try:
                     self.root.after_cancel(self._chat_wrap_job)
                 except Exception:
                     pass
-            self._chat_wrap_job = self.root.after(70, self._update_bubble_wraplengths)
+            self._chat_wrap_job = self.root.after(24, self._update_bubble_wraplengths)
 
         self.chat_canvas.bind("<Configure>", _on_chat_canvas_cfg)
         self.chat_canvas.bind(
             "<MouseWheel>",
-            lambda e: self.chat_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"),
+            lambda e: (self.chat_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"), self._render_mandala_once()),
         )
         self._bind_touch_pan(self.chat_canvas)
+        self.root.after(60, self._tick_mandala)
+
+        # Empaquetar btn_col (DERECHA) ANTES de input_box (IZQUIERDA expand=True) para que jamás se recorte la fila inferior de botones
+        btn_col = tk.Frame(composer, bg=BG_SURFACE)
+        btn_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 6), pady=6)
 
         self.input_box = tk.Text(
             composer,
@@ -1800,9 +1964,7 @@ class JarvisChatWindow:
         self.input_box.bind("<FocusIn>", lambda _e: self.composer_card.set_border_color(BORDER_FOCUS))
         self.input_box.bind("<FocusOut>", lambda _e: self.composer_card.set_border_color(BORDER))
         self.input_box.focus_set()
-
-        btn_col = tk.Frame(composer, bg=BG_SURFACE)
-        btn_col.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 6), pady=6)
+        btn_col.bind("<Configure>", lambda _e: self.composer_card._on_body_cfg(), add="+")
 
         send_row = tk.Frame(btn_col, bg=BG_SURFACE)
         send_row.pack(fill=tk.X, pady=(0, 4))
@@ -2364,6 +2526,46 @@ class JarvisChatWindow:
     def _build_theme_tab(self) -> None:
         f = self._make_scrollable_tab(self.tab_theme)
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
+
+        c_mand = self._make_card(
+            f,
+            "Fondo Neural Animado (Jarvis / Ultron)",
+            info="Mandala / Caleidoscopio matemático en el fondo del chat que respira al pensar y vibra al ritmo de la voz y los sonidos.",
+        )
+        _mandala_labels = {
+            "jarvis_ultron": "Mandala Neural Jarvis / Ultron (Avengers)",
+            "kaleidoscope": "Caleidoscopio Audio-Reactivo (Espejos)",
+            "neural_orb": "Núcleo de Partículas 3D (OpenUltron)",
+            "off": "Desactivado (Fondo limpio 0% CPU)",
+        }
+        cur_m_mode = str(getattr(self.app.config.ui, "mandala_mode", "jarvis_ultron") or "jarvis_ultron")
+        self.mandala_mode_var = tk.StringVar(value=_mandala_labels.get(cur_m_mode, _mandala_labels["jarvis_ultron"]))
+        m_combo = ttk.Combobox(c_mand, textvariable=self.mandala_mode_var, values=list(_mandala_labels.values()), state="readonly")
+        m_combo.pack(fill=tk.X, pady=(2, 6))
+        m_combo.bind("<<ComboboxSelected>>", self._on_mandala_settings_changed)
+
+        self._make_label_with_info(
+            c_mand,
+            "Intensidad / Brillo del Mandala",
+            "Controla qué tan visible luce el modelo matemático detrás de la conversación (al ocultar el chat brilla al 100%).",
+        ).pack(anchor="w")
+        self.mandala_intensity_var = tk.DoubleVar(value=float(getattr(self.app.config.ui, "mandala_intensity", 0.60) or 0.60))
+        _ModernSlider(
+            c_mand,
+            self.mandala_intensity_var,
+            from_=0.15,
+            to=1.0,
+            resolution=0.05,
+            fmt="{:.0%}",
+            bg=BG_SURFACE,
+        ).pack(fill=tk.X, pady=(0, 5))
+        self.mandala_intensity_var.trace_add("write", lambda *_: self._on_mandala_settings_changed())
+
+        self._make_soft_btn(
+            c_mand,
+            "👁 Alternar visualización del chat (Paneo + Difuminado)",
+            self._toggle_chat_bubbles_animated,
+        ).pack(fill=tk.X)
 
         c_layout = self._make_card(
             f,
@@ -3119,8 +3321,11 @@ class JarvisChatWindow:
                 self.app.llm.ensure_server_running(wait_seconds=4.0)
                 fresh = self.app.llm.list_models()
                 self._enqueue("models", fresh)
-                if win.winfo_exists():
-                    win.after(0, lambda f=fresh: (self._apply_models_list(f), _fill_installed(), _render_catalog()))
+                try:
+                    if win.winfo_exists():
+                        win.after(0, lambda f=fresh: (self._apply_models_list(f), _fill_installed(), _render_catalog()))
+                except (tk.TclError, RuntimeError):
+                    pass
 
             threading.Thread(target=_fetch, daemon=True).start()
 
@@ -4869,7 +5074,12 @@ class JarvisChatWindow:
     def _scroll_chat_bottom(self) -> None:
         try:
             self.chat_canvas.update_idletasks()
-            self.chat_canvas.yview_moveto(1.0)
+            vh = max(100, self.chat_canvas.winfo_height())
+            if self._content_bottom_y > vh:
+                self.chat_canvas.yview_moveto(1.0)
+            else:
+                self.chat_canvas.yview_moveto(0.0)
+            self._render_mandala_once()
         except Exception:
             pass
 
@@ -4877,159 +5087,220 @@ class JarvisChatWindow:
         self._chat_wrap_job = None
         if not hasattr(self, "chat_canvas") or not self.chat_canvas.winfo_exists():
             return
-        cw = max(220, self.chat_canvas.winfo_width())
+        self._layout_canvas_bubbles()
+        self._render_mandala_once()
+
+    def _layout_canvas_bubbles(self) -> None:
+        """Dibuja todas las burbujas directamente sobre `self.chat_canvas` con soporte de difuminado alpha, paneo fluido y Mandala visible detrás."""
+        if not hasattr(self, "chat_canvas") or not self.chat_canvas.winfo_exists():
+            return
+        c = self.chat_canvas
+        c.delete("chat_bubble_item")
+
+        cw = c.winfo_width()
+        if cw < 120:
+            cw = max(460, self.root.winfo_width() - 430)
+        vh = max(180, c.winfo_height())
+
+        alpha = max(0.0, min(1.0, self._chat_alpha))
+        if alpha <= 0.015:
+            # Chat oculto en modo Showcase: mantener región de scroll limpia
+            self._content_bottom_y = vh
+            c.configure(scrollregion=(0, 0, cw, vh))
+            return
+
+        import tkinter.font as tkfont
+
         mode = (getattr(self.app.config.ui, "chat_layout", "stacked") or "stacked").strip().lower()
-        target_wrap = max(180, int(cw * (0.72 if mode != "stacked" else 0.90)) - 28)
-        for child in self.chat_inner.winfo_children():
-            for w in child.winfo_children():
-                for sub in w.winfo_children():
-                    if isinstance(sub, tk.Label) and getattr(sub, "_is_msg_body", False):
-                        sub.config(wraplength=target_wrap)
+        body_font = ("Segoe UI", self._chat_font_size)
+        hdr_font = ("Segoe UI", 8, "bold")
+        icon_font = ("Segoe UI", 9)
 
-    def _render_bubble_widget(self, msg: dict[str, str]) -> tuple[tk.Frame, tk.Label, tk.Label]:
-        role = msg.get("role", "bot")
-        header = msg.get("header", "")
-        text = msg.get("text", "")
-        mode = (getattr(self.app.config.ui, "chat_layout", "stacked") or "stacked").strip().lower()
+        y_cursor = 12.0 + self._chat_pan_y
+        all_msgs = list(self._chat_messages)
+        if self._streaming_active:
+            ts = datetime.now().strftime("%H:%M")
+            all_msgs.append(
+                {
+                    "role": "bot",
+                    "header": f"{self.assistant_name.upper()} · {self.app.config.llm.model} · {ts} (escribiendo...)",
+                    "text": (self._streaming_text or "") + " ▍",
+                    "_streaming": "1",
+                }
+            )
 
-        if role == "user":
-            b_bg = ACCENT_SOFT
-            b_border = _mix_hex(ACCENT, BG_CANVAS, 0.45)
-            hdr_fg = BLUE_INFO if mode == "stacked" else ACCENT_TEXT
-            side = tk.RIGHT if mode == "user_right" else tk.LEFT
-            pad_lr = (64, 10) if mode == "user_right" else ((10, 64) if mode == "ai_right" else (10, 10))
-        elif role == "welcome":
-            b_bg = BG_SURFACE
-            b_border = BORDER_FOCUS
-            hdr_fg = ACCENT_BRIGHT
-            side = tk.LEFT
-            pad_lr = (10, 10)
-        elif role == "err":
-            b_bg = RED_SOFT
-            b_border = "#5b1f2d"
-            hdr_fg = RED
-            side = tk.LEFT
-            pad_lr = (10, 10)
-        else:
-            b_bg = BG_SURFACE
-            b_border = BORDER
-            hdr_fg = ACCENT_TEXT
-            side = tk.RIGHT if mode == "ai_right" else tk.LEFT
-            pad_lr = (64, 10) if mode == "ai_right" else ((10, 64) if mode == "user_right" else (10, 10))
+        last_idx = len(all_msgs) - 1
+        for idx, msg in enumerate(all_msgs):
+            role = msg.get("role", "bot")
+            header = msg.get("header", "")
+            text = msg.get("text", "")
+            is_last = idx == last_idx
 
-        row = tk.Frame(self.chat_inner, bg=BG_SIDEBAR)
-        row.pack(fill=tk.X, padx=pad_lr, pady=(5, 2))
-
-        # Siempre fill=tk.X, expand=True para que el borde redondeado y el texto JAMÁS se recorten a la derecha
-        # (la alineación izquierda/derecha se controla mediante pad_lr del contenedor row).
-        bubble_card = _RoundedCard(row, bg=b_bg, parent_bg=BG_SIDEBAR, border_color=b_border, radius=14, pad=2)
-        bubble_card.pack(fill=tk.X, expand=True)
-        bubble = bubble_card.body
-
-        top = tk.Frame(bubble, bg=b_bg)
-        top.pack(fill=tk.X, padx=11, pady=(6, 1))
-        hdr_lbl = tk.Label(top, text=header, bg=b_bg, fg=hdr_fg, font=("Segoe UI", 8, "bold"), anchor="w")
-        hdr_lbl.pack(side=tk.LEFT)
-
-        if role in ("user", "bot") and text:
-            def _copy_msg(t: str = text) -> None:
-                self.root.clipboard_clear()
-                self.root.clipboard_append(t)
-                self._log_console("Mensaje copiado al portapapeles.", "ok")
-
-            copy_b = tk.Label(top, text="⧉", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 9), cursor="hand2")
-            copy_b.pack(side=tk.RIGHT, padx=(6, 0))
-            copy_b.bind("<Button-1>", lambda _e, fn=_copy_msg: fn())
-            _HoverTooltip(copy_b, "Copiar este mensaje")
+            msg_alpha = alpha * (self._entry_alpha if is_last else 1.0)
+            msg_y = y_cursor + (self._entry_offset_y if is_last else 0.0)
 
             if role == "user":
-                def _edit_msg(t: str = text) -> None:
-                    self.input_box.delete("1.0", tk.END)
-                    self.input_box.insert("1.0", t)
-                    self.input_box.focus_set()
+                raw_bg = ACCENT_SOFT
+                raw_border = _mix_hex(ACCENT, BG_CANVAS, 0.35)
+                raw_hdr_fg = BLUE_INFO if mode == "stacked" else ACCENT_TEXT
+                raw_txt_fg = "#f8fafc"
+                align_right = mode == "user_right"
+                max_frac = 0.75 if mode != "stacked" else 0.94
+            elif role == "welcome":
+                raw_bg = BG_SURFACE
+                raw_border = BORDER_FOCUS
+                raw_hdr_fg = ACCENT_BRIGHT
+                raw_txt_fg = FG_PRIMARY
+                align_right = False
+                max_frac = 0.94
+            elif role == "err":
+                raw_bg = RED_SOFT
+                raw_border = "#5b1f2d"
+                raw_hdr_fg = RED
+                raw_txt_fg = RED
+                align_right = False
+                max_frac = 0.92
+            else:
+                raw_bg = BG_SURFACE
+                raw_border = BORDER
+                raw_hdr_fg = ACCENT_TEXT
+                raw_txt_fg = FG_PRIMARY
+                align_right = mode == "ai_right"
+                max_frac = 0.78 if mode != "stacked" else 0.94
 
-                def _retry_msg(t: str = text) -> None:
-                    if self._is_busy:
-                        return
-                    self.input_box.delete("1.0", tk.END)
-                    self.input_box.insert("1.0", t)
-                    self._send_text_message()
+            # Mezcla translúcida sobre BG_SIDEBAR para que el brillo del Mandala se fusione y el fade-out sea 100% continuo
+            b_bg = blend_hex(BG_SIDEBAR, raw_bg, 0.84 * msg_alpha)
+            b_border = blend_hex(BG_SIDEBAR, raw_border, msg_alpha)
+            hdr_fg = blend_hex(BG_SIDEBAR, raw_hdr_fg, msg_alpha)
+            txt_fg = blend_hex(BG_SIDEBAR, raw_txt_fg, msg_alpha)
+            ic_fg = blend_hex(BG_SIDEBAR, FG_SECONDARY, msg_alpha)
 
-                ret_b = tk.Label(top, text="↻", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 9, "bold"), cursor="hand2")
-                ret_b.pack(side=tk.RIGHT, padx=(6, 0))
-                ret_b.bind("<Button-1>", lambda _e, fn=_retry_msg: fn())
-                _HoverTooltip(ret_b, "Reintentar este mensaje con el modelo actual")
+            max_bw = max(240, int(cw * max_frac) - 24)
+            inner_wrap = max(180, max_bw - 28)
 
-                edit_b = tk.Label(top, text="✎", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 9), cursor="hand2")
-                edit_b.pack(side=tk.RIGHT, padx=(6, 0))
-                edit_b.bind("<Button-1>", lambda _e, fn=_edit_msg: fn())
-                _HoverTooltip(edit_b, "Editar este mensaje en el cuadro de texto")
+            # Crear texto primero en coordenadas temporales para medir su caja exacta
+            hdr_id = c.create_text(
+                0, 0, text=header, fill=hdr_fg, font=hdr_font, anchor="nw", tags=("chat_bubble_item",)
+            )
+            body_id = c.create_text(
+                0,
+                0,
+                text=text,
+                fill=txt_fg,
+                font=body_font,
+                width=inner_wrap,
+                anchor="nw",
+                tags=("chat_bubble_item",),
+            )
+            hb = c.bbox(hdr_id) or (0, 0, 120, 18)
+            bb = c.bbox(body_id) or (0, 0, 160, 22)
+            hdr_w = hb[2] - hb[0]
+            hdr_h = max(16, hb[3] - hb[1])
+            body_w = bb[2] - bb[0]
+            body_h = max(18, bb[3] - bb[1])
 
-            if role == "bot":
-                spk_b = tk.Label(top, text="🔊", bg=b_bg, fg=FG_MUTED, font=("Segoe UI", 8), cursor="hand2")
-                spk_b.pack(side=tk.RIGHT, padx=(6, 0))
-                spk_b.bind(
-                    "<Button-1>",
-                    lambda _e, t=text: threading.Thread(target=self._speak_text_worker, args=(t,), daemon=True).start(),
-                )
-                _HoverTooltip(spk_b, "Reproducir en voz alta")
+            icons_w = 82 if role == "user" else (56 if role == "bot" else 0)
+            content_w = max(hdr_w + icons_w + 16, body_w)
+            bw = min(max_bw, max(190, content_w + 28))
+            bh = hdr_h + body_h + 22
 
-        cw = self.chat_canvas.winfo_width()
-        if cw < 120:
-            cw = max(420, self.root.winfo_width() - 420)
-        wrap_px = max(240, int(cw * (0.72 if (mode != "stacked" and role in ("user", "bot")) else 0.90)) - 28)
-        body_lbl = tk.Label(
-            bubble,
-            text=text,
-            bg=b_bg,
-            fg="#f8fafc" if role == "user" else (RED if role == "err" else FG_PRIMARY),
-            font=("Segoe UI", self._chat_font_size),
-            justify=tk.LEFT,
-            anchor="w",
-            wraplength=wrap_px,
-        )
-        body_lbl._is_msg_body = True  # type: ignore[attr-defined]
-        body_lbl.pack(fill=tk.X, padx=11, pady=(1, 8))
-        bubble.bind(
-            "<Configure>",
-            lambda e, lbl=body_lbl: lbl.winfo_exists() and lbl.config(wraplength=max(140, e.width - 26)),
-            add="+",
-        )
-        return row, hdr_lbl, body_lbl
+            x0 = (cw - 14 - bw) if align_right else 14
+            x1 = x0 + bw
+            y0 = msg_y
+            y1 = y0 + bh
+
+            # Dibujar tarjeta redondeada detrás del texto de esta burbuja
+            before_ids = set(c.find_all())
+            _draw_rounded_rect(c, x0, y0, x1, y1, radius=14, fill=b_bg, outline=b_border, width=1)
+            for pid in set(c.find_all()) - before_ids:
+                c.addtag_withtag("chat_bubble_item", pid)
+                c.tag_lower(pid, hdr_id)
+
+            c.coords(hdr_id, x0 + 14, y0 + 8)
+            c.coords(body_id, x0 + 14, y0 + 11 + hdr_h)
+
+            # Iconos interactivos por mensaje (Copiar / Editar / Reintentar / Hablar)
+            if role in ("user", "bot") and text and not msg.get("_streaming") and msg_alpha > 0.35:
+                ix = x1 - 14
+                iy = y0 + 8
+
+                def _bind_ic(sym: str, cb: Callable[[], None]) -> None:
+                    nonlocal ix
+                    tid = c.create_text(
+                        ix, iy, text=sym, fill=ic_fg, activefill=ACCENT_BRIGHT, font=icon_font, anchor="ne", tags=("chat_bubble_item",)
+                    )
+                    c.tag_bind(tid, "<Button-1>", lambda _e, fn=cb: fn())
+                    ix -= 22
+
+                def _do_copy(t: str = text) -> None:
+                    self.root.clipboard_clear()
+                    self.root.clipboard_append(t)
+                    self._log_console("Mensaje copiado al portapapeles.", "ok")
+
+                _bind_ic("⧉", _do_copy)
+                if role == "user":
+                    _bind_ic("↻", lambda t=text: (not self._is_busy) and (self.input_box.delete("1.0", tk.END), self.input_box.insert("1.0", t), self._send_text_message()))
+                    _bind_ic("✎", lambda t=text: (self.input_box.delete("1.0", tk.END), self.input_box.insert("1.0", t), self.input_box.focus_set()))
+                elif role == "bot":
+                    _bind_ic("🔊", lambda t=text: threading.Thread(target=self._speak_text_worker, args=(t,), daemon=True).start())
+
+            y_cursor += bh + 9.0
+
+        self._content_bottom_y = int(max(vh, y_cursor + 14))
+        c.configure(scrollregion=(0, 0, cw, self._content_bottom_y))
+        if self._mandala is not None:
+            c.tag_lower(NeuralMandalaVisualizer.TAG)
+
+    def _animate_last_bubble_entry(self) -> None:
+        if self._entry_anim_job is not None:
+            try:
+                self.root.after_cancel(self._entry_anim_job)
+            except Exception:
+                pass
+        self._entry_offset_y = 14.0
+        self._entry_alpha = 0.25
+
+        def _step(k: int) -> None:
+            self._entry_anim_job = None
+            if not self.root.winfo_exists():
+                return
+            t = min(1.0, (k + 1) / 8.0)
+            ease = 1.0 - (1.0 - t) ** 3
+            self._entry_offset_y = 14.0 * (1.0 - ease)
+            self._entry_alpha = 0.25 + 0.75 * ease
+            self._layout_canvas_bubbles()
+            if k + 1 < 8:
+                self._entry_anim_job = self.root.after(16, lambda: _step(k + 1))
+
+        _step(0)
 
     def _push_bubble(self, role: str, header: str, text: str) -> None:
+        # Si el usuario envía/recibe algo con el chat oculto, volver a mostrarlo con suavidad
+        if not self._chat_bubbles_visible and role in ("user", "bot", "err"):
+            self._toggle_chat_bubbles_animated(force_visible=True)
         entry = {"role": role, "header": header, "text": text}
         self._chat_messages.append(entry)
-        self._render_bubble_widget(entry)
+        self._animate_last_bubble_entry()
         self._scroll_chat_bottom()
 
     def _start_streaming_bubble(self) -> None:
-        if self._streaming_active and self._streaming_lbl is not None:
+        if self._streaming_active:
             return
+        if not self._chat_bubbles_visible:
+            self._toggle_chat_bubbles_animated(force_visible=True)
         self._streaming_active = True
         self._streaming_text = ""
-        ts = datetime.now().strftime("%H:%M")
-        entry = {"role": "bot", "header": f"{self.assistant_name.upper()} · {self.app.config.llm.model} · {ts} (escribiendo...)", "text": "▍"}
-        bubble, hdr_lbl, body_lbl = self._render_bubble_widget(entry)
-        self._streaming_bubble = bubble
-        self._streaming_hdr_lbl = hdr_lbl
-        self._streaming_lbl = body_lbl
+        self._layout_canvas_bubbles()
         self._scroll_chat_bottom()
 
     def _append_streaming_token(self, delta: str) -> None:
-        if not self._streaming_active or self._streaming_lbl is None:
+        if not self._streaming_active:
             self._start_streaming_bubble()
         self._streaming_text += delta
-        if self._streaming_lbl is not None and self._streaming_lbl.winfo_exists():
-            self._streaming_lbl.config(text=self._streaming_text + " ▍")
-            self._scroll_chat_bottom()
+        self._layout_canvas_bubbles()
+        self._scroll_chat_bottom()
 
     def _finalize_streaming_if_any(self) -> None:
-        if self._streaming_bubble is not None:
-            try:
-                self._streaming_bubble.destroy()
-            except Exception:
-                pass
         self._streaming_bubble = None
         self._streaming_hdr_lbl = None
         self._streaming_lbl = None
@@ -5038,10 +5309,9 @@ class JarvisChatWindow:
 
     def _rerender_all_bubbles(self) -> None:
         self._finalize_streaming_if_any()
-        for w in self.chat_inner.winfo_children():
-            w.destroy()
-        for entry in self._chat_messages:
-            self._render_bubble_widget(entry)
+        self._entry_offset_y = 0.0
+        self._entry_alpha = 1.0
+        self._layout_canvas_bubbles()
         self._scroll_chat_bottom()
 
     def _append_raw(self, tag: str, text: str) -> None:
@@ -5275,6 +5545,30 @@ class JarvisChatWindow:
         self.input_box.delete("1.0", tk.END)
         self._pending_attachments.clear()
         self._render_attachments_bar()
+
+        # Comandos visuales instantáneos (<0.05s, estilo OpenUltron "Two looks")
+        if not att_list:
+            low_cmd = text.lower().strip(" .,!?¡¿")
+            _mode_cmds = {
+                "modo mandala": ("jarvis_ultron", "Mandala Neural Jarvis / Ultron (Avengers)"),
+                "modo caleidoscopio": ("kaleidoscope", "Caleidoscopio Audio-Reactivo (Espejos)"),
+                "modo nucleo": ("neural_orb", "Núcleo de Partículas 3D (OpenUltron)"),
+                "modo núcleo": ("neural_orb", "Núcleo de Partículas 3D (OpenUltron)"),
+                "desactiva el fondo": ("off", "Desactivado (Fondo limpio 0% CPU)"),
+            }
+            if low_cmd in _mode_cmds:
+                m_key, m_lbl = _mode_cmds[low_cmd]
+                self._append_user(text)
+                self.mandala_mode_var.set(m_lbl)
+                self._on_mandala_settings_changed()
+                self._push_bubble("bot", self.assistant_name.upper(), f"Visualizador cambiado a: {m_lbl}.")
+                return
+            if low_cmd in ("oculta el chat", "ocultar chat", "modo visualizador"):
+                self._toggle_chat_bubbles_animated(force_visible=False)
+                return
+            if low_cmd in ("muestra el chat", "mostrar chat"):
+                self._toggle_chat_bubbles_animated(force_visible=True)
+                return
 
         display_user = text
         if att_list:
@@ -6279,7 +6573,11 @@ class JarvisChatWindow:
                         text=f"{rep.ok_count} OK · {rep.warn_count} advertencias · {rep.fail_count} fallos",
                         fg=GREEN if rep.fail_count == 0 else RED,
                     )
-                win.after(0, _show)
+                try:
+                    if win.winfo_exists():
+                        win.after(0, _show)
+                except (tk.TclError, RuntimeError):
+                    pass
             threading.Thread(target=_w, daemon=True).start()
 
         _run()
@@ -6678,7 +6976,7 @@ class JarvisChatWindow:
 
     def _apply_chat_layout_tags(self, layout: Optional[str] = None) -> None:
         """Re-renderiza todas las burbujas con la alineación elegida por el usuario sin perder el historial."""
-        if hasattr(self, "chat_inner"):
+        if hasattr(self, "chat_canvas"):
             self._rerender_all_bubbles()
 
     def _on_chat_layout_changed(self, _event: Any = None) -> None:
@@ -6697,21 +6995,445 @@ class JarvisChatWindow:
             pass
         self._log_console(f"Estilo de conversación actualizado: {val}", "ok")
 
-    def _toggle_panel(self) -> None:
-        if self._panel_visible:
-            self.h_pane.forget(self.side_panel_card)
-            self._panel_visible = False
+    def _force_win32_redraw(self, widget: Optional[tk.Misc] = None) -> None:
+        """Fuerza a Windows DWM/GDI a invalidar, borrar fondo y repintar hijos síncronamente (elimina rastros al redimensionar)."""
+        try:
+            import ctypes
+
+            target = widget or self.root
+            target.update_idletasks()
+            hwnd = target.winfo_id()
+            # RDW_INVALIDATE (0x1) | RDW_ERASE (0x4) | RDW_ALLCHILDREN (0x80) | RDW_UPDATENOW (0x100) | RDW_FRAME (0x400)
+            ctypes.windll.user32.RedrawWindow(hwnd, None, None, 0x0585)
+        except Exception:
+            pass
+
+    def _bind_fluid_paned_resize(self, pane: tk.PanedWindow, horizontal: bool = True) -> None:
+        """Controlador fluido a ~55 FPS para PanedWindow: redimensiona en vivo sin artefactos ni cortes escalonados."""
+        drag_state: dict[str, Any] = {"active": False, "last_ts": 0.0}
+
+        def _on_press(e: tk.Event) -> None:
+            try:
+                hit = pane.identify(e.x, e.y)
+                drag_state["active"] = bool(hit and "sash" in str(hit))
+            except Exception:
+                drag_state["active"] = False
+
+        def _on_motion(e: tk.Event) -> None:
+            if not drag_state["active"]:
+                return
+            now = time.monotonic()
+            if (now - drag_state["last_ts"]) < 0.018:
+                return
+            drag_state["last_ts"] = now
+            try:
+                if horizontal:
+                    total_w = max(820, pane.winfo_width())
+                    nx = max(460, min(total_w - 356, e.x))
+                    pane.sash_place(0, nx, 0)
+                else:
+                    total_h = max(360, pane.winfo_height())
+                    ny = max(215, min(total_h - 95, e.y))
+                    pane.sash_place(0, 0, ny)
+                self._force_win32_redraw(pane)
+            except Exception:
+                pass
+
+        def _on_release(_e: tk.Event) -> None:
+            if drag_state["active"]:
+                drag_state["active"] = False
+                self.root.after(10, lambda: (self._update_bubble_wraplengths(), self._force_win32_redraw(self.body)))
+
+        pane.bind("<ButtonPress-1>", _on_press, add="+")
+        pane.bind("<B1-Motion>", _on_motion, add="+")
+        pane.bind("<ButtonRelease-1>", _on_release, add="+")
+
+    def _on_notebook_tab_changed(self, _e: Any = None) -> None:
+        """Micro-paneo y repintado limpio al cambiar entre pestañas del panel lateral."""
+        try:
+            cur_id = self.notebook.select()
+            if not cur_id:
+                return
+            tab_w = self.root.nametowidget(cur_id)
+            self._force_win32_redraw(tab_w)
+        except Exception:
+            pass
+
+    def _render_mandala_once(self) -> None:
+        if self._mandala is None or not hasattr(self, "chat_canvas") or not self.chat_canvas.winfo_exists():
+            return
+        vw = self.chat_canvas.winfo_width()
+        vh = self.chat_canvas.winfo_height()
+        top_y = float(self.chat_canvas.canvasy(0))
+        rms, bands, src = AUDIO_BUS.sample_now()
+        cur_state = "thinking" if self._is_busy else self.app.state.state.value
+        self._mandala.agent_state = cur_state
+        self._mandala.render_frame(
+            viewport_w=vw,
+            viewport_h=vh,
+            scroll_top_y=top_y,
+            audio_rms=rms,
+            audio_bands=bands,
+            audio_source=src,
+        )
+
+    def _tick_mandala(self) -> None:
+        self._mandala_job = None
+        if not self.root.winfo_exists():
+            return
+        try:
+            # Pausar renderizado a 0% CPU cuando la ventana está minimizada o el modo es 'off'
+            is_minimized = self.root.state() == "iconic"
+            if not is_minimized and self._mandala is not None and self._mandala.mode != "off":
+                self._render_mandala_once()
+        except Exception:
+            pass
+        self._mandala_job = self.root.after(34, self._tick_mandala)
+
+    def _on_mandala_settings_changed(self, _e: Any = None) -> None:
+        lbl = self.mandala_mode_var.get()
+        if "Caleidoscopio" in lbl:
+            mode = "kaleidoscope"
+        elif "Núcleo" in lbl:
+            mode = "neural_orb"
+        elif "Desactivado" in lbl:
+            mode = "off"
         else:
-            self.h_pane.add(self.side_panel_card, stretch="never", minsize=250, width=365)
+            mode = "jarvis_ultron"
+        val = max(0.15, min(1.0, float(self.mandala_intensity_var.get())))
+        self.app.config.ui.mandala_mode = mode
+        self.app.config.ui.mandala_intensity = round(val, 2)
+        if self._mandala is not None:
+            self._mandala.mode = mode
+            self._mandala.intensity = val
+            if mode == "off":
+                self._mandala.clear()
+            else:
+                self._render_mandala_once()
+        try:
+            save_config(self.app.config, self.config_path)
+        except Exception:
+            pass
+
+    def _toggle_chat_bubbles_animated(self, force_visible: Optional[bool] = None) -> None:
+        """Oculta o muestra el chat con animación suave de paneo vertical + difuminado alpha (0..1)."""
+        target_vis = (not self._chat_bubbles_visible) if force_visible is None else bool(force_visible)
+        self._chat_bubbles_visible = target_vis
+        self.app.config.ui.chat_bubbles_visible = target_vis
+        try:
+            save_config(self.app.config, self.config_path)
+        except Exception:
+            pass
+
+        if hasattr(self, "chat_vis_btn"):
+            self.chat_vis_btn.config(text="👁 Ocultar chat" if target_vis else "✦ Mostrar chat")
+        if self._mandala is not None:
+            self._mandala.set_showcase(not target_vis)
+
+        if self._chat_fade_job is not None:
+            try:
+                self.root.after_cancel(self._chat_fade_job)
+            except Exception:
+                pass
+            self._chat_fade_job = None
+
+        start_a = self._chat_alpha
+        end_a = 1.0 if target_vis else 0.0
+        start_y = self._chat_pan_y
+        end_y = 0.0 if target_vis else 28.0
+        steps = 14
+
+        def _step_fade(i: int) -> None:
+            self._chat_fade_job = None
+            if not self.root.winfo_exists():
+                return
+            t = min(1.0, (i + 1) / float(steps))
+            # Ease-in-out cúbico suave
+            ease = 4 * t * t * t if t < 0.5 else 1.0 - ((-2 * t + 2) ** 3) / 2.0
+            self._chat_alpha = start_a + (end_a - start_a) * ease
+            self._chat_pan_y = start_y + (end_y - start_y) * ease
+            self._layout_canvas_bubbles()
+            self._render_mandala_once()
+            if i + 1 < steps:
+                self._chat_fade_job = self.root.after(16, lambda: _step_fade(i + 1))
+
+        _step_fade(0)
+
+    def _toggle_panel(self) -> None:
+        """Desliza suavemente el panel lateral hacia afuera/adentro con animación ease-in-out y cero rastros."""
+        if self._panel_animating:
+            return
+        total_w = self.h_pane.winfo_width()
+        if total_w < 500 or not self.root.winfo_ismapped():
+            if self._panel_visible:
+                self.h_pane.forget(self.side_panel_card)
+                self._panel_visible = False
+            else:
+                self.h_pane.add(self.side_panel_card, stretch="never", minsize=356, width=404)
+                self._panel_visible = True
+            return
+
+        self._panel_animating = True
+        steps = 10
+        if self._panel_visible:
+            try:
+                start_x = self.h_pane.sash_coord(0)[0]
+            except Exception:
+                start_x = total_w - 404
+            end_x = total_w - 6
+
+            def _slide_out(i: int) -> None:
+                if not self.root.winfo_exists():
+                    self._panel_animating = False
+                    return
+                t = (i + 1) / float(steps)
+                ease = t * t * (3.0 - 2.0 * t)
+                nx = round(start_x + (end_x - start_x) * ease)
+                try:
+                    self.h_pane.sash_place(0, nx, 0)
+                    self._force_win32_redraw(self.h_pane)
+                except Exception:
+                    pass
+                if i + 1 < steps:
+                    self.root.after(15, lambda: _slide_out(i + 1))
+                else:
+                    self.h_pane.forget(self.side_panel_card)
+                    self._panel_visible = False
+                    self._panel_animating = False
+                    self._update_bubble_wraplengths()
+                    self._force_win32_redraw(self.body)
+
+            _slide_out(0)
+        else:
+            self.h_pane.add(self.side_panel_card, stretch="never", minsize=356, width=20)
             self._panel_visible = True
+            start_x = total_w - 16
+            end_x = max(460, total_w - 404)
+
+            def _slide_in(i: int) -> None:
+                if not self.root.winfo_exists():
+                    self._panel_animating = False
+                    return
+                t = (i + 1) / float(steps)
+                ease = 1.0 - (1.0 - t) ** 3
+                nx = round(start_x + (end_x - start_x) * ease)
+                try:
+                    self.h_pane.sash_place(0, nx, 0)
+                    self._force_win32_redraw(self.h_pane)
+                except Exception:
+                    pass
+                if i + 1 < steps:
+                    self.root.after(15, lambda: _slide_in(i + 1))
+                else:
+                    self._panel_animating = False
+                    self._update_bubble_wraplengths()
+                    self._force_win32_redraw(self.body)
+
+            _slide_in(0)
 
     def _toggle_console(self) -> None:
+        """Desliza suavemente la consola inferior hacia abajo/arriba con easing fluido."""
+        if self._console_animating:
+            return
+        total_h = self.v_pane.winfo_height()
+        if total_h < 280 or not self.root.winfo_ismapped():
+            if self._console_visible:
+                self.v_pane.forget(self.console_frame)
+                self._console_visible = False
+            else:
+                self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=138)
+                self._console_visible = True
+            return
+
+        self._console_animating = True
+        steps = 9
         if self._console_visible:
-            self.v_pane.forget(self.console_frame)
-            self._console_visible = False
+            try:
+                start_y = self.v_pane.sash_coord(0)[1]
+            except Exception:
+                start_y = total_h - 138
+            end_y = total_h - 4
+
+            def _collapse(i: int) -> None:
+                if not self.root.winfo_exists():
+                    self._console_animating = False
+                    return
+                t = (i + 1) / float(steps)
+                ease = t * t * (3.0 - 2.0 * t)
+                ny = round(start_y + (end_y - start_y) * ease)
+                try:
+                    self.v_pane.sash_place(0, 0, ny)
+                    self._force_win32_redraw(self.v_pane)
+                except Exception:
+                    pass
+                if i + 1 < steps:
+                    self.root.after(15, lambda: _collapse(i + 1))
+                else:
+                    self.v_pane.forget(self.console_frame)
+                    self._console_visible = False
+                    self._console_animating = False
+                    self._force_win32_redraw(self.left_area)
+
+            _collapse(0)
         else:
-            self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=138)
+            self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=18)
             self._console_visible = True
+            start_y = total_h - 16
+            end_y = max(215, total_h - 142)
+
+            def _expand(i: int) -> None:
+                if not self.root.winfo_exists():
+                    self._console_animating = False
+                    return
+                t = (i + 1) / float(steps)
+                ease = 1.0 - (1.0 - t) ** 3
+                ny = round(start_y + (end_y - start_y) * ease)
+                try:
+                    self.v_pane.sash_place(0, 0, ny)
+                    self._force_win32_redraw(self.v_pane)
+                except Exception:
+                    pass
+                if i + 1 < steps:
+                    self.root.after(15, lambda: _expand(i + 1))
+                else:
+                    self._console_animating = False
+                    self._force_win32_redraw(self.left_area)
+
+            _expand(0)
+
+    def _open_help_qa_dialog(self) -> None:
+        """Centro interactivo de Ayuda y Preguntas Frecuentes (Q&A) con buscador y accesos directos."""
+        win = _DarkModal(self.root, "Centro de Ayuda y Preguntas Frecuentes (Q&A)", width=840, height=620)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(
+            hdr,
+            text="❓ Centro de Ayuda y Preguntas Frecuentes (Q&A)",
+            bg=BG_SURFACE,
+            fg="#ffffff",
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w", padx=16, pady=(10, 2))
+        tk.Label(
+            hdr,
+            text="Respuestas claras y cotidianas sobre modelos, motores, voces, Mandala/Caleidoscopio, Modo Piloto, RAG, rutinas y privacidad.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
+        count_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        count_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._make_btn(foot, "Cerrar", win.close_animated).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        filter_row = tk.Frame(body, bg=BG_CANVAS)
+        filter_row.pack(fill=tk.X, pady=(0, 8))
+        cat_var = tk.StringVar(value="Todas")
+        q_var = tk.StringVar(value="")
+
+        cat_grp = tk.Frame(filter_row, bg=BG_CANVAS)
+        cat_grp.pack(side=tk.LEFT, padx=(0, 10))
+        tk.Label(cat_grp, text="CATEGORÍA", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+        cat_cb = ttk.Combobox(cat_grp, textvariable=cat_var, values=list(QA_CATEGORIES), state="readonly", width=24)
+        cat_cb.pack()
+
+        s_grp = tk.Frame(filter_row, bg=BG_CANVAS)
+        s_grp.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(s_grp, text="BUSCAR DUDA O PALABRA CLAVE (EJ. 'VRAM', 'CLONAR', 'HYBRID', 'PILOTO', 'MANDALA')", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+        s_ent = self._make_entry(s_grp, q_var, font=("Segoe UI", 9))
+        s_ent.pack(fill=tk.X, ipady=3)
+
+        rc = _RoundedCard(body, bg=BG_INPUT, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2, expand_height=True)
+        rc.pack(fill=tk.BOTH, expand=True)
+        qa_canvas = tk.Canvas(rc.body, bg=BG_INPUT, highlightthickness=0, bd=0)
+        qa_sb = ttk.Scrollbar(rc.body, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar", command=qa_canvas.yview)
+        qa_inner = tk.Frame(qa_canvas, bg=BG_INPUT)
+        qa_win_id = qa_canvas.create_window((0, 0), window=qa_inner, anchor="nw")
+        qa_canvas.configure(yscrollcommand=qa_sb.set)
+        qa_sb.pack(side=tk.RIGHT, fill=tk.Y)
+        qa_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        qa_inner.bind("<Configure>", lambda _e: qa_canvas.configure(scrollregion=qa_canvas.bbox("all")))
+        qa_canvas.bind("<Configure>", lambda e: qa_canvas.itemconfig(qa_win_id, width=max(200, e.width)))
+        self._bind_touch_pan(qa_canvas)
+
+        def _jump_to_action(key: Optional[str]) -> None:
+            if not key:
+                return
+            win.close_animated()
+            if not self._panel_visible and key.startswith("tab_"):
+                self._toggle_panel()
+            actions_map: dict[str, Callable[[], None]] = {
+                "tab_model": lambda: self.notebook.select(self.tab_model),
+                "tab_voice": lambda: self.notebook.select(self.tab_voice),
+                "tab_theme": lambda: self.notebook.select(self.tab_theme),
+                "open_models": self._open_model_manager_dialog,
+                "open_vram": self._open_vram_dialog,
+                "open_voices": self._open_voice_manager_dialog,
+                "open_clone": self._open_voice_clone_dialog,
+                "open_privacy": self._open_privacy_sovereignty_dialog,
+                "open_kb": self._open_knowledge_base_dialog,
+                "open_routines": self._open_routines_manager_dialog,
+                "open_memory": self._open_memory_manager_dialog,
+                "open_doctor": self._open_doctor_dialog,
+            }
+            fn = actions_map.get(key)
+            if fn is not None:
+                self.root.after(160, fn)
+
+        def _render_qa(*_: Any) -> None:
+            for w in qa_inner.winfo_children():
+                w.destroy()
+            cat = cat_var.get()
+            q = q_var.get().strip().lower()
+            shown = [
+                it for it in QA_CATALOG
+                if (cat == "Todas" or it.category == cat)
+                and (not q or q in it.question.lower() or q in it.answer.lower() or q in it.category.lower())
+            ]
+            count_lbl.config(text=f"Mostrando {len(shown)} de {len(QA_CATALOG)} preguntas frecuentes")
+
+            for it in shown:
+                card_rc = _RoundedCard(qa_inner, bg=BG_SURFACE, parent_bg=BG_INPUT, border_color=BORDER, radius=11, pad=4)
+                card_rc.pack(fill=tk.X, padx=10, pady=(7, 0))
+                cb = card_rc.body
+
+                top_f = tk.Frame(cb, bg=BG_SURFACE)
+                top_f.pack(fill=tk.X, padx=10, pady=(6, 2))
+                self._make_pill(top_f, it.category, bg=ACCENT_SOFT, fg=ACCENT_TEXT).pack(side=tk.LEFT)
+                if it.action_key and it.action_label:
+                    self._make_soft_btn(top_f, it.action_label, lambda k=it.action_key: _jump_to_action(k), padx=8, pady=2).pack(side=tk.RIGHT)
+
+                tk.Label(
+                    cb,
+                    text=it.question,
+                    bg=BG_SURFACE,
+                    fg="#ffffff",
+                    font=("Segoe UI", 10, "bold"),
+                    justify=tk.LEFT,
+                    wraplength=700,
+                    anchor="w",
+                ).pack(fill=tk.X, padx=10, pady=(2, 3))
+                tk.Label(
+                    cb,
+                    text=it.answer,
+                    bg=BG_SURFACE,
+                    fg=FG_SECONDARY,
+                    font=("Segoe UI", 9),
+                    justify=tk.LEFT,
+                    wraplength=700,
+                    anchor="w",
+                ).pack(fill=tk.X, padx=10, pady=(0, 8))
+
+            tk.Frame(qa_inner, bg=BG_INPUT, height=10).pack()
+            qa_canvas.yview_moveto(0)
+
+        cat_cb.bind("<<ComboboxSelected>>", _render_qa)
+        q_var.trace_add("write", _render_qa)
+        _render_qa()
 
     def _on_toggle_speak(self) -> None:
         self.app.config.ui.chat_speak_replies = bool(self.speak_var.get())
@@ -6860,6 +7582,10 @@ class JarvisChatWindow:
             self.app.tray.reload_theme(t, assistant_name=self.assistant_name)
         if self._orb is not None:
             self._orb.set_theme(t)
+        if self._mandala is not None:
+            self._mandala.set_theme(BG_SIDEBAR, ACCENT)
+            self._render_mandala_once()
+        self._layout_canvas_bubbles()
         self._log_console(f"Tema '{t.preset}' guardado en config.yaml (acento={t.accent}).", "ok")
         if self._ask_rounded_confirm(
             "Aplicar nuevo tema",
@@ -7216,6 +7942,12 @@ class JarvisChatWindow:
         self._on_close()
 
     def _on_close(self) -> None:
+        if self._mandala_job is not None:
+            try:
+                self.root.after_cancel(self._mandala_job)
+            except Exception:
+                pass
+            self._mandala_job = None
         if getattr(self, "_pilot_hud", None) is not None and self._pilot_hud is not None:
             self._pilot_hud.destroy()
         if self._orb is not None:
@@ -7234,4 +7966,19 @@ class JarvisChatWindow:
             pass
 
     def run(self) -> None:
+        try:
+            self.root.attributes("-alpha", 0.0)
+
+            def _fade_in(step: int) -> None:
+                if not self.root.winfo_exists():
+                    return
+                t = min(1.0, (step + 1) / 10.0)
+                ease = 1.0 - (1.0 - t) ** 3
+                self.root.attributes("-alpha", round(ease, 3))
+                if step + 1 < 10:
+                    self.root.after(16, lambda: _fade_in(step + 1))
+
+            self.root.after(20, lambda: _fade_in(0))
+        except Exception:
+            pass
         self.root.mainloop()

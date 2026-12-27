@@ -22,6 +22,7 @@ import numpy as np
 import sounddevice as sd
 
 from jarvis.config import PROJECT_ROOT, TTSConfig
+from jarvis.ui.audio_reactive import AUDIO_BUS
 
 logger = logging.getLogger(__name__)
 
@@ -323,7 +324,9 @@ class LocalTTS:
         arr = np.clip(arr, -1.0, 1.0)
         pcm = (arr * 32767.0).astype(np.int16)
         if not self._stop_flag.is_set() and pcm.size > 0:
+            AUDIO_BUS.schedule_playback_envelope(pcm, 24000, source="tts")
             sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
+            AUDIO_BUS.clear_playback()
 
     def _speak_edge(self, text: str) -> None:
         import edge_tts
@@ -350,7 +353,9 @@ class LocalTTS:
             if chunks and not self._stop_flag.is_set():
                 pcm = np.concatenate(chunks).astype(np.float32) * float(self.config.volume)
                 pcm = np.clip(pcm, -32768, 32767).astype(np.int16)
+                AUDIO_BUS.schedule_playback_envelope(pcm, 24000, source="tts")
                 sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
+                AUDIO_BUS.clear_playback()
         finally:
             try:
                 Path(tmp_mp3).unlink(missing_ok=True)
@@ -359,6 +364,7 @@ class LocalTTS:
 
     def stop(self) -> None:
         self._stop_flag.set()
+        AUDIO_BUS.clear_playback()
         try:
             sd.stop()
         except Exception:
@@ -393,7 +399,10 @@ class LocalTTS:
                 if idx == 0:
                     pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
                 try:
+                    AUDIO_BUS.schedule_playback_envelope(pcm, sr, source="tts")
                     sd.play(pcm, samplerate=sr, device=self.output_device, blocking=True)
                 except Exception as exc:
                     logger.error("Error reproduciendo voz TTS: %s", exc)
                     break
+                finally:
+                    AUDIO_BUS.clear_playback()

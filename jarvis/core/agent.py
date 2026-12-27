@@ -210,6 +210,9 @@ def _select_relevant_tool_schemas(
     if any(k in q for k in ("cámara", "camara", "webcam", "qué tengo en la mano", "que tengo en la mano", "mira por la cámara", "mira esto")):
         selected.update({"webcam_look"})
 
+    if any(k in q for k in ("calcula", "cuánto es", "cuanto es", "convierte", "unidades", "mpa", "psi", "pulgadas", "milímetros", "milimetros", "coseno", "seno", "raíz", "raiz", "git", "commits", "rama")):
+        selected.update({"calc_math", "convert_units", "git_repo_status"})
+
     if any(k in q for k in ("vram", "gpu", "memoria de video", "modo juego", "libera")):
         selected.update({"get_vram_status", "release_vram"})
 

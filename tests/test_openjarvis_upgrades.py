@@ -295,6 +295,83 @@ def run_tests() -> tuple[bool, list[str]]:
     denied = reg_cap.execute("webcam_look", {})
     _check(not denied.ok and "Desactivado" in str(denied.output), "Matriz de permisos del usuario bloquea herramientas desactivadas", f"Permiso no respetado: {denied}")
 
+    # 16. Mandala Neural / Caleidoscopio Reactivo al Audio + Centro Q&A + Herramientas de Ingeniería
+    from jarvis.ui.audio_reactive import AUDIO_BUS, compute_spectrum_24
+    from jarvis.ui.neural_mandala import NeuralMandalaVisualizer, blend_hex, derive_harmonic_palette
+    from jarvis.ui.help_center import QA_CATALOG, QA_CATEGORIES
+    from jarvis.tools.engineering_utils import calc_math, convert_units, git_repo_status
+    import tkinter as tk
+
+    t_tone = np.linspace(0, 0.25, int(24000 * 0.25), endpoint=False, dtype=np.float32)
+    wave_tone = 0.65 * np.sin(2 * np.pi * 440.0 * t_tone) + 0.30 * np.sin(2 * np.pi * 1760.0 * t_tone)
+    rms_t, bands_t = compute_spectrum_24(wave_tone, 24000)
+    _check(
+        rms_t > 0.25 and len(bands_t) == 24 and max(bands_t) > 0.2,
+        f"compute_spectrum_24 extrae RMS ({rms_t:.2f}) y 24 bandas FFT logarítmicas",
+        f"Espectro inválido: rms={rms_t}, len={len(bands_t)}",
+    )
+    AUDIO_BUS.schedule_playback_envelope(wave_tone, 24000, source="tts")
+    rms_now, bands_now, src_now = AUDIO_BUS.sample_now()
+    AUDIO_BUS.clear_playback()
+    _check(
+        src_now == "tts" and rms_now > 0.15 and len(bands_now) == 24,
+        f"AUDIO_BUS sincroniza envolvente precalculada de voz TTS en tiempo real (rms={rms_now:.2f}, src={src_now})",
+        f"AUDIO_BUS no activo: rms={rms_now}, src={src_now}",
+    )
+
+    pal = derive_harmonic_palette("#ef4444")
+    _check(
+        blend_hex("#000000", "#ffffff", 0.5) in ("#7f7f7f", "#808080") and "secondary" in pal and "deep" in pal,
+        f"derive_harmonic_palette genera armónicos cromáticos para la paleta del usuario ({pal['secondary']} / {pal['deep']})",
+        f"Paleta falló: {pal}",
+    )
+
+    tk_root = tk.Tk()
+    tk_root.withdraw()
+    try:
+        cv = tk.Canvas(tk_root, width=640, height=420, bg="#090a0f", highlightthickness=0)
+        viz = NeuralMandalaVisualizer(cv, bg_hex="#090a0f", accent_hex="#ef4444", mode="jarvis_ultron", intensity=0.85)
+        counts_by_mode = {}
+        for m_name, st_name in (("jarvis_ultron", "thinking"), ("kaleidoscope", "speaking"), ("neural_orb", "executing"), ("off", "listening")):
+            viz.set_theme(bg_hex="#090a0f", accent_hex="#ef4444")
+            viz.mode = m_name
+            viz.agent_state = st_name
+            viz.render_frame(
+                viewport_w=640,
+                viewport_h=420,
+                scroll_top_y=0.0,
+                audio_rms=0.55,
+                audio_bands=bands_t,
+                audio_source="tts",
+            )
+            counts_by_mode[m_name] = len(cv.find_withtag(viz.TAG))
+        _check(
+            counts_by_mode["jarvis_ultron"] > 40 and counts_by_mode["kaleidoscope"] > 30 and counts_by_mode["neural_orb"] > 25 and counts_by_mode["off"] == 0,
+            f"NeuralMandalaVisualizer renderiza los 4 modos correctamente ({counts_by_mode})",
+            f"Conteo de vectores inesperado: {counts_by_mode}",
+        )
+    finally:
+        tk_root.destroy()
+
+    _check(
+        len(QA_CATALOG) >= 12 and len(QA_CATEGORIES) >= 6 and all(q.question and q.answer for q in QA_CATALOG),
+        f"Centro de Ayuda y Q&A contiene {len(QA_CATALOG)} guías cotidianas en {len(QA_CATEGORIES)} categorías",
+        "Catálogo Q&A incompleto",
+    )
+
+    r_math = calc_math("sqrt(3**2 + 4**2) + sin(pi/2)")
+    r_unit = convert_units(145.0377, "psi", "mpa")
+    r_temp = convert_units(100.0, "c", "f")
+    r_git = git_repo_status(str(Path(__file__).resolve().parent.parent))
+    _check(
+        r_math.ok and abs(r_math.output["result"] - 6.0) < 1e-6
+        and r_unit.ok and abs(r_unit.output["result"] - 1.0) < 1e-3
+        and r_temp.ok and abs(r_temp.output["result"] - 212.0) < 1e-6
+        and r_git.ok,
+        "Herramientas de ingeniería (calc_math, convert_units psi->MPa / °C->°F, git_repo_status) exactas",
+        f"Fallo herramientas ing: math={r_math} unit={r_unit} temp={r_temp} git={r_git}",
+    )
+
     return ok_all, notes
 
 

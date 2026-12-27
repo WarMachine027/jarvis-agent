@@ -11,6 +11,8 @@ from typing import Optional
 import numpy as np
 import sounddevice as sd
 
+from jarvis.ui.audio_reactive import AUDIO_BUS
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,7 +88,9 @@ def play_chime(kind: str = "wake", output_device: Optional[int] = None, volume: 
         chunks.append(np.zeros(int(sr * 0.05), dtype=np.float32))
 
         audio = np.concatenate(chunks)
+        AUDIO_BUS.schedule_playback_envelope(audio, sr, source="chime")
         sd.play(audio, samplerate=sr, device=output_device, blocking=True)
+        AUDIO_BUS.clear_playback()
     except Exception as exc:
         logger.debug("No se pudo reproducir tono %s: %s", kind, exc)
 
@@ -215,6 +219,7 @@ class ThinkingHeartbeat:
                         ramp = np.clip((np.arange(len(chunk)) + written) / float(fade_samples), 0.0, 1.0).astype(np.float32)
                         chunk *= ramp
                     written += len(chunk)
+                    AUDIO_BUS.feed_live_chunk(chunk, sr, source="heartbeat")
                     stream.write(chunk.reshape(-1, 1))
         except Exception as exc:
             logger.debug("Heartbeat de pensamiento no disponible: %s", exc)
@@ -240,7 +245,9 @@ def record_command(
     def _cb(indata, frames, time_info, status):
         if status:
             logger.debug("Audio input status: %s", status)
-        audio_q.put(indata[:, 0].copy())
+        blk = indata[:, 0].copy()
+        AUDIO_BUS.feed_live_chunk(blk, sample_rate, source="mic")
+        audio_q.put(blk)
 
     collected: list[np.ndarray] = []
     pre_roll: list[np.ndarray] = []
