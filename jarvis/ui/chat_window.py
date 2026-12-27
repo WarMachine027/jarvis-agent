@@ -1365,7 +1365,8 @@ class JarvisChatWindow:
 
     def _load_logo_assets(self) -> None:
         accent_hex = getattr(getattr(self.app.config, "theme", None), "accent", "#f59e0b") or "#f59e0b"
-        ico_path = ensure_themed_icon_file(accent_hex)
+        mandala_mode = str(getattr(getattr(self.app.config, "ui", None), "mandala_mode", "jarvis_ultron") or "jarvis_ultron")
+        ico_path = ensure_themed_icon_file(accent_hex, mode=mandala_mode)
         if not ico_path.exists():
             ico_path = PROJECT_ROOT / "jarvis" / "ui" / "jarvis_mandala.ico"
         if not ico_path.exists():
@@ -1386,7 +1387,7 @@ class JarvisChatWindow:
         try:
             from PIL import ImageTk
 
-            im = recolor_logo_image(accent_hex, size=36)
+            im = recolor_logo_image(accent_hex, size=36, mode=mandala_mode)
             if im is not None:
                 self._logo_photo = ImageTk.PhotoImage(im)
         except Exception as exc:
@@ -2544,8 +2545,8 @@ class JarvisChatWindow:
 
         c_mand = self._make_card(
             f,
-            "Fondo Neural Animado (12 Modelos Matemáticos)",
-            info="Elige entre 11 modelos matemáticos audio-reactivos (Matriz Jarvis/Ultron, Mandala Estrella Clásico, Lorenz 3D, Lissajous, Fourier, Toroide 4D, Fibonacci, Cimática, Merkaba, etc.) o apágalo.",
+            "Fondo Neural y Logo Dinámico (18 Modelos)",
+            info="El modelo matemático que elijas controla TAMBIÉN el logo de la ventana, la bandeja y el acceso directo del Escritorio, adaptándose a tu color activo.",
         )
         cur_m_mode = str(getattr(self.app.config.ui, "mandala_mode", "jarvis_ultron") or "jarvis_ultron")
         self.mandala_mode_var = tk.StringVar(value=MANDALA_MODES.get(cur_m_mode, MANDALA_MODES["jarvis_ultron"]))
@@ -5607,6 +5608,19 @@ class JarvisChatWindow:
                 "modo chladni": "chladni_cymatics",
                 "modo merkaba": "sacred_merkaba",
                 "flor de la vida": "sacred_merkaba",
+                "modo reactor": "arc_reactor",
+                "reactor arc": "arc_reactor",
+                "modo teseracto": "hypercube_tesseract",
+                "modo hipercubo": "hypercube_tesseract",
+                "modo fractal": "sierpinski_fractal",
+                "modo sierpinski": "sierpinski_fractal",
+                "modo rosa": "rose_maurer",
+                "modo maurer": "rose_maurer",
+                "modo orbital": "quantum_orbitals",
+                "modo atomo": "quantum_orbitals",
+                "modo átomo": "quantum_orbitals",
+                "modo mobius": "mobius_ribbon",
+                "modo möbius": "mobius_ribbon",
                 "desactiva el fondo": "off",
             }
             if low_cmd in _mode_cmds:
@@ -7148,6 +7162,7 @@ class JarvisChatWindow:
     def _on_mandala_settings_changed(self, _e: Any = None) -> None:
         lbl = self.mandala_mode_var.get()
         mode = MANDALA_LABEL_TO_MODE.get(lbl, "jarvis_ultron")
+        prev_mode = str(getattr(self.app.config.ui, "mandala_mode", "jarvis_ultron") or "jarvis_ultron")
         val = max(0.15, min(1.0, float(self.mandala_intensity_var.get())))
         keep_hidden = bool(self.keep_hidden_var.get()) if hasattr(self, "keep_hidden_var") else True
         self.app.config.ui.mandala_mode = mode
@@ -7164,6 +7179,29 @@ class JarvisChatWindow:
             save_config(self.app.config, self.config_path)
         except Exception:
             pass
+
+        # Si el usuario cambió el modelo matemático, actualizar también el logo, ícono de ventana, bandeja y acceso directo
+        if mode != prev_mode:
+            self._load_logo_assets()
+            if self._logo_photo is not None and hasattr(self, "header_logo_lbl"):
+                self.header_logo_lbl.config(image=self._logo_photo)
+            if getattr(self.app, "tray", None) is not None:
+                self.app.tray.reload_theme(
+                    self.app.config.theme,
+                    assistant_name=self.assistant_name,
+                    mandala_mode=mode,
+                )
+            shortcuts_script = PROJECT_ROOT / "scripts" / "setup_shortcuts.py"
+            if shortcuts_script.exists():
+                threading.Thread(
+                    target=lambda: subprocess.run(
+                        [sys.executable, str(shortcuts_script)],
+                        cwd=str(PROJECT_ROOT),
+                        capture_output=True,
+                        creationflags=0x08000000,
+                    ),
+                    daemon=True,
+                ).start()
 
     def _toggle_chat_bubbles_animated(self, force_visible: Optional[bool] = None) -> None:
         """Oculta o muestra el chat con animación suave de paneo vertical + difuminado alpha (0..1)."""
@@ -7846,7 +7884,8 @@ class JarvisChatWindow:
                 daemon=True,
             ).start()
         if getattr(self.app, "tray", None) is not None:
-            self.app.tray.reload_theme(t, assistant_name=self.assistant_name)
+            cur_mode = str(getattr(self.app.config.ui, "mandala_mode", "jarvis_ultron") or "jarvis_ultron")
+            self.app.tray.reload_theme(t, assistant_name=self.assistant_name, mandala_mode=cur_mode)
         if self._orb is not None:
             self._orb.set_theme(t)
         if self._mandala is not None:

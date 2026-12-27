@@ -13,7 +13,13 @@ Dibuja directamente sobre `tk.Canvas` (primitivas vectoriales ligeras a ~30 FPS,
 9.  `fibonacci_spiral`: Espiral Áurea de Fibonacci (filotaxis a 137.50776° con ondas estacionarias acústicas).
 10. `chladni_cymatics`: Cimática Resonante y Patrones Nodales de Chladni excitados por graves, medios y agudos.
 11. `sacred_merkaba`: Merkaba 3D (doble tetraedro estrellado contrarrotante) + celosía sagrada Flor de la Vida.
-12. `off`: Desactivado (0% CPU).
+12. `arc_reactor`: Reactor Arc Stark (núcleo de plasma, turbinas triangulares/radiales y bobinas electromagnéticas).
+13. `hypercube_tesseract`: Hipercubo 4D (Teseracto giratorio en planos XW/YZ proyectado en perspectiva).
+14. `sierpinski_fractal`: Fractal Triángulo de Sierpinski recursivo girando con simetría triangular viva.
+15. `rose_maurer`: Rosa Polar de Maurer (geometría armónica de alta precisión con pétalos y cuerdas).
+16. `quantum_orbitals`: Orbitales Cuánticos de Hidrógeno (núcleo atómico y 3 elipses de probabilidad en 3D).
+17. `mobius_ribbon`: Banda de Möbius 3D (topología infinita de una sola cara rotando suavemente).
+18. `off`: Desactivado (0% CPU).
 """
 
 from __future__ import annotations
@@ -26,10 +32,12 @@ import tkinter as tk
 import numpy as np
 
 MANDALA_MODES: dict[str, str] = {
-    "jarvis_ultron": "Matriz Neural Jarvis / Ultron (Avengers · Nuevo Logo)",
-    "classic_logo": "Mandala Estrella Clásico (Logo Original 12 Puntas)",
+    "jarvis_ultron": "Matriz Neural Jarvis / Ultron (Avengers)",
+    "classic_logo": "Mandala Estrella Clásico (12 Puntas)",
     "kaleidoscope": "Caleidoscopio Sagrado D10 (Espejos)",
     "neural_orb": "Núcleo de Partículas 3D (OpenUltron)",
+    "arc_reactor": "Reactor Arc (Turbinas y Bobinas)",
+    "hypercube_tesseract": "Hipercubo 4D (Teseracto Giratorio)",
     "lorenz_attractor": "Atractor Caótico de Lorenz 3D",
     "lissajous": "Armonógrafo Cuántico de Lissajous",
     "fourier_spirograph": "Epiciclos de Fourier y Espirógrafo",
@@ -37,6 +45,10 @@ MANDALA_MODES: dict[str, str] = {
     "fibonacci_spiral": "Espiral Áurea de Fibonacci (Phi)",
     "chladni_cymatics": "Cimática Resonante y Ondas de Chladni",
     "sacred_merkaba": "Merkaba 3D y Flor de la Vida",
+    "sierpinski_fractal": "Fractal Triángulo de Sierpinski",
+    "rose_maurer": "Rosa Polar de Maurer (Armónica)",
+    "quantum_orbitals": "Orbitales Cuánticos (Modelo Atómico)",
+    "mobius_ribbon": "Banda de Möbius 3D (Infinito)",
     "off": "Desactivado (Fondo limpio 0% CPU)",
 }
 
@@ -301,6 +313,18 @@ class NeuralMandalaVisualizer:
             self._draw_chladni_cymatics(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, now)
         elif m == "sacred_merkaba":
             self._draw_sacred_merkaba(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, is_thinking, now)
+        elif m == "arc_reactor":
+            self._draw_arc_reactor(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, is_thinking, now)
+        elif m == "hypercube_tesseract":
+            self._draw_hypercube_tesseract(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, is_thinking, now)
+        elif m == "sierpinski_fractal":
+            self._draw_sierpinski_fractal(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, now)
+        elif m == "rose_maurer":
+            self._draw_rose_maurer(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, now)
+        elif m == "quantum_orbitals":
+            self._draw_quantum_orbitals(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, is_thinking, now)
+        elif m == "mobius_ribbon":
+            self._draw_mobius_ribbon(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, now)
         else:
             self._draw_jarvis_ultron_mandala(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, is_thinking, now)
 
@@ -1106,3 +1130,329 @@ class NeuralMandalaVisualizer:
                 )
 
         self._draw_glowing_core(cx, cy, r * 0.80, eff_alpha, rms, now)
+
+    # ------------------------------------------------------------------
+    # 12. Reactor Arc (Turbinas, Bobinas y Núcleo Triangular)
+    # ------------------------------------------------------------------
+
+    def _draw_arc_reactor(
+        self,
+        cx: float,
+        cy: float,
+        r: float,
+        eff_alpha: float,
+        rms: float,
+        bands: np.ndarray,
+        is_thinking: bool,
+        now: float,
+    ) -> None:
+        c = self.canvas
+        nb = len(bands)
+        c.create_oval(
+            cx - r * 1.15, cy - r * 1.15, cx + r * 1.15, cy + r * 1.15,
+            outline=self._c("deep", eff_alpha * 0.55), width=2, tags=self.TAG,
+        )
+        c.create_oval(
+            cx - r * 1.02, cy - r * 1.02, cx + r * 1.02, cy + r * 1.02,
+            outline=self._c("primary", eff_alpha * 0.72), width=2, tags=self.TAG,
+        )
+        c.create_oval(
+            cx - r * 0.68, cy - r * 0.68, cx + r * 0.68, cy + r * 0.68,
+            outline=self._c("secondary", eff_alpha * 0.68), width=2, tags=self.TAG,
+        )
+
+        # 10 bobinas radiales tipo turbina luminosas sincronizadas con el audio
+        n_coils = 10
+        rot_c = self._phase_1 * 0.25
+        for i in range(n_coils):
+            ang = (i / n_coils) * math.tau + rot_c
+            b_v = float(bands[(i * 2) % nb]) if nb else 0.0
+            a_l = ang - 0.14
+            a_r = ang + 0.14
+            ri = r * 0.70
+            ro = r * (0.98 + b_v * 0.16)
+            pts = [
+                cx + math.cos(a_l) * ri, cy + math.sin(a_l) * ri,
+                cx + math.cos(a_l) * ro, cy + math.sin(a_l) * ro,
+                cx + math.cos(a_r) * ro, cy + math.sin(a_r) * ro,
+                cx + math.cos(a_r) * ri, cy + math.sin(a_r) * ri,
+            ]
+            col = self._c("core" if b_v > 0.35 or is_thinking else "primary", eff_alpha * (0.58 + b_v * 0.38))
+            c.create_polygon(pts, fill=self._c("primary", eff_alpha * (0.14 + b_v * 0.25)), outline=col, width=1, tags=self.TAG)
+
+        # Triángulo inverso icónico de paladio/plasma giratorio + haz interior
+        for mul, ph, ck, lw in (
+            (0.62 + rms * 0.08, -self._phase_2 * 0.45, "core", 2),
+            (0.46 + rms * 0.05, self._phase_1 * 0.6, "secondary", 1),
+        ):
+            tri: list[float] = []
+            for k in range(3):
+                ang = (k / 3.0) * math.tau + math.pi / 2.0 + ph
+                tri.extend([cx + math.cos(ang) * r * mul, cy + math.sin(ang) * r * mul])
+            c.create_polygon(tri, fill=self._c(ck, eff_alpha * 0.08), outline=self._c(ck, eff_alpha * 0.90), width=lw, tags=self.TAG)
+
+        self._draw_glowing_core(cx, cy, r * 0.95, eff_alpha, rms, now)
+
+    # ------------------------------------------------------------------
+    # 13. Hipercubo 4D (Teseracto Giratorio)
+    # ------------------------------------------------------------------
+
+    def _draw_hypercube_tesseract(
+        self,
+        cx: float,
+        cy: float,
+        r: float,
+        eff_alpha: float,
+        rms: float,
+        bands: np.ndarray,
+        is_thinking: bool,
+        now: float,
+    ) -> None:
+        c = self.canvas
+        self._draw_circular_equalizer(cx, cy, r * 1.05, eff_alpha * 0.62, bands, -self._phase_2)
+
+        verts = np.array(
+            [[x, y, z, w] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1) for w in (-1, 1)],
+            dtype=np.float32,
+        )
+        # 32 aristas: dos vértices que difieren exactamente en 1 coordenada
+        edges = [
+            (i, j) for i in range(16) for j in range(i + 1, 16)
+            if int(np.sum(np.abs(verts[i] - verts[j]) > 0.1)) == 1
+        ]
+
+        a_xw = self._phase_1 * 0.72
+        a_yz = self._phase_2 * 0.58
+        a_xz = self._phase_3 * 0.30
+        cxw, sxw = math.cos(a_xw), math.sin(a_xw)
+        cyz, syz = math.cos(a_yz), math.sin(a_yz)
+        cxz, sxz = math.cos(a_xz), math.sin(a_xz)
+
+        proj_x = np.zeros(16, dtype=np.float32)
+        proj_y = np.zeros(16, dtype=np.float32)
+        proj_w = np.zeros(16, dtype=np.float32)
+        sc = r * (0.98 + rms * 0.18 + (0.06 if is_thinking else 0.0))
+
+        for i in range(16):
+            x, y, z, w = [float(v) for v in verts[i]]
+            x1, w1 = x * cxw - w * sxw, x * sxw + w * cxw
+            y1, z1 = y * cyz - z * syz, y * syz + z * cyz
+            x2, z2 = x1 * cxz - z1 * sxz, x1 * sxz + z1 * cxz
+            dw = max(1.2, 3.0 - w1)
+            dz = max(1.2, 3.6 - z2 * (1.8 / dw))
+            f = (2.1 / dw) * (2.6 / dz)
+            proj_x[i] = cx + x2 * f * sc * 0.72
+            proj_y[i] = cy + y1 * f * sc * 0.72
+            proj_w[i] = w1
+
+        for idx_e, (i, j) in enumerate(edges):
+            w_avg = 0.5 * (float(proj_w[i]) + float(proj_w[j]))
+            is_inner = w_avg > 0.25
+            ck = "core" if w_avg > 0.55 else ("primary" if is_inner else "secondary")
+            al = 0.92 if w_avg > 0.55 else (0.72 if is_inner else 0.42)
+            c.create_line(
+                float(proj_x[i]), float(proj_y[i]), float(proj_x[j]), float(proj_y[j]),
+                fill=self._c(ck, eff_alpha * al), width=2 if is_inner else 1, tags=self.TAG,
+            )
+
+        for i in range(16):
+            vr = 3.0 if proj_w[i] > 0.2 else 2.0
+            ck = "core" if proj_w[i] > 0.25 else "primary"
+            c.create_oval(
+                float(proj_x[i]) - vr, float(proj_y[i]) - vr, float(proj_x[i]) + vr, float(proj_y[i]) + vr,
+                fill=self._c(ck, eff_alpha * 0.94), outline="", tags=self.TAG,
+            )
+        self._draw_glowing_core(cx, cy, r * 0.55, eff_alpha, rms, now)
+
+    # ------------------------------------------------------------------
+    # 14. Fractal Triángulo de Sierpinski (Recursivo)
+    # ------------------------------------------------------------------
+
+    def _draw_sierpinski_fractal(
+        self,
+        cx: float,
+        cy: float,
+        r: float,
+        eff_alpha: float,
+        rms: float,
+        bands: np.ndarray,
+        now: float,
+    ) -> None:
+        c = self.canvas
+        nb = len(bands)
+        rot = self._phase_1 * 0.35
+        rad = r * (1.06 + rms * 0.14)
+
+        p1 = (cx + math.cos(rot - math.pi / 2.0) * rad, cy + math.sin(rot - math.pi / 2.0) * rad)
+        p2 = (cx + math.cos(rot - math.pi / 2.0 + math.tau / 3.0) * rad, cy + math.sin(rot - math.pi / 2.0 + math.tau / 3.0) * rad)
+        p3 = (cx + math.cos(rot - math.pi / 2.0 + 2 * math.tau / 3.0) * rad, cy + math.sin(rot - math.pi / 2.0 + 2 * math.tau / 3.0) * rad)
+
+        c.create_oval(cx - rad, cy - rad, cx + rad, cy + rad, outline=self._c("deep", eff_alpha * 0.42), width=1, tags=self.TAG)
+
+        def _subdivide(a: tuple[float, float], b: tuple[float, float], d: tuple[float, float], depth: int, idx_seed: int) -> None:
+            if depth == 0:
+                b_v = float(bands[idx_seed % nb]) if nb else 0.0
+                ck = "core" if b_v > 0.42 else ("primary" if idx_seed % 2 == 0 else "secondary")
+                c.create_polygon(
+                    a[0], a[1], b[0], b[1], d[0], d[1],
+                    fill=self._c(ck, eff_alpha * (0.08 + b_v * 0.22)),
+                    outline=self._c(ck, eff_alpha * (0.58 + b_v * 0.35)),
+                    width=1,
+                    tags=self.TAG,
+                )
+                return
+            ab = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)
+            bc = ((b[0] + d[0]) * 0.5, (b[1] + d[1]) * 0.5)
+            ca = ((d[0] + a[0]) * 0.5, (d[1] + a[1]) * 0.5)
+            _subdivide(a, ab, ca, depth - 1, idx_seed * 3 + 1)
+            _subdivide(ab, b, bc, depth - 1, idx_seed * 3 + 2)
+            _subdivide(ca, bc, d, depth - 1, idx_seed * 3 + 3)
+
+        _subdivide(p1, p2, p3, 3, 1)
+        self._draw_glowing_core(cx, cy, r * 0.58, eff_alpha, rms, now)
+
+    # ------------------------------------------------------------------
+    # 15. Rosa Polar de Maurer (Geometría Armónica)
+    # ------------------------------------------------------------------
+
+    def _draw_rose_maurer(
+        self,
+        cx: float,
+        cy: float,
+        r: float,
+        eff_alpha: float,
+        rms: float,
+        bands: np.ndarray,
+        now: float,
+    ) -> None:
+        c = self.canvas
+        nb = len(bands)
+        bass = float(np.mean(bands[:6])) if nb >= 6 else 0.0
+        n_petals = 6
+        d_deg = 71.0 + math.sin(self._phase_1 * 0.25) * 4.0 + bass * 8.0
+        rad = r * (1.02 + rms * 0.14)
+        rot = self._phase_1 * 0.22
+
+        # Telaraña armónica de Maurer (cuerdas)
+        pts_web: list[float] = []
+        for k in range(121):
+            ang = math.radians(k * d_deg)
+            rr = rad * math.sin(n_petals * ang)
+            pts_web.extend([cx + math.cos(ang + rot) * rr, cy + math.sin(ang + rot) * rr])
+        c.create_line(pts_web, fill=self._c("secondary", eff_alpha * 0.52), width=1, tags=self.TAG)
+
+        # Contorno puro de la rosa polar r = sin(n * theta)
+        pts_rose: list[float] = []
+        for s in range(181):
+            ang = (s / 180.0) * math.tau
+            rr = rad * math.sin(n_petals * ang)
+            pts_rose.extend([cx + math.cos(ang + rot) * rr, cy + math.sin(ang + rot) * rr])
+        c.create_line(pts_rose, fill=self._c("core", eff_alpha * 0.88), width=2, smooth=True, tags=self.TAG)
+
+        self._draw_glowing_core(cx, cy, r * 0.60, eff_alpha, rms, now)
+
+    # ------------------------------------------------------------------
+    # 16. Orbitales Cuánticos (Modelo Atómico 3D)
+    # ------------------------------------------------------------------
+
+    def _draw_quantum_orbitals(
+        self,
+        cx: float,
+        cy: float,
+        r: float,
+        eff_alpha: float,
+        rms: float,
+        bands: np.ndarray,
+        is_thinking: bool,
+        now: float,
+    ) -> None:
+        c = self.canvas
+        nb = len(bands)
+        c.create_oval(
+            cx - r * 1.12, cy - r * 1.12, cx + r * 1.12, cy + r * 1.12,
+            outline=self._c("deep", eff_alpha * 0.30), width=1, tags=self.TAG,
+        )
+
+        # 3 orbitales elípticos inclinados a 60° con electrones brillantes en tránsito
+        for idx_o, (tilt_deg, ck, speed_mul) in enumerate((
+            (0.0, "primary", 1.0),
+            (60.0, "secondary", -1.35),
+            (120.0, "core", 1.65),
+        )):
+            b_v = float(bands[(idx_o * 6) % nb]) if nb else 0.0
+            a_rad = r * (1.04 + b_v * 0.14)
+            b_rad = r * (0.38 + rms * 0.08)
+            tilt = math.radians(tilt_deg) + self._phase_1 * 0.18
+            ct, st = math.cos(tilt), math.sin(tilt)
+            pts: list[float] = []
+            for s in range(72):
+                th = (s / 72.0) * math.tau
+                ex, ey = math.cos(th) * a_rad, math.sin(th) * b_rad
+                pts.extend([cx + ex * ct - ey * st, cy + ex * st + ey * ct])
+            c.create_polygon(pts, fill="", outline=self._c(ck, eff_alpha * 0.72), width=2, smooth=True, tags=self.TAG)
+
+            # Electrón en órbita
+            e_th = now * (3.6 if is_thinking else 2.1) * speed_mul + idx_o * 2.1
+            ex, ey = math.cos(e_th) * a_rad, math.sin(e_th) * b_rad
+            px = cx + ex * ct - ey * st
+            py = cy + ex * st + ey * ct
+            for er, al in ((9.0 + b_v * 6.0, 0.25), (4.2, 0.96)):
+                c.create_oval(px - er, py - er, px + er, py + er, fill=self._c("core", eff_alpha * al), outline="", tags=self.TAG)
+
+        self._draw_glowing_core(cx, cy, r * 0.78, eff_alpha, rms, now)
+
+    # ------------------------------------------------------------------
+    # 17. Banda de Möbius 3D (Topología Infinita)
+    # ------------------------------------------------------------------
+
+    def _draw_mobius_ribbon(
+        self,
+        cx: float,
+        cy: float,
+        r: float,
+        eff_alpha: float,
+        rms: float,
+        bands: np.ndarray,
+        now: float,
+    ) -> None:
+        c = self.canvas
+        nb = len(bands)
+        n_u = 42
+        pts_arr = np.zeros((n_u, 2, 3), dtype=np.float32)
+        half_w = 0.36 + rms * 0.10
+
+        for i in range(n_u):
+            u = (i / float(n_u)) * math.tau
+            b_v = float(bands[i % nb]) if nb else 0.0
+            hw = half_w + b_v * 0.09
+            for j, v in enumerate((-hw, hw)):
+                x = (1.0 + v * math.cos(u * 0.5)) * math.cos(u)
+                y = (1.0 + v * math.cos(u * 0.5)) * math.sin(u)
+                z = v * math.sin(u * 0.5)
+                pts_arr[i, j] = (x, y, z)
+
+        flat = pts_arr.reshape(-1, 3)
+        rot = self._rotate_3d(flat, self._phase_1 * 0.58, self._phase_2 * 0.72, self._phase_3 * 0.24).reshape(n_u, 2, 3)
+        sc = r * 0.92
+        px = cx + rot[:, :, 0] * sc
+        py = cy + rot[:, :, 1] * sc
+        pz = rot[:, :, 2]
+
+        # Costillas transversales + dos bordes continuos (que forman un solo lazo topológico)
+        for i in range(n_u):
+            z_avg = float(0.5 * (pz[i, 0] + pz[i, 1]))
+            ck = "primary" if z_avg > 0.0 else "deep"
+            c.create_line(
+                float(px[i, 0]), float(py[i, 0]), float(px[i, 1]), float(py[i, 1]),
+                fill=self._c(ck, eff_alpha * (0.48 if z_avg > 0.0 else 0.26)), width=1, tags=self.TAG,
+            )
+
+        for side, ck in ((0, "core"), (1, "secondary")):
+            coords: list[float] = []
+            for i in range(n_u):
+                coords.extend([float(px[i, side]), float(py[i, side])])
+            # Al dar una vuelta completa en Möbius, el borde 0 conecta con el 1
+            coords.extend([float(px[0, 1 - side]), float(py[0, 1 - side])])
+            c.create_line(coords, fill=self._c(ck, eff_alpha * 0.88), width=2, smooth=True, tags=self.TAG)
+
+        self._draw_glowing_core(cx, cy, r * 0.56, eff_alpha, rms, now)

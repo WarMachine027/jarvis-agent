@@ -64,8 +64,9 @@ def render_tray_icon(
     state: AgentState,
     size: int = 64,
     theme: Optional[ThemeConfig] = None,
+    mandala_mode: Optional[str] = None,
 ) -> Image.Image:
-    """Genera el ícono del tray basado en el logo mandala con aro y punto del color de estado."""
+    """Genera el ícono del tray basado en el modelo matemático y paleta activos con aro y punto de estado."""
     colors = state_colors_from_theme(theme)
     color = colors.get(state, (34, 197, 94))
 
@@ -82,7 +83,7 @@ def render_tray_icon(
     inner_size = max(16, size - inner_margin * 2)
     accent_hex = getattr(theme, "accent", "#f59e0b") if theme is not None else "#f59e0b"
     try:
-        logo = recolor_logo_image(accent_hex, size=inner_size)
+        logo = recolor_logo_image(accent_hex, size=inner_size, mode=mandala_mode)
         if logo is not None:
             # Recortar circularmente para que encaje limpio dentro del anillo
             mask = Image.new("L", (inner_size, inner_size), 0)
@@ -131,6 +132,7 @@ class JarvisTray:
         theme: Optional[ThemeConfig] = None,
         assistant_name: str = "Jarvis",
         on_cancel: Optional[Callable[[], None]] = None,
+        mandala_mode: Optional[str] = None,
     ) -> None:
         self.state = state
         self.log_file = log_file
@@ -140,18 +142,28 @@ class JarvisTray:
         self.on_exit = on_exit
         self.on_cancel = on_cancel
         self.theme = theme
+        self.mandala_mode = mandala_mode
         self.assistant_name = (assistant_name or "Jarvis").strip()
         self._icon: Optional[pystray.Icon] = None
         self._state_icons: dict[AgentState, Image.Image] = {
-            s: render_tray_icon(s, theme=self.theme) for s in AgentState
+            s: render_tray_icon(s, theme=self.theme, mandala_mode=self.mandala_mode) for s in AgentState
         }
 
-    def reload_theme(self, theme: Optional[ThemeConfig], assistant_name: Optional[str] = None) -> None:
-        """Regenera los íconos del tray al cambiar la paleta de colores o el nombre."""
+    def reload_theme(
+        self,
+        theme: Optional[ThemeConfig],
+        assistant_name: Optional[str] = None,
+        mandala_mode: Optional[str] = None,
+    ) -> None:
+        """Regenera los íconos del tray al cambiar el modelo matemático, la paleta o el nombre."""
         self.theme = theme
+        if mandala_mode is not None:
+            self.mandala_mode = mandala_mode
         if assistant_name:
             self.assistant_name = assistant_name.strip()
-        self._state_icons = {s: render_tray_icon(s, theme=self.theme) for s in AgentState}
+        self._state_icons = {
+            s: render_tray_icon(s, theme=self.theme, mandala_mode=self.mandala_mode) for s in AgentState
+        }
         if self._icon is not None:
             try:
                 cur = self.state.state

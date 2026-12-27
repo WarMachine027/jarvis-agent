@@ -200,22 +200,17 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- VISUALIZADOR Y DISEÑO ---
     QAEntry(
         category="Visualizador y Diseño",
-        question="¿Qué modelos matemáticos incluye el fondo animado y cómo los cambio?",
+        question="¿Qué modelos matemáticos incluye el fondo animado y cómo cambio también el logo con ellos?",
         answer=(
-            "En la pestaña «Tema → Fondo Neural Animado» dispones de 12 modos que adoptan automáticamente tu paleta de colores, respiran al pensar y bailan con las 24 bandas FFT del audio:\n"
-            "1. Matriz Neural Jarvis / Ultron (Avengers · Nuevo Logo)\n"
-            "2. Mandala Estrella Clásico (Logo Original de 12 puntas)\n"
-            "3. Caleidoscopio Sagrado D10 (Espejos)\n"
-            "4. Núcleo de Partículas 3D (OpenUltron)\n"
-            "5. Atractor Caótico de Lorenz 3D\n"
-            "6. Armonógrafo Cuántico de Lissajous\n"
-            "7. Epiciclos de Fourier y Espirógrafo\n"
-            "8. Toroide Hiperbólico 4D (Clifford)\n"
-            "9. Espiral Áurea de Fibonacci (Phi)\n"
-            "10. Cimática Resonante y Ondas de Chladni\n"
-            "11. Merkaba 3D y Flor de la Vida\n"
-            "12. Desactivado (0% CPU).\n"
-            "También puedes cambiarlos escribiendo: `modo mandala`, `modo clásico`, `modo lorenz`, `modo toroide`, `modo fibonacci`, `modo merkaba`, etc."
+            "En la pestaña «Tema → Fondo Neural y Logo Dinámico» tienes 18 opciones (17 modelos activos + Desactivado). "
+            "El modelo que elijas se aplica TANTO al fondo animado audio-reactivo COMO al logo oficial (cabecera, barra de tareas, bandeja del sistema y acceso directo del Escritorio), adoptando tu paleta de colores:\n"
+            "• Matriz Neural Jarvis / Ultron (Avengers) · Mandala Estrella Clásico (12 Puntas) · Caleidoscopio Sagrado D10\n"
+            "• Núcleo de Partículas 3D (OpenUltron) · Reactor Arc (Turbinas y Bobinas) · Hipercubo 4D (Teseracto Giratorio)\n"
+            "• Atractor Caótico de Lorenz 3D · Armonógrafo de Lissajous · Epiciclos de Fourier y Espirógrafo\n"
+            "• Toroide Hiperbólico 4D (Clifford) · Espiral Áurea de Fibonacci (Phi) · Cimática de Chladni\n"
+            "• Merkaba 3D y Flor de la Vida · Fractal Triángulo de Sierpinski · Rosa Polar de Maurer\n"
+            "• Orbitales Cuánticos (Modelo Atómico) · Banda de Möbius 3D (Infinito) · Desactivado (0% CPU).\n"
+            "También puedes cambiarlos escribiendo: `modo reactor`, `modo teseracto`, `modo sierpinski`, `modo orbital`, `modo mobius`, `modo clasico`, `modo lorenz`, etc."
         ),
         action_key="tab_theme",
         action_label="Elegir modelo matemático →",

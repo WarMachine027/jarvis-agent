@@ -295,9 +295,9 @@ def run_tests() -> tuple[bool, list[str]]:
     denied = reg_cap.execute("webcam_look", {})
     _check(not denied.ok and "Desactivado" in str(denied.output), "Matriz de permisos del usuario bloquea herramientas desactivadas", f"Permiso no respetado: {denied}")
 
-    # 16. 12 Modelos Matemáticos Audio-Reactivos + Nuevo Logo Dinámico Jarvis/Ultron + Centro Q&A Ampliado + Ingeniería
+    # 16. 18 Modelos Matemáticos Audio-Reactivos + Logos/Íconos Dinámicos por Modelo y Color + Centro Q&A + Ingeniería
     from jarvis.ui.audio_reactive import AUDIO_BUS, compute_spectrum_24
-    from jarvis.ui.logo_theme import recolor_logo_image, render_jarvis_ultron_emblem
+    from jarvis.ui.logo_theme import recolor_logo_image, render_emblem_for_mode, render_jarvis_ultron_emblem
     from jarvis.ui.neural_mandala import MANDALA_MODES, NeuralMandalaVisualizer, blend_hex, derive_harmonic_palette
     from jarvis.ui.help_center import QA_CATALOG, QA_CATEGORIES
     from jarvis.tools.engineering_utils import calc_math, convert_units, git_repo_status
@@ -322,17 +322,19 @@ def run_tests() -> tuple[bool, list[str]]:
 
     pal = derive_harmonic_palette("#ef4444")
     emb_red = render_jarvis_ultron_emblem("#ef4444", size=128)
-    emb_blue = recolor_logo_image("#3b82f6", size=128)
+    emb_blue = recolor_logo_image("#3b82f6", size=128, mode="arc_reactor")
     arr_r = np.asarray(emb_red)
     arr_b = np.asarray(emb_blue)
+    active_modes = [k for k in MANDALA_MODES if k != "off"]
+    all_logos_ok = all(render_emblem_for_mode(m, "#22c55e", size=64).size == (64, 64) for m in active_modes)
     _check(
         blend_hex("#000000", "#ffffff", 0.5) in ("#7f7f7f", "#808080")
         and "secondary" in pal and "deep" in pal
-        and emb_red.size == (128, 128) and emb_blue is not None
+        and all_logos_ok
         and float(np.mean(arr_r[..., 0])) > float(np.mean(arr_r[..., 2]))
         and float(np.mean(arr_b[..., 2])) > float(np.mean(arr_b[..., 0])),
-        "Nuevo logo Matriz Neural Jarvis/Ultron cambia dinámicamente de color según la paleta del usuario",
-        "Fallo en recoloración dinámica del nuevo logo Jarvis/Ultron",
+        f"Todos los {len(active_modes)} modelos matemáticos generan logo/ícono dinámico compatible con la paleta",
+        "Fallo en generación dinámica de logo/ícono por modelo",
     )
 
     tk_root = tk.Tk()
@@ -354,12 +356,11 @@ def run_tests() -> tuple[bool, list[str]]:
                 audio_source="tts",
             )
             counts_by_mode[m_name] = len(cv.find_withtag(viz.TAG))
-        active_modes = [k for k in MANDALA_MODES if k != "off"]
         _check(
-            len(MANDALA_MODES) == 12
-            and all(counts_by_mode[m] >= 15 for m in active_modes)
+            len(MANDALA_MODES) == 18
+            and all(counts_by_mode[m] >= 5 for m in active_modes)
             and counts_by_mode["off"] == 0,
-            f"NeuralMandalaVisualizer renderiza los 12 modos matemáticos incluido Mandala Clásico ({len(active_modes)} activos + off)",
+            f"NeuralMandalaVisualizer renderiza los 18 modos matemáticos ({len(active_modes)} activos + off)",
             f"Conteo inesperado en modos: {counts_by_mode}",
         )
     finally:

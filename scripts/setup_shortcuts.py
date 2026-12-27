@@ -15,17 +15,19 @@ APP_ID_STUDIO = "Jarvis.Agent.Studio.1"
 
 
 def _resolve_themed_icon() -> Path:
-    """Genera/obtiene el ícono mandala recoloreado según el acento activo en config.yaml."""
+    """Genera/obtiene el ícono del modelo matemático y acento activos en config.yaml."""
     try:
         import yaml
         from jarvis.ui.logo_theme import ensure_themed_icon_file
 
         cfg_path = PROJECT_ROOT / "config.yaml"
         accent = "#f59e0b"
+        mandala_mode = "jarvis_ultron"
         if cfg_path.exists():
             data = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
             accent = str((data.get("theme") or {}).get("accent") or "#f59e0b")
-        return ensure_themed_icon_file(accent, force=True)
+            mandala_mode = str((data.get("ui") or {}).get("mandala_mode") or "jarvis_ultron")
+        return ensure_themed_icon_file(accent, force=True, mode=mandala_mode)
     except Exception:
         return ICO_PATH
 
