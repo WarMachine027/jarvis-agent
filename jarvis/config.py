@@ -220,6 +220,7 @@ class UIConfig(BaseModel):
     tray_enabled: bool = True
     notifications_enabled: bool = True
     chat_speak_replies: bool = False
+    chat_show_thinking: bool = False
     chat_layout: str = "stacked"  # "stacked" | "user_right" | "ai_right"
     hotkey_invoke: str = "ctrl+space"
     hotkey_cancel: str = "ctrl+alt+c"

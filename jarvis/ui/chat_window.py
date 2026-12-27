@@ -1245,7 +1245,8 @@ class JarvisChatWindow:
         self._is_busy = False
         self._panel_visible = True
         self._console_visible = True
-        self._show_thinking = False
+        self._show_thinking = bool(getattr(app.config.ui, "chat_show_thinking", False))
+        self._speaker_save_job: Optional[str] = None
         self._audio_inputs: list[dict[str, Any]] = []
         self._audio_outputs: list[dict[str, Any]] = []
         self._installed_models: list[dict[str, Any]] = []
@@ -1895,13 +1896,13 @@ class JarvisChatWindow:
             bg=BG_CANVAS,
         ).pack(side=tk.LEFT, padx=(2, 10))
 
-        self.show_think_var = tk.BooleanVar(value=False)
+        self.show_think_var = tk.BooleanVar(value=self._show_thinking)
         show_think_row = self._make_toggle_with_info(
             chat_tools,
             "Mostrar pensamiento",
             self.show_think_var,
-            "Muestra en la consola inferior el razonamiento interno (si el modelo soporta thinking).",
-            command=lambda: setattr(self, "_show_thinking", bool(self.show_think_var.get())),
+            "Muestra en la consola inferior el razonamiento interno (si el modelo soporta thinking). Se guarda automáticamente.",
+            command=self._on_toggle_show_thinking,
             bg=BG_CANVAS,
         )
         show_think_row.pack(side=tk.LEFT)
@@ -2418,6 +2419,7 @@ class JarvisChatWindow:
         _ModernSlider(c_vid, self.speaker_thr_var, from_=0.55, to=0.95, resolution=0.02, fmt="Umbral: {:.2f}", bg=BG_SURFACE).pack(
             fill=tk.X, pady=(0, 4)
         )
+        self.speaker_thr_var.trace_add("write", lambda *_: self._schedule_save_speaker_id_settings())
         self.voice_id_status_lbl = tk.Label(
             c_vid,
             text="Huella vocal: registrada ✓" if load_owner_voiceprint() is not None else "Huella vocal: sin registrar",
@@ -6561,12 +6563,30 @@ class JarvisChatWindow:
                 st_lbl.config(text="✓ Permisos, privacidad y conectores guardados localmente.", fg=GREEN)
             self._log_console("✓ Configuración de privacidad, permisos y conectores actualizada.", "ok")
 
+    def _on_toggle_show_thinking(self) -> None:
+        val = bool(self.show_think_var.get())
+        self._show_thinking = val
+        self.app.config.ui.chat_show_thinking = val
+        try:
+            save_config(self.app.config, self.config_path)
+        except Exception:
+            pass
+
+    def _schedule_save_speaker_id_settings(self) -> None:
+        if self._speaker_save_job is not None:
+            try:
+                self.root.after_cancel(self._speaker_save_job)
+            except Exception:
+                pass
+        self._speaker_save_job = self.root.after(220, self._save_speaker_id_settings)
+
     def _save_speaker_id_settings(self) -> None:
+        self._speaker_save_job = None
         sp = self.app.config.voice.speaker_id
         sp.enabled = bool(self.speaker_id_var.get())
-        sp.threshold = float(self.speaker_thr_var.get())
+        sp.threshold = round(float(self.speaker_thr_var.get()), 2)
         save_config(self.app.config, self.config_path)
-        self._log_console(f"Voice ID {'activado' if sp.enabled else 'desactivado'} (umbral {sp.threshold:.2f}).", "info")
+        self._log_console(f"Voice ID {'activado' if sp.enabled else 'desactivado'} (umbral {sp.threshold:.2f}) — guardado.", "info")
 
     def _enroll_voice_id_async(self) -> None:
         self.voice_id_status_lbl.config(text="Escuchando 5 s... habla normal.", fg=BLUE_INFO)

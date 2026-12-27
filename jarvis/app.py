@@ -201,7 +201,7 @@ class JarvisApplication:
                 self.wake.voice_config = fresh.voice
                 self.wake.cfg = fresh.voice.wake_word
             if self.tray is not None:
-                self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name)
+                self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name, mandala_mode=fresh.ui.mandala_mode)
             if self.hotkeys is not None:
                 self.hotkeys.reload(fresh.ui.hotkey_invoke, fresh.ui.hotkey_cancel)
             logger.info(
@@ -533,6 +533,7 @@ class JarvisApplication:
                             if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                                 play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
                             continue
+                        logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f)", sim, sp_cfg.threshold)
 
                     self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
                     command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)

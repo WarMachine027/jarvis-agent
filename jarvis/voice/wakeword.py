@@ -24,6 +24,7 @@ import sounddevice as sd
 from jarvis.config import VoiceConfig
 from jarvis.core.state import StateManager
 from jarvis.voice.audio import compute_rms
+from jarvis.voice.speaker_verify import verify_speaker
 from jarvis.voice.stt import LocalSTT
 
 logger = logging.getLogger(__name__)
@@ -180,12 +181,24 @@ class WakeWordDetector:
         in_speech = False
         speech_frames: list[np.ndarray] = []
         pre_roll: list[np.ndarray] = []
+        oww_ring: list[np.ndarray] = []
         silence_frames = 0
         oww_idle_frames = 0
         oww_sleeping = False
         # 0.7s de silencio tras una frase corta para verificar si dijo "Jarvis..."
         hybrid_silence_needed = 9  # 9 * 80 ms = 720 ms
         max_hybrid_frames = 75     # 6.0 s máximo para frase one-shot ("Jarvis, abre Spotify")
+
+        def _passes_wake_voice_id(clip_pcm: np.ndarray, src: str) -> bool:
+            sp_cfg = getattr(self.voice_config, "speaker_id", None)
+            if not sp_cfg or not sp_cfg.enabled:
+                return True
+            ok_spk, sim = verify_speaker(clip_pcm, sample_rate=self.voice_config.sample_rate, threshold=sp_cfg.threshold)
+            if not ok_spk:
+                logger.info("Wake word ignorada por Voice ID (source=%s, similitud=%.3f < %.2f)", src, sim, sp_cfg.threshold)
+                return False
+            logger.info("Wake word aceptada por Voice ID (source=%s, similitud=%.3f >= %.2f)", src, sim, sp_cfg.threshold)
+            return True
 
         with sd.InputStream(
             samplerate=self.voice_config.sample_rate,
@@ -216,6 +229,9 @@ class WakeWordDetector:
 
                 rms = compute_rms(frame)
                 thresh = self.current_rms_threshold
+                oww_ring.append(frame)
+                if len(oww_ring) > 22:  # ~1.76 s recientes para verificar Voice ID en openWakeWord
+                    oww_ring.pop(0)
 
                 # 1. Evaluación ultraligera con openWakeWord ONNX (con suspensión en silencio prolongado para cuidar batería)
                 if self._oww_model is not None:
@@ -235,6 +251,10 @@ class WakeWordDetector:
                         preds = self._oww_model.predict(frame)
                         score = float(preds.get(self._oww_key, 0.0))
                         if score >= self.cfg.oww_threshold:
+                            if oww_ring and not _passes_wake_voice_id(np.concatenate(oww_ring), "openwakeword"):
+                                self.reset_buffer()
+                                oww_ring.clear()
+                                continue
                             logger.info("Wake word detectada por openWakeWord (score=%.3f)", score)
                             self.reset_buffer()
                             return WakeEvent(
@@ -281,6 +301,12 @@ class WakeWordDetector:
                             logger.debug("Verificación híbrida escuchó: '%s'", transcript)
                             cmd = extract_wake_command(transcript, self.cfg.keywords)
                             if cmd is not None:
+                                if not _passes_wake_voice_id(clip, "hybrid_stt"):
+                                    self.reset_buffer()
+                                    in_speech = False
+                                    speech_frames = []
+                                    silence_frames = 0
+                                    continue
                                 logger.info(
                                     "Wake word detectada en modo híbrido (prompt=%s, comando directo: '%s')",
                                     prompt_kws,
