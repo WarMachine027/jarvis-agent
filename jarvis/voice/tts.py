@@ -72,11 +72,15 @@ def list_cloned_voices() -> list[str]:
 
 
 def is_xtts_installed() -> bool:
-    """Comprueba si el motor local de clonación Coqui XTTS-v2 está instalado."""
+    """Comprueba si el motor local de clonación Coqui XTTS-v2 está completo (TTS + torch + torchaudio)."""
     try:
         import importlib.util
 
-        return importlib.util.find_spec("TTS") is not None
+        return (
+            importlib.util.find_spec("TTS") is not None
+            and importlib.util.find_spec("torch") is not None
+            and importlib.util.find_spec("torchaudio") is not None
+        )
     except Exception:
         return False
 
