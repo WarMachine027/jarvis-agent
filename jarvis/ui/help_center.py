@@ -420,6 +420,18 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
+        question="¿Qué hago si una voz RVC v2 se oye con ruido de fondo, se demora en portátil CPU o hace pausas largas en comas?",
+        answer=(
+            "El motor RVC v2 ahora incluye limpieza automática de estudio:\n"
+            "• **Compuerta de ruido y filtro anti-siseo (`70 Hz – 10.5 kHz`):** apaga el ruido de fondo entre palabras (SNR de 47–53 dB en Viernes y Cortana).\n"
+            "• **Recorte de pausas largas en comas (máx. `0.16 s`) y protección de consonantes finales (`'s'`, `'r'`, `'n'`):** evita esperas eternas en signos de puntuación y protege la última letra de cada palabra.\n"
+            "• **Velocidad en portátil CPU vs GPU:** RVC v2 tarda ~4–6 s por frase en CPU (`<0.1 s` en RTX 5070). Si quieres respuesta instantánea en un portátil sin GPU, cambia el motor a `piper` (ej. `es_MX-cortana-19669-epoch-high`, `0.15 s` y cero ruido)."
+        ),
+        action_key="tab_voice",
+        action_label="Ajustar Motor de Voz →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
         question="¿Por qué cuando elijo `elevenlabs`, `openai_tts` o `edge` se escucha la voz anterior (respaldo local)?",
         answer=(
             "Si un motor de voz online no responde o le falta su clave de acceso, el asistente cae automáticamente a tu voz local para no dejarte en silencio (ahora muestra el aviso exacto en la consola inferior).\n"

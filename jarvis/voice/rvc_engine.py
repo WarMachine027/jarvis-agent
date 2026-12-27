@@ -72,15 +72,15 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         actor_name="Moisés Palacios (Ultrón · Español Latino)",
         donor_gender="male",
         donor_piper_models=(
-            "kokoro:em_alex",
             "models/piper/es_MX-claude-high.onnx",
+            "models/piper/es_ES-davefx-medium.onnx",
             "models/piper/es_MX-ald-medium.onnx",
         ),
         donor_edge_voice="es-MX-JorgeNeural",
-        pitch_shift=-4,
-        index_rate=0.73,
-        protect=0.35,
-        rms_mix_rate=0.25,
+        pitch_shift=-9,
+        index_rate=0.78,
+        protect=0.50,
+        rms_mix_rate=0.78,
     ),
     "char_jarvis": CharacterRVCProfile(
         character_key="char_jarvis",
@@ -88,15 +88,15 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         actor_name="Milton Wolch (J.A.R.V.I.S. Iron Man · Español Latino)",
         donor_gender="male",
         donor_piper_models=(
-            "kokoro:em_alex",
             "models/piper/es_MX-claude-high.onnx",
+            "models/piper/es_ES-davefx-medium.onnx",
             "models/piper/es_MX-ald-medium.onnx",
         ),
         donor_edge_voice="es-MX-JorgeNeural",
-        pitch_shift=-2,
-        index_rate=0.68,
-        protect=0.35,
-        rms_mix_rate=0.25,
+        pitch_shift=-7,
+        index_rate=0.76,
+        protect=0.50,
+        rms_mix_rate=0.78,
     ),
     "char_viernes": CharacterRVCProfile(
         character_key="char_viernes",
@@ -104,15 +104,15 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         actor_name="Cony Madera (V.I.E.R.N.E.S. MCU · Español Latino)",
         donor_gender="female",
         donor_piper_models=(
+            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
             "models/piper/es_MX-claude-high.onnx",
             "models/piper/es_AR-daniela-high.onnx",
-            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
         ),
         donor_edge_voice="es-MX-DaliaNeural",
         pitch_shift=-1,
-        index_rate=0.75,
-        protect=0.34,
-        rms_mix_rate=0.25,
+        index_rate=0.80,
+        protect=0.50,
+        rms_mix_rate=0.78,
     ),
     "char_cortana": CharacterRVCProfile(
         character_key="char_cortana",
@@ -120,15 +120,15 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         actor_name="Erica Edwards (Cortana / Joyeuse / El Arma · Halo Español Latino)",
         donor_gender="female",
         donor_piper_models=(
+            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
             "models/piper/es_MX-claude-high.onnx",
             "models/piper/es_AR-daniela-high.onnx",
-            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
         ),
         donor_edge_voice="es-MX-DaliaNeural",
         pitch_shift=2,
-        index_rate=0.73,
-        protect=0.34,
-        rms_mix_rate=0.25,
+        index_rate=0.80,
+        protect=0.50,
+        rms_mix_rate=0.78,
     ),
     "char_circ": CharacterRVCProfile(
         character_key="char_circ",
@@ -136,17 +136,102 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         actor_name="Claudia Garzón (CIRC · Halo Infinite Español Latino)",
         donor_gender="female",
         donor_piper_models=(
+            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
             "models/piper/es_MX-claude-high.onnx",
             "models/piper/es_AR-daniela-high.onnx",
-            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
         ),
         donor_edge_voice="es-MX-DaliaNeural",
         pitch_shift=7,
-        index_rate=0.74,
-        protect=0.34,
-        rms_mix_rate=0.25,
+        index_rate=0.78,
+        protect=0.50,
+        rms_mix_rate=0.78,
     ),
 }
+
+
+def clean_and_tighten_donor_16k(audio_16k: np.ndarray, max_pause_sec: float = 0.16) -> np.ndarray:
+    """Recorta silencios muertos, acorta pausas largas de comas (<=0.16 s) y deja margen para consonantes finales ('s')."""
+    w = np.asarray(audio_16k, dtype=np.float32).reshape(-1)
+    sr = 16000
+    hop = 160  # 10 ms
+    n = w.size // hop
+    if n < 10:
+        return w
+
+    frames = w[: n * hop].reshape(n, hop)
+    rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
+    pk = float(np.max(rms)) + 1e-9
+    # Umbral bajo para conservar sibilantes finales ('s', 'f', 't')
+    active = rms > max(0.004, pk * 0.025)
+    if not np.any(active):
+        return w
+
+    first = max(0, int(np.argmax(active)) - 3)
+    last = min(n, n - int(np.argmax(active[::-1])) + 9)  # +90 ms al final para proteger la 's' final
+    active = active[first:last]
+    frames = frames[first:last]
+
+    max_gap_frames = max(6, int(round(max_pause_sec / 0.01)))
+    keep_chunks: list[np.ndarray] = []
+    i = 0
+    m = len(active)
+    while i < m:
+        if active[i]:
+            j = i
+            while j < m and active[j]:
+                j += 1
+            keep_chunks.append(frames[i:j].reshape(-1))
+            i = j
+        else:
+            j = i
+            while j < m and not active[j]:
+                j += 1
+            gap_len = j - i
+            if gap_len <= max_gap_frames:
+                keep_chunks.append(frames[i:j].reshape(-1))
+            else:
+                # Acortar pausa larga de puntuación conservando una respiración natural limpia
+                keep_chunks.append(np.zeros(max_gap_frames * hop, dtype=np.float32))
+            i = j
+    if not keep_chunks:
+        return w
+    out = np.concatenate(keep_chunks).astype(np.float32)
+    # 70 ms de cola silenciosa limpia para que ContentVec/HiFiGAN jamás recorten la consonante final
+    return np.concatenate([np.zeros(int(sr * 0.03), dtype=np.float32), out, np.zeros(int(sr * 0.07), dtype=np.float32)])
+
+
+def apply_studio_denoise_gate(wav: np.ndarray, sr: int) -> np.ndarray:
+    """Compuerta suave de ruido + filtro subsónico + de-hiss ultrasuave (>10.5 kHz) para fondo negro de estudio."""
+    x = np.asarray(wav, dtype=np.float32).reshape(-1)
+    if x.size < 400:
+        return x
+
+    # 1. Filtro paso alto limpio (70 Hz) + paso bajo suave (10.5 kHz) para eliminar siseo digital de HiFi-GAN
+    nyq = 0.5 * float(sr)
+    sos_bp = signal.butter(
+        3,
+        [min(0.85, 70.0 / nyq), min(0.95, 10500.0 / nyq)],
+        btype="bandpass",
+        output="sos",
+    )
+    y = signal.sosfiltfilt(sos_bp, x).astype(np.float32)
+
+    # 2. Compuerta suave por envolvente RMS de 15 ms (silencia el piso de ruido entre palabras sin cortar consonantes)
+    win = max(64, int(sr * 0.015))
+    if y.size > win * 2:
+        sq = np.convolve(y * y, np.ones(win, dtype=np.float32) / float(win), mode="same")
+        rms = np.sqrt(np.maximum(sq, 1e-12))
+        ref_pk = float(np.percentile(rms, 92)) + 1e-9
+        # Umbral de estudio (5.0% del habla): conserva sibilantes suaves ('s', 'z') y deja el fondo en silencio real
+        open_thr = max(0.0040, ref_pk * 0.050)
+        close_thr = open_thr * 0.35
+        gain = np.clip((rms - close_thr) / max(1e-6, open_thr - close_thr), 0.0, 1.0)
+        # Suavizado temporal (attack/release) de 22 ms para evitar bombeo o cortes bruscos
+        sm_win = max(32, int(sr * 0.022))
+        gain = np.convolve(gain, np.ones(sm_win, dtype=np.float32) / float(sm_win), mode="same")
+        gain = np.clip(gain * 1.18, 0.0, 1.0)
+        y = y * gain
+    return y.astype(np.float32)
 
 
 def resample_audio_fast(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
@@ -720,7 +805,7 @@ def _lazy_build_rvc_torch_classes():
                 sines = torch.sin(2 * math.pi * (phase_inc + rnd)) * self.sine_amplitude
                 v_mask = (f0_u > self.voiced_threshold).float()
                 v_mask = F.interpolate(v_mask.transpose(2, 1), scale_factor=float(upsampling_factor), mode="nearest").transpose(2, 1)
-                n_amp = v_mask * self.noise_stddev + (1.0 - v_mask) * (self.sine_amplitude / 3.0)
+                n_amp = v_mask * self.noise_stddev + (1.0 - v_mask) * (self.sine_amplitude / 8.0)
                 noise = n_amp * torch.randn_like(sines)
                 return sines * v_mask + noise, v_mask, noise
 
@@ -1256,7 +1341,7 @@ class LocalRVCEngine:
             raw_bytes = np.frombuffer(index_path.read_bytes(), dtype=np.uint8)
             idx = faiss.deserialize_index(raw_bytes)
             if hasattr(idx, "nprobe") and hasattr(idx, "nlist"):
-                idx.nprobe = min(8, max(1, int(idx.nlist)))
+                idx.nprobe = min(4, max(1, int(idx.nlist)))
             big_npy = idx.reconstruct_n(0, idx.ntotal).astype(np.float32)
             self._index_cache[key] = (idx, big_npy)
             return idx, big_npy
@@ -1381,10 +1466,12 @@ class LocalRVCEngine:
             if peak > 0.95:
                 audio_16k = audio_16k * (0.95 / peak)
             audio_16k = signal.filtfilt(_BH_16K, _AH_16K, audio_16k).astype(np.float32)
+            # Limpiar silencios muertos, acortar pausas excesivas de comas (<=0.16s) y proteger consonantes finales ('s')
+            audio_16k = clean_and_tighten_donor_16k(audio_16k, max_pause_sec=0.16)
 
             window = 160
-            # Padding adaptativo ligero (0.24 s en frases cortas <11 s -> ahorra ~45% CPU sin artefactos de borde)
-            pad_sec = 0.24 if len(audio_16k) < 16000 * 11 else 0.60
+            # Padding compacto (0.12 s en frases cortas) para acelerar CPU sin perder calidad de borde
+            pad_sec = 0.12 if len(audio_16k) < 16000 * 11 else 0.40
             t_pad = int(round(16000 * pad_sec / window)) * window
             t_pad_tgt = int(round(tgt_sr * (t_pad / 16000.0)))
             t_pad2 = t_pad * 2
@@ -1466,7 +1553,9 @@ class LocalRVCEngine:
             audio_opt = np.concatenate(chunks_out).astype(np.float32)
             if rms_mix_rate < 0.999:
                 audio_opt = _match_rms_envelope(audio_16k, audio_opt, tgt_sr, float(rms_mix_rate))
-            out_max = float(np.max(np.abs(audio_opt))) / 0.98
+            # Compuerta de ruido y filtro anti-hiss de estudio para fondo completamente silencioso
+            audio_opt = apply_studio_denoise_gate(audio_opt, tgt_sr)
+            out_max = float(np.max(np.abs(audio_opt))) / 0.96
             if out_max > 1.0:
                 audio_opt = audio_opt / out_max
             return audio_opt.astype(np.float32), tgt_sr
