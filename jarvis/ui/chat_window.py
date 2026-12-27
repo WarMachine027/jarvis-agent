@@ -3367,33 +3367,60 @@ class JarvisChatWindow:
             if is_xtts_installed():
                 return
             xtts_install_btn.config(state=tk.DISABLED, text="Instalando...")
-            clone_log_lbl.config(text="Instalando coqui-tts en .venv (puede tardar varios minutos)...", fg=ACCENT_TEXT)
+            clone_log_lbl.config(text="Instalando PyTorch + Torchaudio + Coqui TTS (sin límite de tiempo)...", fg=ACCENT_TEXT)
 
             def worker() -> None:
                 py_exe = str(PROJECT_ROOT / ".venv" / "Scripts" / "python.exe")
                 if not Path(py_exe).exists():
                     py_exe = sys.executable
-                proc = subprocess.run(
-                    [py_exe, "-m", "pip", "install", "coqui-tts", "--quiet"],
-                    cwd=str(PROJECT_ROOT),
-                    capture_output=True,
-                    text=True,
-                    timeout=900,
-                    creationflags=0x08000000,
-                )
-                ok = proc.returncode == 0
+
+                # Detectar GPU NVIDIA para elegir el wheel ligero de CPU (~200 MB) o CUDA (~2 GB)
+                has_gpu = False
+                try:
+                    out = subprocess.check_output(
+                        ["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"],
+                        text=True,
+                        timeout=3,
+                        creationflags=0x08000000,
+                    ).strip()
+                    has_gpu = bool(out)
+                except Exception:
+                    has_gpu = False
+
+                torch_idx = "https://download.pytorch.org/whl/cu124" if has_gpu else "https://download.pytorch.org/whl/cpu"
+                cmds = [
+                    ([py_exe, "-m", "pip", "install", "torch", "torchaudio", "--index-url", torch_idx], "Instalando PyTorch + Torchaudio..."),
+                    ([py_exe, "-m", "pip", "install", "coqui-tts"], "Instalando coqui-tts..."),
+                ]
+                ok = True
+                last_err = ""
+                for cmd, label in cmds:
+                    if win.winfo_exists():
+                        win.after(0, lambda l=label: clone_log_lbl.config(text=l, fg=ACCENT_TEXT))
+                    proc = subprocess.run(
+                        cmd,
+                        cwd=str(PROJECT_ROOT),
+                        capture_output=True,
+                        text=True,
+                        timeout=None,
+                        creationflags=0x08000000,
+                    )
+                    if proc.returncode != 0:
+                        ok = False
+                        lines = (proc.stderr or proc.stdout or "Error desconocido").strip().splitlines()
+                        last_err = lines[-1] if lines else "Error desconocido"
+                        break
 
                 def done() -> None:
                     if not win.winfo_exists():
                         return
-                    if ok:
+                    if ok and is_xtts_installed():
                         xtts_status_lbl.config(text="Motor XTTS-v2: INSTALADO ✓", fg=GREEN)
                         xtts_install_btn.config(state=tk.DISABLED, text="✓ Instalado")
-                        clone_log_lbl.config(text="✓ Motor XTTS-v2 instalado. Ya puedes activar tu voz clonada.", fg=GREEN)
+                        clone_log_lbl.config(text="✓ Motor XTTS-v2 instalado completo (PyTorch + Torchaudio + Coqui).", fg=GREEN)
                     else:
                         xtts_install_btn.config(state=tk.NORMAL, text="Reintentar instalación")
-                        err = (proc.stderr or "Error desconocido").strip().splitlines()[-1]
-                        clone_log_lbl.config(text=f"✗ Error instalando coqui-tts: {err}", fg=RED)
+                        clone_log_lbl.config(text=f"✗ Error instalando XTTS-v2: {last_err}", fg=RED)
 
                 win.after(0, done)
 
