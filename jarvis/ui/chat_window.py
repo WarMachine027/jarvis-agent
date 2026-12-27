@@ -1362,17 +1362,21 @@ class JarvisChatWindow:
                 self._last_cancel_sig_mtime = CANCEL_SIGNAL_FILE.stat().st_mtime
         except Exception:
             pass
-        # Atajo global para cancelar: solo registrar en Studio si el servicio 24/7 NO está activo (para no quitarle el atajo)
-        try:
-            if not is_bg_voice_mutex_held():
+        # Atajo global para cancelar: diferir 2.5s para dar tiempo al servicio 24/7 a adquirir el mutex y ser dueño exclusivo
+        def _maybe_start_studio_hotkeys() -> None:
+            try:
+                if not self.root.winfo_exists() or is_bg_voice_mutex_held():
+                    return
                 self._hotkeys = GlobalHotkeyManager(
                     invoke_combo="",
                     cancel_combo=getattr(self.app.config.ui, "hotkey_cancel", "ctrl+alt+c"),
                     on_cancel=lambda: self.root.after(0, self._cancel_operation),
                 )
                 self._hotkeys.start()
-        except Exception:
-            pass
+            except Exception:
+                pass
+
+        self.root.after(2500, _maybe_start_studio_hotkeys)
         # Cápsula HUD Piloto + monitor físico Esc×2 / movimiento de ratón
         self._pilot_hud: Optional[PilotHudOverlay] = None
         try:
