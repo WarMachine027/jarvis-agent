@@ -524,12 +524,14 @@ class JarvisApplication:
                         logger.info("No se detectó comando tras wake word.")
                         continue
 
-                    # Verificación opcional de identidad vocal (Voice ID opt-in)
+                    # Verificación opcional de identidad vocal (solo en activación manos libres; si el usuario pulsó 'Hablar ahora' o Ctrl+Espacio es manual)
                     sp_cfg = getattr(self.config.voice, "speaker_id", None)
-                    if sp_cfg and sp_cfg.enabled:
+                    if sp_cfg and sp_cfg.enabled and event.source != "manual":
                         ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
                         if not ok_spk:
                             logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f)", sim, sp_cfg.threshold)
+                            if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
                             continue
 
                     self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")

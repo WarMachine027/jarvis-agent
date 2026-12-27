@@ -49,9 +49,9 @@ def extract_voiceprint(audio_int16: np.ndarray, sample_rate: int = 16000, n_band
     if not frames:
         return None
 
-    # Mantener solo tramas activas con voz (descarta silencios)
+    # Mantener solo las tramas vocales con mayor energía (descarta silencios, respiración y ruido ambiente)
     en_arr = np.array(energies, dtype=np.float32)
-    thr = max(1e-6, float(np.percentile(en_arr, 55)) * 0.35)
+    thr = max(1e-6, float(np.percentile(en_arr, 65)) * 0.45)
     active = [f for f, e in zip(frames, en_arr) if e >= thr]
     if len(active) < 8:
         active = frames
