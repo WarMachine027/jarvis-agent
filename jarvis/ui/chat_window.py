@@ -1362,10 +1362,11 @@ class JarvisChatWindow:
                 self._last_cancel_sig_mtime = CANCEL_SIGNAL_FILE.stat().st_mtime
         except Exception:
             pass
-        # Atajo global para cancelar: diferir 2.5s para dar tiempo al servicio 24/7 a adquirir el mutex y ser dueño exclusivo
+        # Atajo global para cancelar: el servicio 24/7 posee ambos atajos en exclusiva y notifica a Studio vía CANCEL_SIGNAL_FILE
+        # Solo usar fallback local en Studio si NO se inició desde --chat ni existe el servicio 24/7
         def _maybe_start_studio_hotkeys() -> None:
             try:
-                if not self.root.winfo_exists() or is_bg_voice_mutex_held():
+                if "--chat" in sys.argv or not self.root.winfo_exists() or is_bg_voice_mutex_held():
                     return
                 self._hotkeys = GlobalHotkeyManager(
                     invoke_combo="",
@@ -1376,7 +1377,7 @@ class JarvisChatWindow:
             except Exception:
                 pass
 
-        self.root.after(2500, _maybe_start_studio_hotkeys)
+        self.root.after(3000, _maybe_start_studio_hotkeys)
         # Cápsula HUD Piloto + monitor físico Esc×2 / movimiento de ratón
         self._pilot_hud: Optional[PilotHudOverlay] = None
         try:
