@@ -338,7 +338,7 @@ class LocalTTS:
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
             tmp_mp3 = tf.name
         try:
-            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=9.0))
+            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=6.0))
             # Reproducir con Windows Media (av) ya instalado en .venv
             import av
 
@@ -357,7 +357,7 @@ class LocalTTS:
                 sd.play(pcm, samplerate=24000, device=self.output_device, blocking=True)
                 AUDIO_BUS.clear_playback()
         except Exception as exc:
-            logger.warning("Edge TTS falló (%s). Usando respaldo local offline (Kokoro/Piper/SAPI5)...", exc)
+            logger.warning("Edge TTS falló (%s). Usando respaldo local offline (Kokoro/Piper/SAPI5)...", repr(exc))
             try:
                 self._speak_offline_fallback(text)
             except Exception as exc2:
@@ -369,19 +369,14 @@ class LocalTTS:
                 pass
 
     def _speak_offline_fallback(self, text: str) -> None:
-        """Respaldo inmediato sin internet cuando Edge TTS falla o da timeout."""
-        prev_eng = self._active_engine
+        """Respaldo inmediato sin internet cuando Edge TTS falla o da timeout (usa self.load(): Kokoro → Piper → SAPI5)."""
+        prev_cfg_eng = self.config.engine
+        prev_active = self._active_engine
         try:
-            if self.kokoro_model_path and self.kokoro_model_path.exists() and self.kokoro_voices_path and self.kokoro_voices_path.exists():
-                self._active_engine = "kokoro"
-                self._kokoro = None
-                self._load_kokoro()
-            elif self.model_path.exists() and self.config_path.exists():
-                self._active_engine = "piper"
-                self._piper = None
-                self._load_piper()
-            else:
-                self._active_engine = "sapi"
+            self.config.engine = "kokoro"
+            self._active_engine = None
+            self.load()
+            if self._active_engine == "sapi":
                 self._speak_sapi(text)
                 return
 
@@ -400,7 +395,8 @@ class LocalTTS:
                 finally:
                     AUDIO_BUS.clear_playback()
         finally:
-            self._active_engine = prev_eng
+            self.config.engine = prev_cfg_eng
+            self._active_engine = prev_active
 
     def stop(self) -> None:
         self._stop_flag.set()

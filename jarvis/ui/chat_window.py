@@ -59,7 +59,7 @@ from jarvis.core.telemetry import clear_traces, get_telemetry_summary
 from jarvis.ui.audio_reactive import AUDIO_BUS
 from jarvis.ui.autostart import is_autostart_enabled, set_autostart
 from jarvis.ui.help_center import QA_CATALOG, QA_CATEGORIES
-from jarvis.ui.hotkeys import GlobalHotkeyManager
+from jarvis.ui.hotkeys import CANCEL_SIGNAL_FILE, GlobalHotkeyManager, is_bg_voice_mutex_held
 from jarvis.ui.neural_mandala import (
     MANDALA_LABEL_TO_MODE,
     MANDALA_MODES,
@@ -1356,14 +1356,21 @@ class JarvisChatWindow:
                 self._orb.show()
         except Exception:
             pass
-        # Atajo global para cancelar desde cualquier app mientras Studio está procesando
+        self._last_cancel_sig_mtime: float = 0.0
         try:
-            self._hotkeys = GlobalHotkeyManager(
-                invoke_combo="",
-                cancel_combo=getattr(self.app.config.ui, "hotkey_cancel", "ctrl+shift+x"),
-                on_cancel=lambda: self.root.after(0, self._cancel_operation),
-            )
-            self._hotkeys.start()
+            if CANCEL_SIGNAL_FILE.exists():
+                self._last_cancel_sig_mtime = CANCEL_SIGNAL_FILE.stat().st_mtime
+        except Exception:
+            pass
+        # Atajo global para cancelar: solo registrar en Studio si el servicio 24/7 NO está activo (para no quitarle el atajo)
+        try:
+            if not is_bg_voice_mutex_held():
+                self._hotkeys = GlobalHotkeyManager(
+                    invoke_combo="",
+                    cancel_combo=getattr(self.app.config.ui, "hotkey_cancel", "ctrl+alt+c"),
+                    on_cancel=lambda: self.root.after(0, self._cancel_operation),
+                )
+                self._hotkeys.start()
         except Exception:
             pass
         # Cápsula HUD Piloto + monitor físico Esc×2 / movimiento de ratón
@@ -5050,6 +5057,14 @@ class JarvisChatWindow:
         self._ui_queue.put((kind, payload))
 
     def _drain_queue(self) -> None:
+        try:
+            if CANCEL_SIGNAL_FILE.exists():
+                mt = CANCEL_SIGNAL_FILE.stat().st_mtime
+                if mt > self._last_cancel_sig_mtime:
+                    self._last_cancel_sig_mtime = mt
+                    self._cancel_operation()
+        except Exception:
+            pass
         try:
             while True:
                 kind, payload = self._ui_queue.get_nowait()

@@ -36,7 +36,7 @@ from jarvis.tools.spotify import register_spotify_tools
 from jarvis.tools.system_power import register_system_power_tools
 from jarvis.tools.web_access import register_web_and_search_tools
 from jarvis.tools.windows_apps import register_windows_tools
-from jarvis.ui.hotkeys import GlobalHotkeyManager
+from jarvis.ui.hotkeys import GlobalHotkeyManager, emit_global_cancel_signal
 from jarvis.ui.tray import JarvisTray
 from jarvis.voice.audio import ThinkingHeartbeat, play_chime, record_command
 from jarvis.voice.stt import LocalSTT
@@ -613,12 +613,12 @@ class JarvisApplication:
         self._voice_thread = threading.Thread(target=self._voice_loop, name="JarvisVoiceLoop", daemon=True)
         self._voice_thread.start()
 
-        # Atajos globales de Windows (por defecto Ctrl+Space invoca, Ctrl+Shift+X cancela)
+        # Atajos globales de Windows (el servicio 24/7 los posee en exclusiva y propaga cancelación a Studio vía señal compartida)
         self.hotkeys = GlobalHotkeyManager(
             invoke_combo=self.config.ui.hotkey_invoke,
             cancel_combo=self.config.ui.hotkey_cancel,
             on_invoke=lambda: (self.state.resume() if self.state.is_paused else None, self.state.trigger_manual_listen()),
-            on_cancel=self.cancel_current_operation,
+            on_cancel=lambda: (self.cancel_current_operation(), emit_global_cancel_signal()),
         )
         self.hotkeys.start()
 

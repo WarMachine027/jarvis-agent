@@ -5,10 +5,35 @@ from __future__ import annotations
 import ctypes
 import logging
 import threading
+import time
 from ctypes import wintypes
+from pathlib import Path
 from typing import Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+CANCEL_SIGNAL_FILE = Path(__file__).resolve().parent.parent.parent / "data" / ".cancel_signal"
+
+
+def emit_global_cancel_signal() -> None:
+    """Notifica de forma instantánea entre procesos (servicio 24/7 → Studio) que se pulsó el atajo de cancelación."""
+    try:
+        CANCEL_SIGNAL_FILE.parent.mkdir(parents=True, exist_ok=True)
+        CANCEL_SIGNAL_FILE.write_text(f"{time.time():.6f}", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def is_bg_voice_mutex_held(name: str = "Local\\JarvisLocalAssistantSingleton") -> bool:
+    """Comprueba si el servicio de voz 24/7 está activo y es dueño de los atajos globales."""
+    try:
+        h = ctypes.windll.kernel32.OpenMutexW(0x00100000, False, name)
+        if h:
+            ctypes.windll.kernel32.CloseHandle(h)
+            return True
+    except Exception:
+        pass
+    return False
 
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
@@ -156,8 +181,10 @@ class GlobalHotkeyManager:
                 if msg.message == WM_HOTKEY:
                     hid = int(msg.wParam)
                     if hid == self.ID_INVOKE and self.on_invoke is not None:
+                        logger.info("Atajo global INVOCAR pulsado: %s", self.invoke_combo)
                         threading.Thread(target=self.on_invoke, daemon=True).start()
                     elif hid == self.ID_CANCEL and self.on_cancel is not None:
+                        logger.info("Atajo global CANCELAR pulsado: %s", self.cancel_combo)
                         threading.Thread(target=self.on_cancel, daemon=True).start()
         finally:
             for hid in registered:
