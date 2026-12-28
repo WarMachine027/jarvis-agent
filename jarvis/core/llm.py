@@ -141,12 +141,13 @@ class LocalLLMClient:
             return False
 
         logger.info("Iniciando servidor local Ollama en segundo plano...")
-        creationflags = 0x08000000  # CREATE_NO_WINDOW en Windows
+        from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
         subprocess.Popen(
             [ollama_bin, "serve"],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            creationflags=creationflags,
+            **hidden_subprocess_kwargs(),
         )
 
         deadline = time.time() + wait_seconds

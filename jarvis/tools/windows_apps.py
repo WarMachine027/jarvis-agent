@@ -83,13 +83,16 @@ def _refresh_app_caches(force_refresh: bool = False) -> tuple[list[dict[str, str
     # 1. Get-StartApps (incluye apps de Microsoft Store y Win32 registradas)
     ps_cmd = "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"
     try:
+        from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
             capture_output=True,
             text=True,
             timeout=15,
             encoding="utf-8",
             errors="replace",
+            **hidden_subprocess_kwargs(),
         )
         if proc.returncode == 0 and proc.stdout.strip():
             data = json.loads(proc.stdout)

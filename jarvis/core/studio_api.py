@@ -845,7 +845,9 @@ class StudioController:
                 return {"ok": False, "error": "Tag vacío."}
             def _pull() -> None:
                 self.log_console(f"Descargando modelo Ollama: {tag}...", "info")
-                proc = subprocess.run(["ollama", "pull", tag], capture_output=True, text=True, creationflags=0x08000000)
+                from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
+                proc = subprocess.run(["ollama", "pull", tag], capture_output=True, text=True, **hidden_subprocess_kwargs())
                 ok = proc.returncode == 0
                 self.log_console(f"Modelo {tag} listo ✓" if ok else f"Error descargando {tag}: {proc.stderr}", "ok" if ok else "err")
                 self.hub.publish("models_changed", {"models": self.app.llm.list_models()})
@@ -856,7 +858,9 @@ class StudioController:
             tag = str(params.get("tag") or "").strip()
             if not tag:
                 return {"ok": False, "error": "Tag vacío."}
-            proc = subprocess.run(["ollama", "rm", tag], capture_output=True, text=True, creationflags=0x08000000)
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
+            proc = subprocess.run(["ollama", "rm", tag], capture_output=True, text=True, **hidden_subprocess_kwargs())
             return {"ok": proc.returncode == 0, "error": proc.stderr, "models": self.app.llm.list_models()}
 
         return {"ok": False, "error": f"Acción no reconocida: {action}"}

@@ -334,11 +334,19 @@ def spotify_play_search(query: str, auto_play: bool = True) -> ToolResult:
             prev_clip = None
 
         encoded = urllib.parse.quote(q)
-        subprocess.Popen(
-            ["cmd", "/c", "start", "", f"spotify:search:{encoded}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        try:
+            import os
+
+            os.startfile(f"spotify:search:{encoded}")  # type: ignore[attr-defined]
+        except Exception:
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", f"spotify:search:{encoded}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **hidden_subprocess_kwargs(),
+            )
         time.sleep(2.2)
         focus_window("Spotify")
 

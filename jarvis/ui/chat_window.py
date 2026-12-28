@@ -7573,12 +7573,14 @@ class JarvisChatWindow:
                 )
             shortcuts_script = PROJECT_ROOT / "scripts" / "setup_shortcuts.py"
             if shortcuts_script.exists():
+                from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
                 threading.Thread(
                     target=lambda: subprocess.run(
                         [sys.executable, str(shortcuts_script)],
                         cwd=str(PROJECT_ROOT),
                         capture_output=True,
-                        creationflags=0x08000000,
+                        **hidden_subprocess_kwargs(),
                     ),
                     daemon=True,
                 ).start()
@@ -8280,12 +8282,14 @@ class JarvisChatWindow:
         # Actualizar también el acceso directo del Escritorio con el logo del nuevo tema en segundo plano
         shortcuts_script = PROJECT_ROOT / "scripts" / "setup_shortcuts.py"
         if shortcuts_script.exists():
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             threading.Thread(
                 target=lambda: subprocess.run(
                     [sys.executable, str(shortcuts_script)],
                     cwd=str(PROJECT_ROOT),
                     capture_output=True,
-                    creationflags=0x08000000,
+                    **hidden_subprocess_kwargs(),
                 ),
                 daemon=True,
             ).start()

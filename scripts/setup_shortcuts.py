@@ -32,14 +32,34 @@ def _resolve_themed_icon() -> Path:
         return ICO_PATH
 
 
+def _hidden_kw() -> dict:
+    """Evita por completo que Windows muestre consolas negras (ni por 1 ms)."""
+    if sys.platform != "win32":
+        return {}
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = 0  # SW_HIDE
+    return {"creationflags": 0x08000000, "startupinfo": si}
+
+
 def _get_real_desktop() -> Path:
-    """Obtiene la carpeta real del Escritorio en Windows (incluso si está redirigida por OneDrive)."""
+    """Obtiene la carpeta real del Escritorio en Windows (incluso si está redirigida por OneDrive) sin abrir consola."""
+    try:
+        CSIDL_DESKTOPDIRECTORY = 0x0010
+        buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, CSIDL_DESKTOPDIRECTORY, None, 0, buf) == 0 and buf.value:
+            p = Path(buf.value)
+            if p.exists():
+                return p
+    except Exception:
+        pass
     try:
         res = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", '[Environment]::GetFolderPath("Desktop")'],
+            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", '[Environment]::GetFolderPath("Desktop")'],
             capture_output=True,
             text=True,
             timeout=5,
+            **_hidden_kw(),
         )
         p = Path(res.stdout.strip())
         if res.returncode == 0 and p.exists():
@@ -105,7 +125,13 @@ def _create_shortcut(lnk_path: Path, vbs_path: Path, description: str, app_id: s
         f"$s.Description = '{description}'; "
         f"$s.Save()"
     )
-    subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], check=True)
+    subprocess.run(
+        ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        **_hidden_kw(),
+    )
     ok = _stamp_shortcut_aumid(lnk_path, app_id)
     print(f"OK: {lnk_path} | icon={ico} | AUMID={app_id} ({'estampado' if ok else 'sin estampar'})")
 
@@ -142,9 +168,15 @@ def main() -> int:
         except Exception as exc:
             print(f"[WARN] No se pudo sincronizar UI nativa Rust: {exc}")
 
-    # 3. Notificar al Shell de Windows para refrescar caché de íconos
+    # 3. Notificar al Shell de Windows para refrescar caché de íconos (oculto)
     try:
-        subprocess.run(["ie4uinit.exe", "-show"], check=False)
+        subprocess.run(
+            ["ie4uinit.exe", "-show"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            **_hidden_kw(),
+        )
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, wintypes.LPCVOID(0), wintypes.LPCVOID(0))
     except Exception:
         pass

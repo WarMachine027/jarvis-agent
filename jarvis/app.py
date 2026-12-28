@@ -264,10 +264,13 @@ class JarvisApplication:
         import subprocess
 
         try:
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             out = subprocess.check_output(
                 ["nvidia-smi", "--query-gpu=name,memory.used,memory.free,memory.total", "--format=csv,noheader"],
                 text=True,
                 timeout=4,
+                **hidden_subprocess_kwargs(),
             ).strip()
             parts = [p.strip() for p in out.split(",")]
             return ToolResult(
