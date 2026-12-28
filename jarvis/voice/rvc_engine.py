@@ -94,9 +94,9 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         ),
         donor_edge_voice="es-MX-JorgeNeural",
         pitch_shift=-7,
-        index_rate=0.76,
+        index_rate=0.22,
         protect=0.50,
-        rms_mix_rate=0.78,
+        rms_mix_rate=0.82,
     ),
     "char_viernes": CharacterRVCProfile(
         character_key="char_viernes",

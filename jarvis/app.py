@@ -208,7 +208,11 @@ class JarvisApplication:
             if self.tray is not None:
                 self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name, mandala_mode=fresh.ui.mandala_mode)
             if self.hotkeys is not None:
-                self.hotkeys.reload(fresh.ui.hotkey_invoke, fresh.ui.hotkey_cancel)
+                self.hotkeys.reload(
+                    fresh.ui.hotkey_invoke,
+                    fresh.ui.hotkey_cancel,
+                    getattr(fresh.ui, "hotkey_pause", "ctrl+alt+p"),
+                )
             logger.info(
                 "Configuración recargada en vivo: nombre=%s, motor_tts=%s, modelo=%s",
                 fresh.identity.name,
@@ -217,6 +221,20 @@ class JarvisApplication:
             )
         except Exception as exc:
             logger.debug("No se pudo recargar config.yaml en vivo: %s", exc)
+
+    def toggle_pause_listening(self) -> None:
+        """Pausa o reanuda la escucha por micrófono 24/7 desde el atajo global."""
+        if self.state.is_paused:
+            self.state.resume()
+            logger.info("Escucha 24/7 REANUDADA por atajo global.")
+            self._play_cue("start")
+        else:
+            self.state.pause()
+            if self.tts is not None:
+                self.tts.stop()
+            self._heartbeat.stop()
+            logger.info("Escucha 24/7 PAUSADA por atajo global.")
+            self._play_cue("end")
 
     def cancel_current_operation(self) -> None:
         """Cancela la operación activa (LLM, herramientas, TTS y sonido de pensamiento)."""
@@ -654,8 +672,10 @@ class JarvisApplication:
         self.hotkeys = GlobalHotkeyManager(
             invoke_combo=self.config.ui.hotkey_invoke,
             cancel_combo=self.config.ui.hotkey_cancel,
+            pause_combo=getattr(self.config.ui, "hotkey_pause", "ctrl+alt+p"),
             on_invoke=lambda: (self.state.resume() if self.state.is_paused else None, self.state.trigger_manual_listen()),
             on_cancel=lambda: (self.cancel_current_operation(), emit_global_cancel_signal()),
+            on_pause=self.toggle_pause_listening,
         )
         self.hotkeys.start()
 

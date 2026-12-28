@@ -769,7 +769,25 @@ class LocalTTS:
                 self._speak_clone(cleaned)
                 return
 
-            sentences = split_sentences(cleaned)
+            # En RVC v2 agrupamos frases cortas (<=220 chars) en UNA sola pasada continua para eliminar
+            # pausas largas en puntos (.) cuando se ejecuta en CPU; clean_and_tighten_donor_16k limita cada pausa a ~0.16 s.
+            if self._active_engine == "rvc":
+                raw_sents = split_sentences(cleaned)
+                grouped: list[str] = []
+                buf = ""
+                for s in raw_sents:
+                    if not buf:
+                        buf = s
+                    elif len(buf) + 1 + len(s) <= 220:
+                        buf = f"{buf} {s}"
+                    else:
+                        grouped.append(buf)
+                        buf = s
+                if buf:
+                    grouped.append(buf)
+                sentences = grouped
+            else:
+                sentences = split_sentences(cleaned)
             if len(sentences) <= 1:
                 for idx, sentence in enumerate(sentences):
                     if self._stop_flag.is_set():

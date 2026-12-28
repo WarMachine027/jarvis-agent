@@ -2882,6 +2882,12 @@ class JarvisChatWindow:
         )
         self.hk_cancel_var = tk.StringVar(value=getattr(self.app.config.ui, "hotkey_cancel", "ctrl+shift+x"))
         self._make_entry(hk_grid, self.hk_cancel_var, font=("Consolas", 8)).grid(row=1, column=1, sticky="ew", pady=2, ipady=2)
+
+        tk.Label(hk_grid, text="Pausar/Reanudar:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).grid(
+            row=2, column=0, sticky="w", padx=(0, 6), pady=2
+        )
+        self.hk_pause_var = tk.StringVar(value=getattr(self.app.config.ui, "hotkey_pause", "ctrl+alt+p"))
+        self._make_entry(hk_grid, self.hk_pause_var, font=("Consolas", 8)).grid(row=2, column=1, sticky="ew", pady=2, ipady=2)
         self._make_soft_btn(c_hk, "Guardar atajos globales", self._save_hotkeys_settings).pack(fill=tk.X, pady=(6, 0))
 
         c_tel = self._make_card(
@@ -6295,12 +6301,17 @@ class JarvisChatWindow:
     def _save_hotkeys_settings(self) -> None:
         inv = self.hk_invoke_var.get().strip().lower() or "ctrl+space"
         can = self.hk_cancel_var.get().strip().lower() or "ctrl+shift+x"
+        pau = self.hk_pause_var.get().strip().lower() or "ctrl+alt+p"
         self.app.config.ui.hotkey_invoke = inv
         self.app.config.ui.hotkey_cancel = can
+        self.app.config.ui.hotkey_pause = pau
         save_config(self.app.config, self.config_path)
         if self._hotkeys is not None:
-            self._hotkeys.reload("", can)
-        self._log_console(f"✓ Atajos globales guardados: Invocar='{inv}' | Cancelar='{can}' (sincronizado con voz 24/7).", "ok")
+            self._hotkeys.reload("", can, pau)
+        self._log_console(
+            f"✓ Atajos globales guardados: Invocar='{inv}' | Cancelar='{can}' | Pausar/Reanudar='{pau}' (sincronizado con voz 24/7).",
+            "ok",
+        )
 
     def _auto_calibrate_hw(self) -> None:
         hw = detect_hardware_profile()

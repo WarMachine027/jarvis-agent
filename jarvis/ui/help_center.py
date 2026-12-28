@@ -24,6 +24,18 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- PRIMEROS PASOS ---
     QAEntry(
         category="Primeros pasos",
+        question="¿Qué atajos globales incluye el asistente (invocar, cancelar y pausar/reanudar escucha)?",
+        answer=(
+            "En **Sistema → Atajos globales de teclado** puedes personalizar los 3 atajos que funcionan desde cualquier programa o juego:\n"
+            "• **Invocar escucha manual:** `ctrl+space` (por defecto).\n"
+            "• **Cancelar ejecución / voz actual:** `ctrl+alt+c` (o `ctrl+shift+x`).\n"
+            "• **Pausar / reanudar escucha 24/7:** `ctrl+alt+p` (por defecto; emite un tono corto y cambia el ícono de bandeja entre verde y gris)."
+        ),
+        action_key="tab_sys",
+        action_label="Personalizar atajos →",
+    ),
+    QAEntry(
+        category="Primeros pasos",
         question="¿Cómo hablo con el asistente por voz en cualquier momento (24/7)?",
         answer=(
             "Tienes 3 formas instantáneas:\n"

@@ -240,6 +240,7 @@ class UIConfig(BaseModel):
     chat_layout: str = "stacked"  # "stacked" | "user_right" | "ai_right"
     hotkey_invoke: str = "ctrl+space"
     hotkey_cancel: str = "ctrl+alt+c"
+    hotkey_pause: str = "ctrl+alt+p"
     silent_mode: bool = False
     show_orb: bool = False
     pilot_hud_enabled: bool = True
