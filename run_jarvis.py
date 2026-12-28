@@ -89,6 +89,13 @@ def main() -> int:
     parser.add_argument("--config", type=str, default=None, help="Ruta a config.yaml alternativo")
     parser.add_argument("--cli", action="store_true", help="Ejecutar en modo texto interactivo en consola")
     parser.add_argument("--chat", action="store_true", help="Abrir ventana de chat por texto y panel de control")
+    parser.add_argument(
+        "--ui",
+        type=str,
+        choices=("auto", "tauri", "tkinter"),
+        default="auto",
+        help="Interfaz gráfica del panel de control: auto (Tauri si está disponible, fallback Tkinter), tauri o tkinter",
+    )
     parser.add_argument("--no-tray", action="store_true", help="Ejecutar modo voz en consola sin ícono de bandeja")
     parser.add_argument(
         "--setup-browser",
@@ -151,6 +158,45 @@ def main() -> int:
             return 0
         # La ventana textual es apoyo: asegurar que el servicio de voz 24/7 siga activo en segundo plano
         _ensure_background_voice_running(args.config)
+        # Intentar interfaz nativa Tauri v2 si está compilada/descargada (o fallback transparente a Tkinter)
+        tauri_candidates = [
+            PROJECT_ROOT / "bin" / "AsistenteIALocal-UI.exe",
+            PROJECT_ROOT / "ui_tauri" / "src-tauri" / "target" / "release" / "asistente-ia-local-ui.exe",
+        ]
+        tauri_exe = next((p for p in tauri_candidates if p.exists()), None)
+        if args.ui in ("auto", "tauri") and tauri_exe is not None:
+            import secrets
+            import socket
+
+            def _free_port(preferred: int) -> int:
+                for p in (preferred, 0):
+                    try:
+                        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                            s.bind(("127.0.0.1", p))
+                            return int(s.getsockname()[1])
+                    except OSError:
+                        continue
+                return 0
+
+            port = _free_port(int(app.config.api_server.port or 8765))
+            token = secrets.token_hex(24)
+            os.environ["JARVIS_STUDIO_TOKEN"] = token
+            from jarvis.core.api_server import LocalOpenAIAPIServer
+
+            srv = LocalOpenAIAPIServer(app, host="127.0.0.1", port=port, phone_link_enabled=bool(app.config.api_server.phone_link_enabled))
+            srv.studio_token = token
+            ok, msg = srv.start()
+            if ok:
+                env = os.environ.copy()
+                env["JARVIS_STUDIO_URL"] = f"http://127.0.0.1:{port}"
+                env["JARVIS_STUDIO_TOKEN"] = token
+                try:
+                    proc = subprocess.Popen([str(tauri_exe)], cwd=str(PROJECT_ROOT), env=env)
+                    proc.wait()
+                finally:
+                    srv.stop()
+                return 0
+            print(f"No se pudo iniciar servidor Studio ({msg}); usando fallback Tkinter.")
         app.run_chat_gui(config_path=args.config)
         return 0
 

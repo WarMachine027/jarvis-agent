@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, urlparse
 from jarvis.core.engine import is_local_url
 from jarvis.core.phone_link import render_mobile_hud_html, verify_phone_key
 from jarvis.core.redact import redact_secrets
+from jarvis.core.studio_api import StudioController
 from jarvis.core.telemetry import get_telemetry_summary
 
 if TYPE_CHECKING:
@@ -53,6 +54,13 @@ class LocalOpenAIAPIServer:
         self.allow_remote = bool(allow_remote or self.phone_link_enabled)
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self.studio: Optional[StudioController] = None
+        self.studio_token: str = os.environ.get("JARVIS_STUDIO_TOKEN", "").strip()
+
+    def ensure_studio(self) -> StudioController:
+        if self.studio is None:
+            self.studio = StudioController(self.app, config_path=getattr(self.app, "config_path", None))
+        return self.studio
 
     @property
     def is_running(self) -> bool:
@@ -76,7 +84,7 @@ class LocalOpenAIAPIServer:
                 return False
             return verify_phone_key(supplied, port=self.port)
 
-        expected = os.environ.get(self.api_key_env, "").strip()
+        expected = self.studio_token or os.environ.get(self.api_key_env, "").strip()
         if not expected:
             return True
         if not supplied:
@@ -103,14 +111,36 @@ class LocalOpenAIAPIServer:
             def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A002
                 logger.debug("API %s - %s", self.address_string(), redact_secrets(fmt % args))
 
+            def _cors_headers(self) -> None:
+                origin = (self.headers.get("Origin") or "").strip()
+                if origin in ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost") or origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost"):
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Phone-Key")
+                    self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+
+            def do_OPTIONS(self) -> None:  # noqa: N802
+                self.send_response(204)
+                self._cors_headers()
+                self.end_headers()
+
             def _send_json(self, code: int, payload: dict[str, Any]) -> None:
                 raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(code)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Cache-Control", "no-store")
+                self._cors_headers()
                 self.end_headers()
                 self.wfile.write(raw)
+
+            def _send_bytes(self, code: int, data: bytes, content_type: str) -> None:
+                self.send_response(code)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self._cors_headers()
+                self.end_headers()
+                self.wfile.write(data)
 
             def _send_html(self, code: int, html_doc: str) -> None:
                 raw = html_doc.encode("utf-8")
@@ -170,6 +200,42 @@ class LocalOpenAIAPIServer:
                     return
                 if not self._check_auth():
                     return
+                if path.startswith("/api/studio/"):
+                    if self._client_ip() not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                        self._send_json(403, {"error": {"message": "Studio API solo accesible desde loopback 127.0.0.1."}})
+                        return
+                    studio = parent.ensure_studio()
+                    if path == "/api/studio/bootstrap":
+                        self._send_json(200, studio.get_bootstrap())
+                        return
+                    if path == "/api/studio/logo.png":
+                        self._send_bytes(200, studio.render_logo_png(), "image/png")
+                        return
+                    if path == "/api/studio/events":
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "keep-alive")
+                        self._cors_headers()
+                        self.end_headers()
+                        q = studio.hub.subscribe()
+                        try:
+                            self.wfile.write(b": connected\n\n")
+                            self.wfile.flush()
+                            while True:
+                                try:
+                                    msg = q.get(timeout=15.0)
+                                    self.wfile.write(msg.encode("utf-8"))
+                                except Exception:
+                                    self.wfile.write(b": ping\n\n")
+                                self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            pass
+                        finally:
+                            studio.hub.unsubscribe(q)
+                        return
+                    self._send_json(404, {"error": {"message": f"Ruta studio no encontrada: {path}"}})
+                    return
                 if path == "/v1/models":
                     now = int(time.time())
                     models = [
@@ -184,6 +250,44 @@ class LocalOpenAIAPIServer:
 
             def do_POST(self) -> None:  # noqa: N802
                 path = self.path.split("?", 1)[0].rstrip("/")
+                if path.startswith("/api/studio/"):
+                    if self._client_ip() not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                        self._send_json(403, {"error": {"message": "Studio API solo loopback."}})
+                        return
+                    if not self._check_auth():
+                        return
+                    try:
+                        length = int(self.headers.get("Content-Length") or "0")
+                    except ValueError:
+                        length = 0
+                    if length < 0 or length > 25_000_000:
+                        self._send_json(400, {"error": {"message": "Cuerpo JSON inválido o demasiado grande."}})
+                        return
+                    try:
+                        raw_body = self.rfile.read(length).decode("utf-8") if length > 0 else "{}"
+                        body = json.loads(raw_body or "{}")
+                    except Exception as exc:
+                        self._send_json(400, {"error": {"message": f"JSON inválido: {exc}"}})
+                        return
+                    studio = parent.ensure_studio()
+                    if path == "/api/studio/chat":
+                        self._send_json(200, studio.send_chat(str(body.get("text") or ""), body.get("attachments")))
+                        return
+                    if path == "/api/studio/cancel":
+                        self._send_json(200, studio.cancel_active())
+                        return
+                    if path == "/api/studio/config":
+                        self._send_json(200, studio.update_config_section(body))
+                        return
+                    if path == "/api/studio/action":
+                        self._send_json(200, studio.run_action(str(body.get("action") or ""), dict(body.get("params") or {})))
+                        return
+                    if path == "/api/studio/upload_attachment":
+                        p_out = studio.save_clipboard_image(str(body.get("data_url") or ""), str(body.get("filename") or "clipboard.png"))
+                        self._send_json(200, {"ok": True, "path": p_out})
+                        return
+                    self._send_json(404, {"error": {"message": f"Ruta studio no encontrada: {path}"}})
+                    return
                 if path != "/v1/chat/completions":
                     self._send_json(404, {"error": {"message": f"Ruta no encontrada: {path}"}})
                     return
@@ -322,6 +426,11 @@ class LocalOpenAIAPIServer:
             return False, msg
 
     def stop(self) -> None:
+        if self.studio is not None:
+            try:
+                self.studio.stop()
+            except Exception:
+                pass
         srv = self._server
         self._server = None
         if srv is not None:

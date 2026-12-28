@@ -28,3 +28,12 @@ jarvis/ui/jarvis_mandala_themed.ico
 jarvis/ui/jarvis_mandala_themed.accent
 .DS_Store
 Thumbs.db
+
+# Tauri v2 build artifacts & compiled desktop binary
+ui_tauri/node_modules/
+ui_tauri/dist/
+ui_tauri/src-tauri/target/
+bin/
+config.yaml.gpu_bak
+data/knowledge.db
+data/schedules.json

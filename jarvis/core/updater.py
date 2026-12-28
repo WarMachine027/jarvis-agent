@@ -450,6 +450,50 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
     except Exception as exc:
         logger.warning("No se pudo sincronizar automáticamente las voces RVC: %s", exc)
 
+    # 5c. Descargar/actualizar binario ligero Tauri v2 + WebView2Loader.dll si existe Release `tauri-ui-v1` (sin Rust/MSVC en portátil)
+    _report("Comprobando interfaz nativa Tauri v2...", 90)
+    try:
+        bin_dir = PROJECT_ROOT / "bin"
+        base_tauri_url = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/tauri-ui-v1"
+        with httpx.Client(follow_redirects=True, timeout=20.0) as client:
+            for asset_name in ("AsistenteIALocal-UI.exe", "WebView2Loader.dll"):
+                dest = bin_dir / asset_name
+                stamp = bin_dir / f".{asset_name}.etag"
+                url = f"{base_tauri_url}/{asset_name}"
+                head = client.head(url)
+                if head.status_code != 200:
+                    continue
+                exp_len = int(head.headers.get("content-length") or 0)
+                exp_etag = (head.headers.get("etag") or "").strip('"')
+                cur_etag = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else ""
+                up_to_date = (
+                    dest.exists()
+                    and (exp_len <= 0 or dest.stat().st_size == exp_len)
+                    and (not exp_etag or cur_etag == exp_etag)
+                )
+                if not up_to_date:
+                    _report(f"Descargando {asset_name} (Tauri v2)...", 91)
+                    bin_dir.mkdir(parents=True, exist_ok=True)
+                    tmp_f = dest.with_suffix(dest.suffix + ".part")
+                    with client.stream("GET", url, timeout=90.0) as resp:
+                        resp.raise_for_status()
+                        with tmp_f.open("wb") as out:
+                            for chunk in resp.iter_bytes(chunk_size=131072):
+                                out.write(chunk)
+                    if dest.exists():
+                        old_f = dest.with_suffix(dest.suffix + ".old")
+                        old_f.unlink(missing_ok=True)
+                        try:
+                            dest.rename(old_f)
+                        except OSError:
+                            pass
+                    tmp_f.replace(dest)
+                    if exp_etag:
+                        stamp.write_text(exp_etag, encoding="utf-8")
+            _report("Interfaz nativa Tauri v2 lista ✓", 92)
+    except Exception as exc:
+        logger.debug("Interfaz Tauri v2 aún no disponible o sin red (%s); se conserva fallback Tkinter.", exc)
+
     # 6. Borrar shortcut viejo y recrear únicamente el nuevo en el Escritorio
     _report("Actualizando acceso directo en el Escritorio...", 93)
     shortcuts_script = PROJECT_ROOT / "scripts" / "setup_shortcuts.py"
