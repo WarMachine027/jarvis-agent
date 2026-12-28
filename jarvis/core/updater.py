@@ -210,6 +210,77 @@ def check_for_updates() -> UpdateInfo:
         return UpdateInfo(ok=False, error=f"No se pudo conectar con GitHub: {exc}")
 
 
+_PRESERVE_TOP_LEVEL = {
+    ".venv", "data", "models", "logs", ".git",
+    "config.yaml", "config.yaml.bak", "config.yaml.gpu_bak", ".env",
+}
+_SYNC_CLEAN_DIRS = ("jarvis", "scripts", "assets")
+
+
+def _cleanup_obsolete_project_artifacts(new_tree_root: Optional[Path] = None) -> int:
+    """Elimina archivos de código/UI/scripts ya inexistentes, cachés .pyc huérfanos, .tmp/.part y carpetas vacías."""
+    removed = 0
+
+    # 1. En actualizaciones ZIP: borrar cualquier archivo dentro de jarvis/, scripts/, assets/ que ya no exista en la nueva versión
+    if new_tree_root is not None and new_tree_root.exists():
+        for rel_dir in _SYNC_CLEAN_DIRS:
+            local_dir = PROJECT_ROOT / rel_dir
+            remote_dir = new_tree_root / rel_dir
+            if not local_dir.exists():
+                continue
+            valid_rel: set[Path] = set()
+            if remote_dir.exists():
+                for rp in remote_dir.rglob("*"):
+                    if rp.is_file():
+                        valid_rel.add(rp.relative_to(new_tree_root))
+            for lp in sorted(local_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if lp.is_file():
+                    rel = lp.relative_to(PROJECT_ROOT)
+                    if rel not in valid_rel:
+                        try:
+                            lp.unlink(missing_ok=True)
+                            removed += 1
+                        except OSError:
+                            pass
+
+    # 2. Limpiar __pycache__, .pyc y .pyo huérfanos en carpetas de código (evita cargar módulos/ventanas borradas)
+    for rel_dir in _SYNC_CLEAN_DIRS:
+        base = PROJECT_ROOT / rel_dir
+        if not base.exists():
+            continue
+        for pc in list(base.rglob("__pycache__")):
+            if pc.is_dir():
+                try:
+                    shutil.rmtree(pc, ignore_errors=True)
+                    removed += 1
+                except OSError:
+                    pass
+        for ext in ("*.pyc", "*.pyo", "*.tmp", "*.part"):
+            for fp in list(base.rglob(ext)):
+                if fp.is_file():
+                    try:
+                        fp.unlink(missing_ok=True)
+                        removed += 1
+                    except OSError:
+                        pass
+
+    # 3. Limpiar directorios vacíos dentro de jarvis/, scripts/, assets/
+    for rel_dir in _SYNC_CLEAN_DIRS:
+        base = PROJECT_ROOT / rel_dir
+        if not base.exists():
+            continue
+        for dp in sorted(base.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+            if dp.is_dir():
+                try:
+                    if not any(dp.iterdir()):
+                        dp.rmdir()
+                        removed += 1
+                except OSError:
+                    pass
+
+    return removed
+
+
 def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tuple[bool, str]:
     """Descarga y aplica la última actualización conservando config.yaml, data/, models/ y .venv/."""
     def _report(msg: str, pct: int) -> None:
@@ -280,7 +351,7 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
                 if not roots:
                     return False, "El archivo ZIP descargado estaba vacío."
                 src_root = roots[0]
-                preserve = {".venv", "data", "models", "logs", ".git"}
+                preserve = set(_PRESERVE_TOP_LEVEL)
                 for item in src_root.iterdir():
                     if item.name in preserve:
                         continue
@@ -289,6 +360,10 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
                         shutil.copytree(item, dest, dirs_exist_ok=True)
                     else:
                         shutil.copy2(item, dest)
+                # Borrar módulos/ventanas/scripts/assets que ya no existan en la nueva versión
+                _cleaned_zip = _cleanup_obsolete_project_artifacts(new_tree_root=src_root)
+                if _cleaned_zip:
+                    _report(f"Eliminados {_cleaned_zip} archivo(s)/caché(s) obsoleto(s) del código.", 60)
             # Guardar hash instalado
             info = check_for_updates()
             if info.remote_sha:
@@ -328,8 +403,14 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
     except Exception as exc:
         logger.warning("No se pudo ejecutar pip install: %s", exc)
 
-    # 5. Limpiar archivos de voz obsoletos y actualizar SOLO los modelos RVC que hayan cambiado
-    _report("Limpiando archivos obsoletos y revisando voces RVC...", 84)
+    # 5. Limpiar archivos obsoletos del proyecto (módulos/ventanas/cachés .pyc) y sincronizar voces RVC
+    _report("Limpiando módulos/cachés obsoletos y revisando voces RVC...", 84)
+    try:
+        cleaned_code = _cleanup_obsolete_project_artifacts(new_tree_root=None)
+        if cleaned_code:
+            _report(f"Liberado espacio: {cleaned_code} caché(s)/archivo(s) obsoleto(s) eliminado(s).", 85)
+    except Exception as exc:
+        logger.debug("Aviso limpiando cachés obsoletos: %s", exc)
     try:
         import importlib
         import jarvis.voice.tts_installer as _ti
