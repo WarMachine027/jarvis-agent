@@ -420,6 +420,18 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
+        question="¿Cómo mejoro la naturalidad y quito el siseo o pérdida de letras finales en Kokoro y en los personajes?",
+        answer=(
+            "• **Kokoro FP16/FP32 en lugar de INT8:** el motor detecta automáticamente `models/kokoro/kokoro-v1.0.fp16.onnx` o `kokoro-v1.0.onnx` si están presentes, eliminando el siseo de cuantización del archivo ligero `int8`.\n"
+            "• **Protección de la última letra (`+110 ms` de cola silenciosa):** `LocalTTS._play_pcm24k()` añade un margen silencioso al final de cada frase para que el controlador de audio de Windows nunca recorte la `'s'`, `'r'` o `'n'` final.\n"
+            "• **Masterización cálida sin resonancias metálicas:** se quitaron los filtros *comb* y realces de agudos (`3–3.6 kHz`) que amplificaban las eses y se dejó una banda limpia de `65 Hz – 9.6 kHz`.\n"
+            "• **Modelos RVC v2 preentrenados con GAN vs adaptaciones locales:** los modelos RVC entrenados con discriminador GAN (Ultrón, Cortana, Jarvis) suenan mucho más limpios y fieles que los adaptados sin GPU. Si alguna voz no te convence, puedes importar un `.zip`/`.pth` GAN desde **Opción 3: Modelo RVC v2** o usar `piper` (`es_MX-cortana-19669-epoch-high` / `es_MX-claude-high`) para respuesta instantánea en CPU."
+        ),
+        action_key="tab_voice",
+        action_label="Abrir Voces →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
         question="¿Qué hago si una voz RVC v2 se oye con ruido de fondo, se demora en portátil CPU o hace pausas largas en comas?",
         answer=(
             "El motor RVC v2 ahora incluye limpieza automática de estudio:\n"

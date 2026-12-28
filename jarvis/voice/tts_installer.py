@@ -171,19 +171,19 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
     VoiceCatalogItem(
         id="rvc_actor_jarvis",
         engine="rvc",
-        label="★ RVC v2 · Jarvis (Milton Wolch · Voz Oficial Iron Man Español Latino 40 kHz)",
-        lang="es_MX",
-        size_mb="65 MB",
+        label="★ RVC v2 · Jarvis (GAN 100 épocas · 40 kHz estudio limpio)",
+        lang="es_MX / en",
+        size_mb="101 MB",
         offline=True,
         files=[
             (
-                "https://huggingface.co/Politrees/RVC_resources/resolve/main/pretrained/v2/40k/Default/f0G40k.pth",
-                "models/rvc/jarvis/jarvis.pth",
+                "https://huggingface.co/ronangrant/rvc_jarvis/resolve/main/jarvis_test.zip",
+                "models/rvc/jarvis/jarvis_test.pth",
             ),
         ],
         voice_key="char_jarvis",
         region="Personajes",
-        quality="Actor Real (40 kHz)",
+        quality="Actor GAN (40 kHz)",
     ),
     VoiceCatalogItem(
         id="rvc_actor_circ",

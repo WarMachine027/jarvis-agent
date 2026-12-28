@@ -110,9 +110,9 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         ),
         donor_edge_voice="es-MX-DaliaNeural",
         pitch_shift=-1,
-        index_rate=0.80,
+        index_rate=0.40,
         protect=0.50,
-        rms_mix_rate=0.78,
+        rms_mix_rate=0.82,
     ),
     "char_cortana": CharacterRVCProfile(
         character_key="char_cortana",
@@ -126,9 +126,9 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         ),
         donor_edge_voice="es-MX-DaliaNeural",
         pitch_shift=2,
-        index_rate=0.80,
+        index_rate=0.55,
         protect=0.50,
-        rms_mix_rate=0.78,
+        rms_mix_rate=0.82,
     ),
     "char_circ": CharacterRVCProfile(
         character_key="char_circ",

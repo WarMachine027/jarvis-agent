@@ -144,6 +144,12 @@ class LocalTTS:
             if kokoro_model_path
             else (PROJECT_ROOT / config.kokoro_model).resolve()
         )
+        # Auto-preferir Kokoro FP32 / FP16 si están instalados localmente (elimina el siseo de cuantización INT8)
+        for better_name in ("kokoro-v1.0.onnx", "kokoro-v1.0.fp16.onnx"):
+            cand = self.kokoro_model_path.parent / better_name
+            if cand.exists() and cand.stat().st_size > 150_000_000:
+                self.kokoro_model_path = cand
+                break
         self.kokoro_voices_path = (
             Path(kokoro_voices_path)
             if kokoro_voices_path
@@ -522,9 +528,12 @@ class LocalTTS:
 
     def _play_pcm24k(self, pcm: np.ndarray, sr: int = 24000) -> None:
         if not self._stop_flag.is_set() and pcm.size > 0:
-            AUDIO_BUS.schedule_playback_envelope(pcm, sr, source="tts")
+            # 110 ms de cola silenciosa evitan que Windows corte la última letra ('s', 'r', 'n') al cerrar el stream
+            tail_pad = np.zeros(int(sr * 0.11), dtype=np.int16)
+            padded = np.concatenate([pcm, tail_pad])
+            AUDIO_BUS.schedule_playback_envelope(padded, sr, source="tts")
             try:
-                sd.play(pcm, samplerate=sr, device=self.output_device, blocking=True)
+                sd.play(padded, samplerate=sr, device=self.output_device, blocking=True)
             finally:
                 AUDIO_BUS.clear_playback()
 

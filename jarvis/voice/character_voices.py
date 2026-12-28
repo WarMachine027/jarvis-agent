@@ -248,67 +248,31 @@ def apply_character_mastering(
     *,
     rvc_native: bool = False,
 ) -> np.ndarray:
-    """Masterización de estudio sci-fi sutil y natural (100% inteligible, preserva timbre real en RVC v2)."""
+    """Masterización cálida de estudio (elimina siseo >9.5 kHz y rumble <65 Hz sin comb filters ni distorsión)."""
     if samples_f32.size < 256 or not character_key or character_key not in CHARACTER_PRESETS:
         return samples_f32
 
     x = np.asarray(samples_f32, dtype=np.float64)
     nyq = 0.5 * float(sr)
-    # En RVC v2 el tracto vocal ya es el del actor real; aplicamos solo un toque sutil de estudio (35% de la mezcla FX)
-    wet_scale = 0.35 if rvc_native else 1.0
 
-    if character_key == "char_ultron":
-        # Ultrón (Age of Ultron): cuerpo grave imponente + micro-resonancia dual metálica sutil
-        sos_hp = butter(2, min(0.9, 68.0 / nyq), btype="highpass", output="sos")
-        y = sosfilt(sos_hp, x)
-        sos_low = butter(2, min(0.9, 210.0 / nyq), btype="lowpass", output="sos")
-        chest = sosfilt(sos_low, y)
-        delay = max(1, int(0.0115 * sr))
-        comb = np.zeros_like(y)
-        comb[delay:] = y[:-delay]
-        y = y + (0.16 * wet_scale) * chest + (0.085 * wet_scale) * comb
+    # Filtro base limpio: elimina ruido subsónico y siseo digital agudo sin comerse consonantes ('s' vive en 4–8 kHz)
+    hp_hz = 65.0
+    lp_hz = min(nyq * 0.94, 9600.0)
+    sos_clean = butter(2, [hp_hz / nyq, lp_hz / nyq], btype="bandpass", output="sos")
+    y = sosfilt(sos_clean, x)
 
-    elif character_key == "char_jarvis":
-        # Jarvis: claridad cálida de casco Mark-III / intercomunicador de estudio
-        sos_hp = butter(2, min(0.9, 82.0 / nyq), btype="highpass", output="sos")
-        y = sosfilt(sos_hp, x)
-        sos_bp = butter(2, [min(0.85, 1800.0 / nyq), min(0.92, 4200.0 / nyq)], btype="bandpass", output="sos")
-        presence = sosfilt(sos_bp, y)
-        y = y + (0.14 * wet_scale) * presence
+    # Solo matiz tonal MUY sutil (sin comb delays ni boosts agudos que causan siseo metálico)
+    if character_key == "char_ultron" and not rvc_native:
+        sos_low = butter(2, min(0.85, 220.0 / nyq), btype="lowpass", output="sos")
+        y = y + 0.14 * sosfilt(sos_low, y)
+    elif character_key == "char_jarvis" and not rvc_native:
+        sos_warm = butter(2, min(0.85, 320.0 / nyq), btype="lowpass", output="sos")
+        y = y + 0.10 * sosfilt(sos_warm, y)
 
-    elif character_key == "char_viernes":
-        # Viernes / Friday: presencia táctica nítida y aire limpio
-        sos_hp = butter(2, min(0.9, 98.0 / nyq), btype="highpass", output="sos")
-        y = sosfilt(sos_hp, x)
-        sos_hi = butter(2, min(0.92, 3000.0 / nyq), btype="highpass", output="sos")
-        air = sosfilt(sos_hi, y)
-        y = y + (0.15 * wet_scale) * air
-
-    elif character_key == "char_cortana":
-        # Cortana / Joyeuse / El Arma: brillo cristalino holográfico Halo
-        sos_hp = butter(2, min(0.9, 105.0 / nyq), btype="highpass", output="sos")
-        y = sosfilt(sos_hp, x)
-        sos_air = butter(2, min(0.92, 3600.0 / nyq), btype="highpass", output="sos")
-        shimmer = sosfilt(sos_air, y)
-        delay = max(1, int(0.015 * sr))
-        holo = np.zeros_like(y)
-        holo[delay:] = shimmer[:-delay]
-        y = y + (0.13 * wet_scale) * shimmer + (0.055 * wet_scale) * holo
-
-    elif character_key == "char_circ":
-        # CIRC: claridad brillante y dinámica de IA Spartan
-        sos_hp = butter(2, min(0.9, 115.0 / nyq), btype="highpass", output="sos")
-        y = sosfilt(sos_hp, x)
-        sos_hi = butter(2, min(0.92, 3300.0 / nyq), btype="highpass", output="sos")
-        spark = sosfilt(sos_hi, y)
-        y = y + (0.16 * wet_scale) * spark
-    else:
-        return samples_f32
-
-    # Limitador suave transparente para preservar el volumen original sin clipping
+    # Limitador transparente sin recortar picos ni inflar el piso de ruido
     in_peak = float(np.max(np.abs(x))) + 1e-8
     out_peak = float(np.max(np.abs(y))) + 1e-8
-    y = y * (min(0.96, in_peak * 1.03) / out_peak)
+    y = y * (min(0.95, in_peak) / out_peak)
     return y.astype(np.float32)
 
 
