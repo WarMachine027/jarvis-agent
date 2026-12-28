@@ -187,8 +187,17 @@ El usuario probó las voces actuales en el portátil y reportó exactamente esto
      * Whisper STT exacto al 100% (no se come `'s'`, `'r'`, `'n'` finales).
      * Pausas en `,` y `.` naturales (~0.14–0.22 s).
      * Similitud vocal fiel al actor real (WeSpeaker + escucha humana).
-7. Entrega para el portátil limitado:
-   - Hacer `git push origin main` de todos los cambios de código (sin `.pth`/`.index`).
-   - Dejar los 5 pares `.pth` + `.index` listos en una carpeta comprimida
-     (ej. `rvc_models_v2_final.zip`) para que el usuario los copie a `models/rvc/` en su
-     portátil y podamos probar cómo corren en CPU (latencia, fluidez y calidad).
+7. Entrega automática vía GitHub (SIN transferencia manual por USB/Drive):
+   - Sube los 5 pares `.pth` + `.index` (y si aplica `kokoro-v1.0.fp16.onnx`) como assets
+     de un **GitHub Release** en `https://github.com/WarMachine027/jarvis-agent`
+     (ej. tag `voices-rvc-v2`, porque Git normal no debe guardar binarios grandes en el
+     historial ni superar 100 MB).
+   - Actualiza las URLs de descarga directa en `jarvis/voice/tts_installer.py`
+     (`VOICE_CATALOG`) y en `scripts/download_models.py` apuntando a los assets de ese
+     GitHub Release.
+   - Haz `git push origin main` con todo el código y las nuevas URLs (sin stagear
+     `config.yaml`, `data/*` ni `models/*`).
+   - Así en el portátil del usuario bastará con actualizar (`git pull` o botón
+     `⟳ Actualizar`), descargar los modelos actualizados en 1 clic desde el Gestor de
+     Voces (o `scripts/download_models.py`), probar cómo rinden en CPU y devolver feedback
+     a tu instancia para la siguiente iteración.
