@@ -304,6 +304,80 @@ def _cleanup_obsolete_project_artifacts(new_tree_root: Optional[Path] = None) ->
     return removed
 
 
+def sync_native_ui_binary(report_cb: Optional[Callable[[str, int], None]] = None, timeout: float = 20.0) -> tuple[bool, str]:
+    """Limpia artefactos obsoletos de Tauri/WebView2 y descarga/actualiza el binario único Rust nativo (`native-ui-v1`)."""
+    def _rep(msg: str, pct: int) -> None:
+        if report_cb is not None:
+            try:
+                report_cb(msg, pct)
+            except Exception:
+                pass
+
+    bin_dir = PROJECT_ROOT / "bin"
+    # Limpiar DLLs obsoletas de Tauri/WebView2 y carpeta ui_tauri si quedaron de versiones anteriores
+    for stale_name in ("WebView2Loader.dll", ".WebView2Loader.dll.etag", "WebView2Loader.dll.old", "WebView2Loader.dll.part"):
+        stale_p = bin_dir / stale_name
+        if stale_p.exists():
+            try:
+                stale_p.unlink(missing_ok=True)
+            except OSError:
+                pass
+    old_tauri_dir = PROJECT_ROOT / "ui_tauri"
+    if old_tauri_dir.is_dir():
+        try:
+            shutil.rmtree(old_tauri_dir, ignore_errors=True)
+        except OSError:
+            pass
+
+    base_native_url = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/native-ui-v1"
+    asset_name = "AsistenteIALocal-UI.exe"
+    dest = bin_dir / asset_name
+    stamp = bin_dir / f".{asset_name}.etag"
+    url = f"{base_native_url}/{asset_name}"
+    try:
+        with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+            head = client.head(url)
+            if head.status_code != 200:
+                return False, f"Release no disponible (HTTP {head.status_code})"
+            exp_len = int(head.headers.get("content-length") or 0)
+            exp_etag = (head.headers.get("etag") or "").strip('"')
+            cur_etag = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else ""
+            up_to_date = (
+                dest.exists()
+                and (exp_len <= 0 or dest.stat().st_size == exp_len)
+                and (not exp_etag or cur_etag == exp_etag)
+            )
+            if not up_to_date:
+                _rep(f"Descargando {asset_name} (Rust nativo, 0 Chromium)...", 91)
+                bin_dir.mkdir(parents=True, exist_ok=True)
+                tmp_f = dest.with_suffix(dest.suffix + ".part")
+                with client.stream("GET", url, timeout=max(30.0, timeout)) as resp:
+                    resp.raise_for_status()
+                    with tmp_f.open("wb") as out:
+                        for chunk in resp.iter_bytes(chunk_size=131072):
+                            out.write(chunk)
+                if dest.exists():
+                    old_f = dest.with_suffix(dest.suffix + ".old")
+                    old_f.unlink(missing_ok=True)
+                    try:
+                        dest.rename(old_f)
+                    except OSError:
+                        pass
+                tmp_f.replace(dest)
+                # Intentar limpiar el .old inmediatamente si no está bloqueado en memoria
+                try:
+                    dest.with_suffix(dest.suffix + ".old").unlink(missing_ok=True)
+                except OSError:
+                    pass
+                if exp_etag:
+                    stamp.write_text(exp_etag, encoding="utf-8")
+            _rep("Interfaz nativa Rust lista ✓", 92)
+            return True, "ok"
+    except Exception as exc:
+        logger.debug("Interfaz nativa Rust aún no disponible o sin red (%s); se conserva fallback Tkinter.", exc)
+        return False, str(exc)
+
+
 def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tuple[bool, str]:
     """Descarga y aplica la última actualización conservando config.yaml, data/, models/ y .venv/."""
     def _report(msg: str, pct: int) -> None:
@@ -475,63 +549,19 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
 
     # 5c. Descargar/actualizar binario único nativo Rust (eframe/egui · 0 Chromium · 0 WebView2) desde Release `native-ui-v1`
     _report("Comprobando interfaz nativa Rust (0 Chromium)...", 90)
-    try:
-        bin_dir = PROJECT_ROOT / "bin"
-        # Limpiar DLLs obsoletas de Tauri/WebView2 si quedaron de versiones anteriores
-        for stale_name in ("WebView2Loader.dll", ".WebView2Loader.dll.etag", "WebView2Loader.dll.old", "WebView2Loader.dll.part"):
-            stale_p = bin_dir / stale_name
-            if stale_p.exists():
-                try:
-                    stale_p.unlink(missing_ok=True)
-                except OSError:
-                    pass
-        base_native_url = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/native-ui-v1"
-        asset_name = "AsistenteIALocal-UI.exe"
-        dest = bin_dir / asset_name
-        stamp = bin_dir / f".{asset_name}.etag"
-        url = f"{base_native_url}/{asset_name}"
-        with httpx.Client(follow_redirects=True, timeout=20.0) as client:
-            head = client.head(url)
-            if head.status_code == 200:
-                exp_len = int(head.headers.get("content-length") or 0)
-                exp_etag = (head.headers.get("etag") or "").strip('"')
-                cur_etag = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else ""
-                up_to_date = (
-                    dest.exists()
-                    and (exp_len <= 0 or dest.stat().st_size == exp_len)
-                    and (not exp_etag or cur_etag == exp_etag)
-                )
-                if not up_to_date:
-                    _report(f"Descargando {asset_name} (Rust nativo, 0 Chromium)...", 91)
-                    bin_dir.mkdir(parents=True, exist_ok=True)
-                    tmp_f = dest.with_suffix(dest.suffix + ".part")
-                    with client.stream("GET", url, timeout=90.0) as resp:
-                        resp.raise_for_status()
-                        with tmp_f.open("wb") as out:
-                            for chunk in resp.iter_bytes(chunk_size=131072):
-                                out.write(chunk)
-                    if dest.exists():
-                        old_f = dest.with_suffix(dest.suffix + ".old")
-                        old_f.unlink(missing_ok=True)
-                        try:
-                            dest.rename(old_f)
-                        except OSError:
-                            pass
-                    tmp_f.replace(dest)
-                    if exp_etag:
-                        stamp.write_text(exp_etag, encoding="utf-8")
-                _report("Interfaz nativa Rust lista ✓", 92)
-    except Exception as exc:
-        logger.debug("Interfaz nativa Rust aún no disponible o sin red (%s); se conserva fallback Tkinter.", exc)
+    sync_native_ui_binary(report_cb=_report)
 
     # 6. Borrar shortcut viejo y recrear únicamente el nuevo en el Escritorio
     _report("Actualizando acceso directo en el Escritorio...", 93)
     shortcuts_script = PROJECT_ROOT / "scripts" / "setup_shortcuts.py"
     if shortcuts_script.exists():
         try:
+            _sc_env = os.environ.copy()
+            _sc_env["JARVIS_NATIVE_UI_SYNCED"] = "1"
             subprocess.run(
                 [py_exe, str(shortcuts_script)],
                 cwd=str(PROJECT_ROOT),
+                env=_sc_env,
                 capture_output=True,
                 text=True,
                 timeout=25,

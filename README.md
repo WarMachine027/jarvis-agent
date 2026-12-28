@@ -33,7 +33,20 @@ También puedes iniciar el **Servidor API local compatible con OpenAI** (estrict
 .\.venv\Scripts\python.exe run_jarvis.py --serve --port 8765
 ```
 
-### Arquitectura de nivel OpenJarvis / OpenUltron (100% Python, cero Node/Rust/Docker)
+### Interfaz gráfica híbrida: **Rust nativo (`eframe`/`egui`) principal + Tkinter de respaldo**
+
+- **Por defecto (`--ui auto`):** abre el binario único **100% nativo en Rust** (`bin/AsistenteIALocal-UI.exe`, **3.94 MB**, **0 Chromium · 0 WebView2 · 0 DLLs extra**) conectado en loopback (`127.0.0.1`) al motor IA/voz en Python (con `OPENBLAS_NUM_THREADS=1` y *lazy-loading* de `faster_whisper`/`scipy`, ahorrando **~964 MB de memoria privada**).
+- **Respaldo ultraligero (`--ui tkinter`):** `.\.venv\Scripts\python.exe run_jarvis.py --chat --ui tkinter` (solo **`129 MB WS / 77 MB Priv`**, ideal para PCs muy justos de RAM o sin aceleración OpenGL).
+- **Actualización en 1 clic:** el botón **⟳ Actualizar** descarga automáticamente `AsistenteIALocal-UI.exe` desde el Release `native-ui-v1` y elimina restos antiguos (`WebView2Loader.dll`, `ui_tauri/`), sin instalar Rust ni usar la consola.
+
+| Arquitectura | Procesos | RAM física (WS) | Commit privado | CPU activo (1 núcleo) | CPU minimizada |
+|---|---:|---:|---:|---:|---:|
+| Python + Tkinter (antes) | 2 | 203.6 MB | 1,111.8 MB | 19.3% | — |
+| Python + Tauri v2 (WebView2) | 8 | 565.3 MB | 1,336.7 MB | 11.5% | — |
+| **Python optimizado + Rust nativo (`--ui auto`)** | **2** | **238.2 MB** | **202.1 MB** | **12.5%** | **0.0%** |
+| **Python optimizado + Tkinter (`--ui tkinter`)** | **2** | **129.4 MB** | **77.2 MB** | 17.7% | — |
+
+### Arquitectura de nivel OpenJarvis / OpenUltron (motor IA/voz en Python + UI nativa en Rust, cero Node/Chromium/Docker)
 
 - **Seguridad y privacidad reforzadas (`jarvis/core/redact.py`):**
   - Redacción automática de API keys, tokens `Bearer` y contraseñas en logs, `data/command_history.jsonl`, `data/traces.jsonl` y memoria.
