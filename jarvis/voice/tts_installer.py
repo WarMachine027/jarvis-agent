@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import urllib.parse
 import urllib.request
@@ -15,6 +16,87 @@ from jarvis.config import PROJECT_ROOT
 logger = logging.getLogger(__name__)
 
 ProgressCB = Callable[[str, Optional[int]], None]
+
+# Manifiesto oficial del GitHub Release `voices-rvc-v2` (tamaño exacto + timestamp).
+# Permite detectar cambios en cualquier dispositivo, reemplazar SOLO archivos actualizados y borrar obsoletos.
+RVC_MANIFEST_FILE = PROJECT_ROOT / "models" / "rvc" / ".manifest.json"
+RVC_RELEASE_MANIFEST: dict[str, dict[str, object]] = {
+    "added_circ_v2.index": {"size": 205195899, "updated_at": "2026-12-28T03:10:41Z"},
+    "added_cortana_v2.index": {"size": 29820699, "updated_at": "2026-12-28T17:19:49Z"},
+    "added_jarvis_v2.index": {"size": 50607619, "updated_at": "2026-12-28T17:19:34Z"},
+    "added_ultron_v2.index": {"size": 23072419, "updated_at": "2026-12-28T03:10:19Z"},
+    "added_viernes_v2.index": {"size": 25625739, "updated_at": "2026-12-28T17:20:09Z"},
+    "circ.pth": {"size": 55173364, "updated_at": "2026-12-28T03:10:13Z"},
+    "cortana.pth": {"size": 55175679, "updated_at": "2026-12-28T17:19:45Z"},
+    "jarvis.pth": {"size": 55175216, "updated_at": "2026-12-28T17:19:42Z"},
+    "ultron.pth": {"size": 55173827, "updated_at": "2026-12-28T03:10:22Z"},
+    "viernes.pth": {"size": 55175679, "updated_at": "2026-12-28T17:19:50Z"},
+}
+
+
+def load_local_rvc_manifest() -> dict[str, dict[str, object]]:
+    if not RVC_MANIFEST_FILE.exists():
+        return {}
+    try:
+        data = json.loads(RVC_MANIFEST_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_local_rvc_manifest(data: dict[str, dict[str, object]]) -> None:
+    try:
+        RVC_MANIFEST_FILE.parent.mkdir(parents=True, exist_ok=True)
+        RVC_MANIFEST_FILE.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
+    except Exception as exc:
+        logger.debug("No se pudo guardar .manifest.json de RVC: %s", exc)
+
+
+def is_rvc_asset_up_to_date(dest: Path, local_manifest: Optional[dict[str, dict[str, object]]] = None) -> bool:
+    """Comprueba si un archivo RVC local coincide en tamaño y revisión con RVC_RELEASE_MANIFEST."""
+    if not dest.exists() or dest.stat().st_size <= 100:
+        return False
+    expected = RVC_RELEASE_MANIFEST.get(dest.name)
+    if not expected:
+        return True
+    exp_size = int(expected.get("size", 0) or 0)
+    if exp_size > 0 and dest.stat().st_size != exp_size:
+        return False
+    lm = local_manifest if local_manifest is not None else load_local_rvc_manifest()
+    local_entry = lm.get(dest.name)
+    exp_ts = str(expected.get("updated_at") or "")
+    if exp_ts and local_entry and str(local_entry.get("updated_at") or "") != exp_ts:
+        return False
+    return True
+
+
+def prune_obsolete_rvc_files() -> list[Path]:
+    """Elimina pesos legacy/huérfanos (.pth/.index/.zip/.part) en los 5 personajes oficiales y .part en models/."""
+    removed: list[Path] = []
+    models_dir = PROJECT_ROOT / "models"
+    rvc_dir = models_dir / "rvc"
+    for char_name in ("circ", "cortana", "jarvis", "ultron", "viernes"):
+        char_dir = rvc_dir / char_name
+        if not char_dir.exists():
+            continue
+        keep = {f"{char_name}.pth".lower(), f"added_{char_name}_v2.index".lower()}
+        for f in list(char_dir.iterdir()):
+            if f.is_file() and f.suffix.lower() in (".pth", ".index", ".zip", ".part"):
+                if f.name.lower() not in keep:
+                    try:
+                        f.unlink(missing_ok=True)
+                        removed.append(f)
+                    except OSError:
+                        pass
+    # Limpiar descargas interrumpidas (.part) en todo models/
+    if models_dir.exists():
+        for part in models_dir.rglob("*.part"):
+            try:
+                part.unlink(missing_ok=True)
+                removed.append(part)
+            except OSError:
+                pass
+    return removed
 
 
 @dataclass
@@ -705,11 +787,20 @@ EDGE_SPANISH_VOICES = [
 def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB] = None) -> bool:
     """Descarga todos los archivos de una entrada del catálogo con progreso."""
     total_files = len(item.files)
+    is_official_rvc = item.engine == "rvc" and item.id.startswith("rvc_actor_")
+    local_manifest = load_local_rvc_manifest() if is_official_rvc else {}
     try:
         for idx, (url, rel_dest) in enumerate(item.files, start=1):
             dest = PROJECT_ROOT / rel_dest
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.exists() and dest.stat().st_size > 100:
+            if is_official_rvc:
+                if is_rvc_asset_up_to_date(dest, local_manifest):
+                    if progress_cb:
+                        progress_cb(f"[{idx}/{total_files}] {dest.name} ya está actualizado.", int(idx * 100 / total_files))
+                    continue
+                if dest.exists():
+                    dest.unlink(missing_ok=True)
+            elif dest.exists() and dest.stat().st_size > 100:
                 if progress_cb:
                     progress_cb(f"[{idx}/{total_files}] {dest.name} ya instalado.", int(idx * 100 / total_files))
                 continue
@@ -771,15 +862,16 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
             else:
                 tmp_path.replace(dest)
 
+        # Limpiar archivos legacy y registrar versión exacta en .manifest.json
+        if is_official_rvc and item.files:
+            for _, rel in item.files:
+                fname = (PROJECT_ROOT / rel).name
+                if fname in RVC_RELEASE_MANIFEST:
+                    local_manifest[fname] = dict(RVC_RELEASE_MANIFEST[fname])
+            save_local_rvc_manifest(local_manifest)
+            prune_obsolete_rvc_files()
         if progress_cb:
             progress_cb(f"✓ {item.label} instalada.", 100)
-        # Limpiar archivos legacy si es un modelo RVC oficial (evita cargar jarvis_test.pth, model.pth, etc.)
-        if item.engine == "rvc" and item.id.startswith("rvc_actor_") and item.files:
-            parent_dir = (PROJECT_ROOT / item.files[0][1]).parent
-            keep = {(PROJECT_ROOT / rel).name.lower() for _, rel in item.files}
-            for old in list(parent_dir.glob("*.pth")) + list(parent_dir.glob("*.index")):
-                if old.name.lower() not in keep:
-                    old.unlink(missing_ok=True)
         return True
     except Exception as exc:
         logger.exception("Error descargando voz %s: %s", item.id, exc)
