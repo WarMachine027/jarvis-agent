@@ -8446,7 +8446,21 @@ class JarvisChatWindow:
             self.app.tts.reset_engine()
         save_config(self.app.config, self.config_path)
         mode_tag = "RVC v2 Actor Real 40/48 kHz · 100% local" if use_rvc else "Kokoro ONNX 24 kHz"
-        self._log_console(f"★ Voz de personaje activada: {preset.display_name} ({mode_tag}).", "ok")
+        self._log_console(f"★ Voz de personaje activada: {preset.display_name} ({mode_tag}).", "ok" if use_rvc else "warn")
+        if not use_rvc:
+            try:
+                from jarvis.voice.rvc_engine import explain_rvc_missing
+
+                faltan = explain_rvc_missing(preset.key)
+                if faltan:
+                    self._log_console(
+                        "⚠ RVC v2 no está listo en este equipo; falta: "
+                        + ", ".join(faltan)
+                        + ". Instálalo en '+ Instalar voces en 1 clic…'.",
+                        "warn",
+                    )
+            except Exception:
+                pass
 
     def _test_selected_character_async(self) -> None:
         self._apply_character_voice_preset()

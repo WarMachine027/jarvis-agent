@@ -513,22 +513,26 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
         import jarvis.voice.tts_installer as _ti
 
         _ti = importlib.reload(_ti)
-        removed = _ti.prune_obsolete_rvc_files()
-        if removed:
-            _report(f"Liberado espacio: {len(removed)} archivo(s) obsoleto(s) eliminado(s).", 85)
-
         local_manifest = _ti.load_local_rvc_manifest()
         rvc_items = [
             it for it in _ti.VOICE_CATALOG
             if it.engine == "rvc" and it.id.startswith("rvc_actor_") and it.files
         ]
-        to_update = []
+        # Detectar personajes instalados ANTES de purgar pesos legacy, para que si se borra un .pth viejo
+        # se descargue automáticamente el nuevo modelo v2 en lugar de dejar la carpeta vacía.
+        had_installed_ids: set[str] = set()
         for it in rvc_items:
             char_dir = (PROJECT_ROOT / it.files[0][1]).parent
-            has_installed = char_dir.exists() and any(
-                (PROJECT_ROOT / rel).exists() for _, rel in it.files
-            )
-            if not has_installed:
+            if char_dir.exists() and any(f.is_file() and f.suffix.lower() in (".pth", ".index") for f in char_dir.iterdir()):
+                had_installed_ids.add(it.id)
+
+        removed = _ti.prune_obsolete_rvc_files()
+        if removed:
+            _report(f"Liberado espacio: {len(removed)} archivo(s) obsoleto(s) eliminado(s).", 85)
+
+        to_update = []
+        for it in rvc_items:
+            if it.id not in had_installed_ids:
                 continue
             needs_sync = any(
                 not _ti.is_rvc_asset_up_to_date(PROJECT_ROOT / rel, local_manifest)

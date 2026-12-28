@@ -343,8 +343,14 @@ class LocalTTS:
             if is_character_rvc_ready(rvc_key):
                 self._active_engine = "rvc"
                 return
+            try:
+                from jarvis.voice.rvc_engine import explain_rvc_missing
+
+                detail = ", ".join(explain_rvc_missing(rvc_key)) or "requisitos incompletos"
+            except Exception:
+                detail = "revisa PyTorch/ONNX y models/rvc/"
             self.last_fallback_reason = (
-                f"⚠ Modelo RVC '{rvc_key}' no está listo localmente (revisa PyTorch/ONNX y models/rvc/); "
+                f"⚠ Modelo RVC '{rvc_key}' no está listo localmente (falta: {detail}); "
                 "usando voz de respaldo Kokoro/Piper."
             )
             logger.warning("%s", self.last_fallback_reason)

@@ -353,6 +353,28 @@ def is_rvc_base_ready() -> bool:
     )
 
 
+def explain_rvc_missing(voice_key: str) -> list[str]:
+    """Devuelve la lista exacta de requisitos faltantes para activar RVC v2 en un personaje."""
+    missing: list[str] = []
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("torch") is None:
+            missing.append("paquete Python 'torch' (PyTorch)")
+        if importlib.util.find_spec("onnxruntime") is None:
+            missing.append("paquete Python 'onnxruntime'")
+    except Exception as exc:
+        missing.append(f"comprobación de paquetes ({exc})")
+    if not (CONTENTVEC_ONNX_PATH.exists() and CONTENTVEC_ONNX_PATH.stat().st_size > 100_000_000):
+        missing.append("models/rvc/base/vec-768-layer-12.onnx (360 MB)")
+    if not (SWIFT_F0_ONNX_PATH.exists() and SWIFT_F0_ONNX_PATH.stat().st_size > 50_000):
+        missing.append("models/rvc/base/swift.onnx (135 KB)")
+    pth, _, _ = resolve_rvc_voice_files(voice_key)
+    if pth is None or not pth.exists():
+        missing.append(f"modelo .pth de '{voice_key}' en models/rvc/")
+    return missing
+
+
 def is_character_rvc_ready(voice_key: str) -> bool:
     """Devuelve True si el motor RVC v2 base y el `.pth` del personaje están instalados localmente."""
     if not is_rvc_base_ready():
