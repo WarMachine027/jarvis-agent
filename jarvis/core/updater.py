@@ -328,8 +328,49 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
     except Exception as exc:
         logger.warning("No se pudo ejecutar pip install: %s", exc)
 
-    # 5. Borrar shortcut viejo y recrear únicamente el nuevo en el Escritorio
-    _report("Actualizando acceso directo en el Escritorio...", 92)
+    # 5. Limpiar archivos de voz obsoletos y actualizar SOLO los modelos RVC que hayan cambiado
+    _report("Limpiando archivos obsoletos y revisando voces RVC...", 84)
+    try:
+        import importlib
+        import jarvis.voice.tts_installer as _ti
+
+        _ti = importlib.reload(_ti)
+        removed = _ti.prune_obsolete_rvc_files()
+        if removed:
+            _report(f"Liberado espacio: {len(removed)} archivo(s) obsoleto(s) eliminado(s).", 85)
+
+        local_manifest = _ti.load_local_rvc_manifest()
+        rvc_items = [
+            it for it in _ti.VOICE_CATALOG
+            if it.engine == "rvc" and it.id.startswith("rvc_actor_") and it.files
+        ]
+        to_update = []
+        for it in rvc_items:
+            char_dir = (PROJECT_ROOT / it.files[0][1]).parent
+            has_installed = char_dir.exists() and any(
+                (PROJECT_ROOT / rel).exists() for _, rel in it.files
+            )
+            if not has_installed:
+                continue
+            needs_sync = any(
+                not _ti.is_rvc_asset_up_to_date(PROJECT_ROOT / rel, local_manifest)
+                for _, rel in it.files
+            )
+            if needs_sync:
+                to_update.append(it)
+
+        for idx_it, it in enumerate(to_update, start=1):
+            base_pct = 85 + int((idx_it - 1) * 6 / max(1, len(to_update)))
+            _report(f"Actualizando voz ({idx_it}/{len(to_update)}): {it.label.split('(')[0].strip()}...", base_pct)
+            _ti.install_voice_item(
+                it,
+                progress_cb=lambda m, p, bp=base_pct: _report(m, min(91, bp + int((p or 0) * 0.05))),
+            )
+    except Exception as exc:
+        logger.warning("No se pudo sincronizar automáticamente las voces RVC: %s", exc)
+
+    # 6. Borrar shortcut viejo y recrear únicamente el nuevo en el Escritorio
+    _report("Actualizando acceso directo en el Escritorio...", 93)
     shortcuts_script = PROJECT_ROOT / "scripts" / "setup_shortcuts.py"
     if shortcuts_script.exists():
         try:
