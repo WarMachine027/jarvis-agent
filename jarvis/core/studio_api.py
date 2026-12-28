@@ -840,7 +840,6 @@ class StudioController:
             self.app.config.voice.tts.kokoro_voice = ckey
             self.app.config.voice.tts.kokoro_speed = p.default_speed
             self.app.config.voice.tts.edge_voice = p.edge_voice
-            self.app.config.voice.tts.rvc_index_rate = None
             self.app.config.voice.tts.rvc_pitch_shift = 0
             if sync_id:
                 self.app.config.identity.name = p.character_name

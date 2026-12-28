@@ -548,8 +548,11 @@ class JarvisApplication:
                     if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                         play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
 
-                    if audio.size == 0:
-                        logger.info("No se detectó comando tras wake word.")
+                    if audio.size == 0 or self.state.is_paused:
+                        if self.state.is_paused:
+                            logger.info("Escucha pausada: comando descartado.")
+                        else:
+                            logger.info("No se detectó comando tras wake word.")
                         continue
 
                     # Verificación opcional de identidad vocal (solo en activación manos libres; si el usuario pulsó 'Hablar ahora' o Ctrl+Espacio es manual)
@@ -570,8 +573,9 @@ class JarvisApplication:
                     if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                         play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
 
-                if not command_text or len(command_text.strip()) < 2:
-                    logger.info("Transcripción vacía tras activación.")
+                if not command_text or len(command_text.strip()) < 2 or self.state.is_paused:
+                    if not self.state.is_paused:
+                        logger.info("Transcripción vacía tras activación.")
                     continue
                 if self.echo_filter.is_own_echo(command_text):
                     logger.info("Ignorado eco de la propia voz del asistente: '%s'", command_text)
@@ -615,7 +619,13 @@ class JarvisApplication:
                         max_duration_sec=self.config.voice.wake_word.max_command_sec,
                         initial_wait_sec=fw_sec,
                     )
-                    if follow_audio.size > 0:
+                    if follow_audio.size > 0 and not self.state.is_paused:
+                        sp_cfg_fw = getattr(self.config.voice, "speaker_id", None)
+                        if sp_cfg_fw and sp_cfg_fw.enabled:
+                            ok_fw, sim_fw = verify_speaker(follow_audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg_fw.threshold)
+                            if not ok_fw:
+                                logger.info("Seguimiento ignorado por Voice ID (TV/tercero, sim=%.3f < %.2f)", sim_fw, sp_cfg_fw.threshold)
+                                continue
                         follow_txt = self.stt.transcribe_pcm(follow_audio, sample_rate=self.config.voice.sample_rate)
                         if follow_txt and len(follow_txt.strip()) >= 2 and not self.echo_filter.is_own_echo(follow_txt):
                             logger.info("Seguimiento conversacional escuchado: %s", follow_txt)

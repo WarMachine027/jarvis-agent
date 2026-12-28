@@ -316,11 +316,7 @@ class LocalTTS:
 
         pitch_shift = int(prof.pitch_shift) + int(getattr(self.config, "rvc_pitch_shift", 0) or 0)
         raw_idx_rate = getattr(self.config, "rvc_index_rate", None)
-        # Si es None o conserva el antiguo valor global por defecto (0.80), respetar el index_rate afinado de cada actor.
-        if raw_idx_rate is None or abs(float(raw_idx_rate) - 0.80) < 1e-6:
-            idx_rate = float(prof.index_rate)
-        else:
-            idx_rate = float(raw_idx_rate)
+        idx_rate = float(prof.index_rate if raw_idx_rate is None else raw_idx_rate)
 
         wav_rvc, rvc_sr = RVC_ENGINE.convert_waveform(
             donor_f32,

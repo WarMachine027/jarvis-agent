@@ -304,7 +304,14 @@ class WakeWordDetector:
                     return WakeEvent(triggered=True, inline_command="", source="manual", confidence=1.0)
 
                 if self.state.is_paused:
-                    # Vaciar cola mientras está pausado y dormir para 0% CPU
+                    # Al pausar: descartar inmediatamente cualquier frase/buffer pendiente (ej. TV) y dormir
+                    if in_speech or speech_frames or oww_ring:
+                        in_speech = False
+                        speech_frames.clear()
+                        pre_roll.clear()
+                        oww_ring.clear()
+                        silence_frames = 0
+                        self.reset_buffer()
                     while not audio_q.empty():
                         try:
                             audio_q.get_nowait()
@@ -385,6 +392,11 @@ class WakeWordDetector:
                         silence_frames = 0
 
                     if silence_frames >= hybrid_silence_needed or len(speech_frames) >= max_hybrid_frames:
+                        if self.state.is_paused:
+                            in_speech = False
+                            speech_frames = []
+                            silence_frames = 0
+                            continue
                         # Verificar solo si el segmento tiene al menos 0.4s de audio
                         if len(speech_frames) >= 5:
                             clip = np.concatenate(speech_frames)

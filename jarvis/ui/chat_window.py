@@ -2334,43 +2334,6 @@ class JarvisChatWindow:
             "Si está activo, carga el modelo en VRAM al arrancar. Desactívalo para mantener 0 MB de VRAM en juegos.",
         ).pack(anchor="w", pady=2)
 
-        c_ui = self._section_card(
-            f,
-            "Interfaz gráfica (Motor UI)",
-            "Cambia con 1 clic entre Tkinter (100% completo, 129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
-        )
-        cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
-        self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
-        rb_tk = tk.Radiobutton(
-            c_ui,
-            text="Tkinter estable (100% paridad · ~129 MB RAM)",
-            variable=self.ui_engine_var,
-            value="tkinter",
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            selectcolor=BG_INPUT,
-            activebackground=BG_CARD,
-            activeforeground=FG_TEXT,
-            font=("Segoe UI", 8),
-        )
-        rb_tk.pack(anchor="w", pady=1)
-        rb_rs = tk.Radiobutton(
-            c_ui,
-            text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
-            variable=self.ui_engine_var,
-            value="native",
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            selectcolor=BG_INPUT,
-            activebackground=BG_CARD,
-            activeforeground=FG_TEXT,
-            font=("Segoe UI", 8),
-        )
-        rb_rs.pack(anchor="w", pady=1)
-        self._make_soft_btn(
-            c_ui, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
-        ).pack(fill=tk.X, pady=(4, 1))
-
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
         self._make_primary_btn(btns, "Aplicar y guardar config.yaml", self._apply_model_settings).pack(fill=tk.X, pady=3)
@@ -2581,43 +2544,6 @@ class JarvisChatWindow:
         self.spk_combo_var = tk.StringVar()
         self.spk_combo = ttk.Combobox(c_io, textvariable=self.spk_combo_var, state="readonly")
         self.spk_combo.pack(fill=tk.X, pady=(2, 2))
-
-        c_ui = self._section_card(
-            f,
-            "Interfaz gráfica (Motor UI)",
-            "Cambia con 1 clic entre Tkinter (100% completo, 129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
-        )
-        cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
-        self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
-        rb_tk = tk.Radiobutton(
-            c_ui,
-            text="Tkinter estable (100% paridad · ~129 MB RAM)",
-            variable=self.ui_engine_var,
-            value="tkinter",
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            selectcolor=BG_INPUT,
-            activebackground=BG_CARD,
-            activeforeground=FG_TEXT,
-            font=("Segoe UI", 8),
-        )
-        rb_tk.pack(anchor="w", pady=1)
-        rb_rs = tk.Radiobutton(
-            c_ui,
-            text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
-            variable=self.ui_engine_var,
-            value="native",
-            bg=BG_CARD,
-            fg=FG_TEXT,
-            selectcolor=BG_INPUT,
-            activebackground=BG_CARD,
-            activeforeground=FG_TEXT,
-            font=("Segoe UI", 8),
-        )
-        rb_rs.pack(anchor="w", pady=1)
-        self._make_soft_btn(
-            c_ui, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
-        ).pack(fill=tk.X, pady=(4, 1))
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 8))
@@ -3054,10 +2980,10 @@ class JarvisChatWindow:
         ).pack(fill=tk.X, pady=2)
         self._make_btn(c_acts, "Abrir archivo de logs", self._open_logs).pack(fill=tk.X, pady=2)
 
-        c_ui = self._section_card(
+        c_ui = self._make_card(
             f,
             "Interfaz gráfica (Motor UI)",
-            "Cambia con 1 clic entre Tkinter (100% completo, 129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
+            "Cambia con 1 clic entre Tkinter (100% completo, ~129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
         )
         cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
         self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
@@ -3066,11 +2992,11 @@ class JarvisChatWindow:
             text="Tkinter estable (100% paridad · ~129 MB RAM)",
             variable=self.ui_engine_var,
             value="tkinter",
-            bg=BG_CARD,
-            fg=FG_TEXT,
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
             selectcolor=BG_INPUT,
-            activebackground=BG_CARD,
-            activeforeground=FG_TEXT,
+            activebackground=BG_SURFACE,
+            activeforeground=FG_SECONDARY,
             font=("Segoe UI", 8),
         )
         rb_tk.pack(anchor="w", pady=1)
@@ -3079,11 +3005,11 @@ class JarvisChatWindow:
             text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
             variable=self.ui_engine_var,
             value="native",
-            bg=BG_CARD,
-            fg=FG_TEXT,
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
             selectcolor=BG_INPUT,
-            activebackground=BG_CARD,
-            activeforeground=FG_TEXT,
+            activebackground=BG_SURFACE,
+            activeforeground=FG_SECONDARY,
             font=("Segoe UI", 8),
         )
         rb_rs.pack(anchor="w", pady=1)
