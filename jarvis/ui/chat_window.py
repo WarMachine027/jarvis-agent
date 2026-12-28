@@ -1306,6 +1306,15 @@ class JarvisChatWindow:
         self._content_bottom_y: int = 80
         self._hotkeys: Optional[GlobalHotkeyManager] = None
         self._orb: Optional[FloatingOrbWidget] = None
+        # Cola persistente de descargas de voces en segundo plano (no se cancela al cerrar el modal con X)
+        self._voice_dl_lock = threading.Lock()
+        self._voice_dl_queue: list[VoiceCatalogItem] = []
+        self._voice_dl_active_id: Optional[str] = None
+        self._voice_dl_active_label: str = ""
+        self._voice_dl_running: bool = False
+        self._voice_dl_msg: str = "Listo para instalar, activar o desinstalar cualquier voz."
+        self._voice_dl_pct: float = 0.0
+        self._voice_dl_ui_cb: Optional[Callable[[bool], None]] = None
 
         self.app.safety.confirm_callback = self._gui_confirm
 
@@ -4465,7 +4474,41 @@ class JarvisChatWindow:
         v_count_lbl = tk.Label(vbar, text="", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 8, "bold"))
         v_count_lbl.pack(side=tk.RIGHT, anchor="s", pady=4)
 
-        prog_lbl = tk.Label(body, text="Listo para instalar, activar o desinstalar cualquier voz.", bg=BG_CANVAS, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
+        def _sync_dl_ui(rerender: bool = False) -> None:
+            if not win.winfo_exists():
+                return
+            with self._voice_dl_lock:
+                msg = self._voice_dl_msg
+                pct = self._voice_dl_pct
+                q_n = len(self._voice_dl_queue)
+                act = bool(self._voice_dl_active_id)
+            suffix = f"  [Cola: {q_n}]" if q_n else ""
+            prog_lbl.config(text=f"{msg}{suffix}")
+            prog_bar.config(value=pct if (act or pct > 0) else 0)
+            if rerender:
+                _render_voices()
+
+        self._voice_dl_ui_cb = _sync_dl_ui
+
+        def _on_modal_close() -> None:
+            if self._voice_dl_ui_cb is _sync_dl_ui:
+                self._voice_dl_ui_cb = None
+            with self._voice_dl_lock:
+                busy = bool(self._voice_dl_active_id or self._voice_dl_queue)
+            if busy:
+                self._log_console(
+                    "Las descargas de voces siguen en segundo plano (no se cancelaron al cerrar la ventana).",
+                    "info",
+                )
+            win.destroy()
+
+        win.protocol("WM_DELETE_WINDOW", _on_modal_close)
+        # Reconectar el botón Cerrar del pie al mismo cierre limpio
+        for ch in foot.winfo_children():
+            if isinstance(ch, tk.Button) and ch.cget("text") == "Cerrar":
+                ch.config(command=_on_modal_close)
+
+        prog_lbl = tk.Label(body, text=self._voice_dl_msg, bg=BG_CANVAS, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
         prog_lbl.pack(fill=tk.X, pady=(0, 2))
         prog_bar = ttk.Progressbar(body, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
         prog_bar.pack(fill=tk.X, pady=(0, 6))
@@ -4579,53 +4622,31 @@ class JarvisChatWindow:
                         pady=3,
                     ).pack(side=tk.LEFT)
                 else:
-                    def _make_install(it: VoiceCatalogItem):
-                        btn_ref: dict[str, tk.Button] = {}
-
-                        def _run() -> None:
-                            b = btn_ref.get("b")
-                            if b:
-                                b.config(state=tk.DISABLED, text="Instalando...")
-
-                            def _w() -> None:
-                                ok = install_voice_item(
-                                    it,
-                                    progress_cb=lambda msg, pct: win.winfo_exists()
-                                    and win.after(
-                                        0,
-                                        lambda: (
-                                            prog_lbl.config(text=msg),
-                                            prog_bar.config(value=pct) if pct is not None else None,
-                                        ),
-                                    ),
-                                )
-
-                                def _done() -> None:
-                                    if not win.winfo_exists():
-                                        return
-                                    if ok:
-                                        self._activate_voice_catalog_item(it)
-                                        self._log_console(f"Voz instalada y activada: {it.label}", "ok")
-                                        _render_voices()
-                                    else:
-                                        if b and b.winfo_exists():
-                                            b.config(state=tk.NORMAL, text="Reintentar")
-                                        self._log_console(f"Error instalando voz: {it.label}", "err")
-
-                                win.after(0, _done)
-
-                            threading.Thread(target=_w, daemon=True).start()
-
-                        btn = self._make_primary_btn(right, "Instalar (1 clic)", _run, padx=10, pady=3)
-                        btn_ref["b"] = btn
-                        return btn
-
-                    _make_install(item).pack(side=tk.LEFT)
+                    with self._voice_dl_lock:
+                        is_active = self._voice_dl_active_id == item.id
+                        q_pos = next((idx + 1 for idx, qi in enumerate(self._voice_dl_queue) if qi.id == item.id), 0)
+                    if is_active:
+                        self._make_btn(
+                            right, "Descargando…", lambda: None, padx=10, pady=3
+                        ).pack(side=tk.LEFT)
+                    elif q_pos > 0:
+                        self._make_btn(
+                            right, f"En cola #{q_pos}", lambda: None, padx=10, pady=3
+                        ).pack(side=tk.LEFT)
+                    else:
+                        self._make_primary_btn(
+                            right,
+                            "Instalar (1 clic)",
+                            lambda it=item: self._enqueue_voice_download(it),
+                            padx=10,
+                            pady=3,
+                        ).pack(side=tk.LEFT)
 
             tk.Frame(v_inner, bg=BG_INPUT, height=8).pack()
             v_canvas.yview_moveto(0)
 
         _render_voices()
+        _sync_dl_ui(False)
 
         # Tarjeta informativa SAPI5 y Edge Neural redondeada
         extra_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
@@ -4642,6 +4663,92 @@ class JarvisChatWindow:
             justify=tk.LEFT,
             anchor="w",
         ).pack(fill=tk.X, padx=12, pady=6)
+
+    def _notify_voice_dl_ui(self, rerender: bool = False) -> None:
+        cb = self._voice_dl_ui_cb
+        if cb is not None and self.root.winfo_exists():
+            try:
+                self.root.after(0, lambda: cb(rerender))
+            except Exception:
+                pass
+
+    def _enqueue_voice_download(self, item: VoiceCatalogItem) -> None:
+        """Encola una voz en segundo plano (FIFO); no cancela descargas previas ni al cerrar la ventana con X."""
+        with self._voice_dl_lock:
+            if self._voice_dl_active_id == item.id or any(x.id == item.id for x in self._voice_dl_queue):
+                return
+            self._voice_dl_queue.append(item)
+            pos = len(self._voice_dl_queue)
+            already_running = self._voice_dl_running
+            if already_running:
+                self._voice_dl_msg = f"En cola (#{pos}): {item.label}"
+            else:
+                self._voice_dl_msg = f"Preparando descarga: {item.label}..."
+                self._voice_dl_pct = 0.0
+                self._voice_dl_running = True
+        short_lbl = item.label.split("(")[0].strip()
+        if already_running:
+            self._log_console(f"Voz añadida a la cola (#{pos}): {short_lbl}", "info")
+        self._notify_voice_dl_ui(True)
+        if not already_running:
+            threading.Thread(target=self._run_voice_download_queue, name="VoiceDownloadQueue", daemon=True).start()
+
+    def _run_voice_download_queue(self) -> None:
+        """Procesa descargas de voces una por una en segundo plano."""
+        while True:
+            with self._voice_dl_lock:
+                if not self._voice_dl_queue:
+                    self._voice_dl_running = False
+                    self._voice_dl_active_id = None
+                    self._voice_dl_active_label = ""
+                    break
+                it = self._voice_dl_queue.pop(0)
+                self._voice_dl_active_id = it.id
+                self._voice_dl_active_label = it.label
+                self._voice_dl_msg = f"Descargando: {it.label}..."
+                self._voice_dl_pct = 0.0
+            self._notify_voice_dl_ui(True)
+            short_lbl = it.label.split("(")[0].strip()
+            self._enqueue("console", ("info", f"Descargando voz en segundo plano: {short_lbl}..."))
+
+            def _prog(msg: str, pct: Optional[int]) -> None:
+                with self._voice_dl_lock:
+                    self._voice_dl_msg = msg
+                    if pct is not None:
+                        self._voice_dl_pct = float(pct)
+                self._notify_voice_dl_ui(False)
+
+            ok = False
+            try:
+                ok = install_voice_item(it, progress_cb=_prog)
+            except Exception as exc:
+                self._enqueue("console", ("err", f"Error descargando '{short_lbl}': {exc}"))
+
+            with self._voice_dl_lock:
+                is_last = not self._voice_dl_queue
+                self._voice_dl_msg = (
+                    f"✓ {short_lbl} instalada." if ok else f"✗ Error instalando {short_lbl}."
+                )
+                self._voice_dl_pct = 100.0 if ok else 0.0
+                self._voice_dl_active_id = None
+
+            def _finish_on_ui(item_done: VoiceCatalogItem = it, success: bool = ok, last_one: bool = is_last) -> None:
+                if success:
+                    self._refresh_voice_key_options()
+                    if last_one:
+                        self._activate_voice_catalog_item(item_done)
+                        self._log_console(f"✓ Voz instalada y activada: {item_done.label}", "ok")
+                    else:
+                        self._log_console(f"✓ Voz instalada (continúa cola): {item_done.label}", "ok")
+                else:
+                    self._log_console(f"✗ Error instalando voz: {item_done.label}", "err")
+                self._notify_voice_dl_ui(True)
+
+            try:
+                self.root.after(0, _finish_on_ui)
+            except Exception:
+                pass
+        self._notify_voice_dl_ui(True)
 
     def _activate_voice_catalog_item(self, item: VoiceCatalogItem) -> None:
         v = self.app.config.voice

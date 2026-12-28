@@ -22,12 +22,12 @@ ProgressCB = Callable[[str, Optional[int]], None]
 RVC_MANIFEST_FILE = PROJECT_ROOT / "models" / "rvc" / ".manifest.json"
 RVC_RELEASE_MANIFEST: dict[str, dict[str, object]] = {
     "added_circ_v2.index": {"size": 205195899, "updated_at": "2026-12-28T03:10:41Z"},
-    "added_cortana_v2.index": {"size": 29820699, "updated_at": "2026-12-28T17:19:49Z"},
+    "added_cortana_v2.index": {"size": 43588299, "updated_at": "2026-12-28T23:31:48Z"},
     "added_jarvis_v2.index": {"size": 50607619, "updated_at": "2026-12-28T17:19:34Z"},
     "added_ultron_v2.index": {"size": 23072419, "updated_at": "2026-12-28T03:10:19Z"},
     "added_viernes_v2.index": {"size": 25625739, "updated_at": "2026-12-28T17:20:09Z"},
     "circ.pth": {"size": 55173364, "updated_at": "2026-12-28T03:10:13Z"},
-    "cortana.pth": {"size": 55175679, "updated_at": "2026-12-28T17:19:45Z"},
+    "cortana.pth": {"size": 55174290, "updated_at": "2026-12-28T23:31:28Z"},
     "jarvis.pth": {"size": 55175216, "updated_at": "2026-12-28T17:19:42Z"},
     "ultron.pth": {"size": 55173827, "updated_at": "2026-12-28T03:10:22Z"},
     "viernes.pth": {"size": 55175679, "updated_at": "2026-12-28T17:19:50Z"},

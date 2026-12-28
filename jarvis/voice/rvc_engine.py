@@ -124,7 +124,7 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
             "models/piper/es_MX-cortana-19669-epoch-high.onnx",
         ),
         donor_edge_voice="es-MX-DaliaNeural",
-        pitch_shift=2,
+        pitch_shift=-2,
         index_rate=0.50,
         protect=0.45,
         rms_mix_rate=0.75,
