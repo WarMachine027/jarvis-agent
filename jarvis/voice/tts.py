@@ -343,7 +343,11 @@ class LocalTTS:
             if is_character_rvc_ready(rvc_key):
                 self._active_engine = "rvc"
                 return
-            logger.warning("Modelo RVC '%s' aún no disponible localmente; usando respaldo Kokoro/Piper.", rvc_key)
+            self.last_fallback_reason = (
+                f"⚠ Modelo RVC '{rvc_key}' no está listo localmente (revisa PyTorch/ONNX y models/rvc/); "
+                "usando voz de respaldo Kokoro/Piper."
+            )
+            logger.warning("%s", self.last_fallback_reason)
             desired = "kokoro"
 
         if desired == "clone":
@@ -463,7 +467,8 @@ class LocalTTS:
             try:
                 return self._synthesize_rvc_pcm(cleaned, rvc_key)
             except Exception as exc:
-                logger.warning("Fallo en conversión RVC '%s' (%s); usando respaldo offline.", rvc_key, exc)
+                self.last_fallback_reason = f"⚠ RVC '{rvc_key}' falló ({type(exc).__name__}: {exc}); usando respaldo."
+                logger.warning("Fallo en conversión RVC '%s' (%s); usando respaldo offline.", rvc_key, exc, exc_info=True)
 
         # Si el usuario tiene seleccionado un personaje icónico (`char_*`) en modo kokoro y su modelo RVC v2 real está instalado,
         # usamos automáticamente el modelo RVC v2 del actor real para garantizar máxima fidelidad vocal 100% local.
@@ -471,7 +476,8 @@ class LocalTTS:
             try:
                 return self._synthesize_rvc_pcm(cleaned, self.config.kokoro_voice)
             except Exception as exc:
-                logger.warning("Respaldo a Kokoro puro tras error RVC en '%s': %s", self.config.kokoro_voice, exc)
+                self.last_fallback_reason = f"⚠ RVC '{self.config.kokoro_voice}' falló ({type(exc).__name__}: {exc}); usando Kokoro puro."
+                logger.warning("Respaldo a Kokoro puro tras error RVC en '%s': %s", self.config.kokoro_voice, exc, exc_info=True)
 
         if self._active_engine == "kokoro" and self._kokoro is not None:
             resolved_voice = resolve_kokoro_voice(self.config.kokoro_voice)
