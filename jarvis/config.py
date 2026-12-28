@@ -241,6 +241,7 @@ class UIConfig(BaseModel):
     hotkey_invoke: str = "ctrl+space"
     hotkey_cancel: str = "ctrl+alt+c"
     hotkey_pause: str = "ctrl+alt+p"
+    hotkey_panel: str = "ctrl+alt+j"
     silent_mode: bool = False
     show_orb: bool = False
     pilot_hud_enabled: bool = True

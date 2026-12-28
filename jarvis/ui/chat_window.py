@@ -1389,7 +1389,9 @@ class JarvisChatWindow:
                 self._hotkeys = GlobalHotkeyManager(
                     invoke_combo="",
                     cancel_combo=getattr(self.app.config.ui, "hotkey_cancel", "ctrl+alt+c"),
+                    panel_combo=getattr(self.app.config.ui, "hotkey_panel", "ctrl+alt+j"),
                     on_cancel=lambda: self.root.after(0, self._cancel_operation),
+                    on_panel=lambda: self.root.after(0, lambda: (self.root.deiconify(), self.root.lift(), self.root.focus_force())),
                 )
                 self._hotkeys.start()
             except Exception:
@@ -2888,6 +2890,12 @@ class JarvisChatWindow:
         )
         self.hk_pause_var = tk.StringVar(value=getattr(self.app.config.ui, "hotkey_pause", "ctrl+alt+p"))
         self._make_entry(hk_grid, self.hk_pause_var, font=("Consolas", 8)).grid(row=2, column=1, sticky="ew", pady=2, ipady=2)
+
+        tk.Label(hk_grid, text="Panel de control:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).grid(
+            row=3, column=0, sticky="w", padx=(0, 6), pady=2
+        )
+        self.hk_panel_var = tk.StringVar(value=getattr(self.app.config.ui, "hotkey_panel", "ctrl+alt+j"))
+        self._make_entry(hk_grid, self.hk_panel_var, font=("Consolas", 8)).grid(row=3, column=1, sticky="ew", pady=2, ipady=2)
         self._make_soft_btn(c_hk, "Guardar atajos globales", self._save_hotkeys_settings).pack(fill=tk.X, pady=(6, 0))
 
         c_tel = self._make_card(
@@ -6302,14 +6310,16 @@ class JarvisChatWindow:
         inv = self.hk_invoke_var.get().strip().lower() or "ctrl+space"
         can = self.hk_cancel_var.get().strip().lower() or "ctrl+shift+x"
         pau = self.hk_pause_var.get().strip().lower() or "ctrl+alt+p"
+        pan = self.hk_panel_var.get().strip().lower() or "ctrl+alt+j"
         self.app.config.ui.hotkey_invoke = inv
         self.app.config.ui.hotkey_cancel = can
         self.app.config.ui.hotkey_pause = pau
+        self.app.config.ui.hotkey_panel = pan
         save_config(self.app.config, self.config_path)
         if self._hotkeys is not None:
-            self._hotkeys.reload("", can, pau)
+            self._hotkeys.reload("", can, pau, pan)
         self._log_console(
-            f"✓ Atajos globales guardados: Invocar='{inv}' | Cancelar='{can}' | Pausar/Reanudar='{pau}' (sincronizado con voz 24/7).",
+            f"✓ Atajos globales guardados: Invocar='{inv}' | Cancelar='{can}' | Pausar/Reanudar='{pau}' | Panel='{pan}' (sincronizado con voz 24/7).",
             "ok",
         )
 

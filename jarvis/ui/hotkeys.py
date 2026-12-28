@@ -99,27 +99,32 @@ def parse_hotkey(combo: str) -> Optional[tuple[int, int]]:
 
 
 class GlobalHotkeyManager:
-    """Escucha 3 atajos globales personalizables (invocar, cancelar y pausar/reanudar escucha) en un hilo Win32 ligero."""
+    """Escucha 4 atajos globales personalizables (invocar, cancelar, pausar/reanudar escucha y abrir panel) en un hilo Win32 ligero."""
 
     ID_INVOKE = 9001
     ID_CANCEL = 9002
     ID_PAUSE = 9003
+    ID_PANEL = 9004
 
     def __init__(
         self,
         invoke_combo: str = "ctrl+space",
         cancel_combo: str = "ctrl+shift+x",
         pause_combo: str = "ctrl+alt+p",
+        panel_combo: str = "ctrl+alt+j",
         on_invoke: Optional[Callable[[], None]] = None,
         on_cancel: Optional[Callable[[], None]] = None,
         on_pause: Optional[Callable[[], None]] = None,
+        on_panel: Optional[Callable[[], None]] = None,
     ) -> None:
         self.invoke_combo = invoke_combo
         self.cancel_combo = cancel_combo
         self.pause_combo = pause_combo
+        self.panel_combo = panel_combo
         self.on_invoke = on_invoke
         self.on_cancel = on_cancel
         self.on_pause = on_pause
+        self.on_panel = on_panel
         self._thread: Optional[threading.Thread] = None
         self._tid: Optional[int] = None
         self._stop_evt = threading.Event()
@@ -147,14 +152,27 @@ class GlobalHotkeyManager:
         if t is not None and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=0.6)
 
-    def reload(self, invoke_combo: str, cancel_combo: str, pause_combo: Optional[str] = None) -> None:
+    def reload(
+        self,
+        invoke_combo: str,
+        cancel_combo: str,
+        pause_combo: Optional[str] = None,
+        panel_combo: Optional[str] = None,
+    ) -> None:
         new_pause = self.pause_combo if pause_combo is None else pause_combo
-        if invoke_combo == self.invoke_combo and cancel_combo == self.cancel_combo and new_pause == self.pause_combo:
+        new_panel = self.panel_combo if panel_combo is None else panel_combo
+        if (
+            invoke_combo == self.invoke_combo
+            and cancel_combo == self.cancel_combo
+            and new_pause == self.pause_combo
+            and new_panel == self.panel_combo
+        ):
             return
         self.stop()
         self.invoke_combo = invoke_combo
         self.cancel_combo = cancel_combo
         self.pause_combo = new_pause
+        self.panel_combo = new_panel
         self.start()
 
     def _run(self) -> None:
@@ -187,6 +205,14 @@ class GlobalHotkeyManager:
             else:
                 logger.warning("No se pudo registrar atajo global '%s' (en uso por otra app).", self.pause_combo)
 
+        parsed_pan = parse_hotkey(self.panel_combo)
+        if parsed_pan:
+            if user32.RegisterHotKey(None, self.ID_PANEL, parsed_pan[0], parsed_pan[1]):
+                registered.append(self.ID_PANEL)
+                logger.info("Atajo global panel de control registrado: %s", self.panel_combo)
+            else:
+                logger.warning("No se pudo registrar atajo global '%s' (en uso por otra app).", self.panel_combo)
+
         msg = wintypes.MSG()
         try:
             while not self._stop_evt.is_set():
@@ -204,6 +230,9 @@ class GlobalHotkeyManager:
                     elif hid == self.ID_PAUSE and self.on_pause is not None:
                         logger.info("Atajo global PAUSAR/REANUDAR pulsado: %s", self.pause_combo)
                         threading.Thread(target=self.on_pause, daemon=True).start()
+                    elif hid == self.ID_PANEL and self.on_panel is not None:
+                        logger.info("Atajo global PANEL DE CONTROL pulsado: %s", self.panel_combo)
+                        threading.Thread(target=self.on_panel, daemon=True).start()
         finally:
             for hid in registered:
                 try:

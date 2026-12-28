@@ -212,6 +212,7 @@ class JarvisApplication:
                     fresh.ui.hotkey_invoke,
                     fresh.ui.hotkey_cancel,
                     getattr(fresh.ui, "hotkey_pause", "ctrl+alt+p"),
+                    getattr(fresh.ui, "hotkey_panel", "ctrl+alt+j"),
                 )
             logger.info(
                 "Configuración recargada en vivo: nombre=%s, motor_tts=%s, modelo=%s",
@@ -636,6 +637,24 @@ class JarvisApplication:
             daemon=True,
         ).start()
 
+    def _open_control_panel(self) -> None:
+        """Abre la ventana del panel de control y chat Studio desde el atajo global."""
+        import subprocess
+        import sys
+        from jarvis.config import PROJECT_ROOT
+
+        try:
+            vbs = PROJECT_ROOT / "start_jarvis_chat.vbs"
+            if vbs.exists():
+                subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT))
+            else:
+                exe = sys.executable.replace("python.exe", "pythonw.exe")
+                if not exe.lower().endswith("pythonw.exe"):
+                    exe = sys.executable
+                subprocess.Popen([exe, str(PROJECT_ROOT / "run_jarvis.py"), "--chat"], cwd=str(PROJECT_ROOT))
+        except Exception as exc:
+            logger.warning("No se pudo abrir el panel de control vía atajo: %s", exc)
+
     def shutdown(self) -> None:
         self.state.request_stop()
         if hasattr(self, "pilot_monitor") and self.pilot_monitor is not None:
@@ -673,9 +692,11 @@ class JarvisApplication:
             invoke_combo=self.config.ui.hotkey_invoke,
             cancel_combo=self.config.ui.hotkey_cancel,
             pause_combo=getattr(self.config.ui, "hotkey_pause", "ctrl+alt+p"),
+            panel_combo=getattr(self.config.ui, "hotkey_panel", "ctrl+alt+j"),
             on_invoke=lambda: (self.state.resume() if self.state.is_paused else None, self.state.trigger_manual_listen()),
             on_cancel=lambda: (self.cancel_current_operation(), emit_global_cancel_signal()),
             on_pause=self.toggle_pause_listening,
+            on_panel=self._open_control_panel,
         )
         self.hotkeys.start()
 
