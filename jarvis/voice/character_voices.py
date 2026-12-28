@@ -4,7 +4,7 @@ Personajes incluidos de fábrica (`jarvis/voice/presets/character_packs.npz`, 10
 - `char_ultron`  : Ultrón (Moisés Palacios · Español Latino)
 - `char_jarvis`  : Jarvis (Idzi Dutkiewicz · Iron Man Español Latino)
 - `char_viernes` : Viernes / Friday (MCU · Español Latino)
-- `char_cortana` : Cortana / Joyeuse / El Arma (Erica Edwards · Halo 4 + Halo Infinite Español Latino)
+- `char_cortana` : Cortana / Joyeuse (Erica Edwards · Halo 4 + Halo Infinite Español Latino)
 - `char_circ`    : CIRC (Halo Infinite · Español Latino)
 
 Además incluye:
@@ -99,7 +99,7 @@ CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
     ),
     "char_cortana": CharacterVoicePreset(
         key="char_cortana",
-        display_name="★ Cortana / Joyeuse / El Arma (Erica Edwards · RVC v2 Halo Latino)",
+        display_name="★ Cortana / Joyeuse (Erica Edwards · RVC v2 Halo Latino)",
         character_name="Cortana",
         actor_credit="Modelo RVC v2 de Erica Edwards + Piper Cortana 19,669 épocas (Halo 4 / Halo Infinite Latino)",
         wake_words=("cortana", "oye cortana", "hey cortana", "joyeuse", "el arma"),

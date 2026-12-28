@@ -5,7 +5,7 @@ en español latino nativo hacia el tracto vocal real de los actores de doblaje:
 - `char_ultron`  : Ultrón (Moisés Palacios · Español Latino)       -> `models/rvc/ultron/`
 - `char_jarvis`  : Jarvis (Milton Wolch · Iron Man Español Latino) -> `models/rvc/jarvis/`
 - `char_viernes` : Viernes / Friday (Cony Madera · MCU Latino)     -> `models/rvc/viernes/`
-- `char_cortana` : Cortana / Joyeuse / El Arma (Erica Edwards)     -> `models/rvc/cortana/`
+- `char_cortana` : Cortana / Joyeuse (Erica Edwards)               -> `models/rvc/cortana/`
 - `char_circ`    : CIRC (Claudia Garzón · Halo Infinite Latino)    -> `models/rvc/circ/`
 - `rvc_<slug>`   : Cualquier paquete RVC v2 (.zip / .pth + .index) importado por el usuario en `models/rvc/custom/<slug>/`.
 
@@ -117,7 +117,7 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
     "char_cortana": CharacterRVCProfile(
         character_key="char_cortana",
         folder_name="cortana",
-        actor_name="Erica Edwards (Cortana / Joyeuse / El Arma · Halo Español Latino)",
+        actor_name="Erica Edwards (Cortana / Joyeuse · Halo Español Latino)",
         donor_gender="female",
         donor_piper_models=(
             "kokoro:ef_dora",
@@ -125,7 +125,7 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
             "models/piper/es_MX-cortana-19669-epoch-high.onnx",
         ),
         donor_edge_voice="es-MX-DaliaNeural",
-        pitch_shift=-2,
+        pitch_shift=2,
         index_rate=0.50,
         protect=0.45,
         rms_mix_rate=0.75,
@@ -141,10 +141,10 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
             "models/piper/es_MX-cortana-19669-epoch-high.onnx",
         ),
         donor_edge_voice="es-MX-DaliaNeural",
-        pitch_shift=7,
-        index_rate=0.70,
-        protect=0.40,
-        rms_mix_rate=0.75,
+        pitch_shift=9,
+        index_rate=0.85,
+        protect=0.33,
+        rms_mix_rate=0.25,
     ),
 }
 
@@ -166,7 +166,7 @@ def clean_and_tighten_donor_16k(audio_16k: np.ndarray, max_pause_sec: float = 0.
     if not np.any(active):
         return w
 
-    first = max(0, int(np.argmax(active)) - 3)
+    first = max(0, int(np.argmax(active)) - 6)  # 60 ms al inicio para proteger sibilantes ('s' de "Sistemas")
     last = min(n, n - int(np.argmax(active[::-1])) + 9)  # +90 ms al final para proteger la 's' final
     active = active[first:last]
     frames = frames[first:last]
@@ -196,8 +196,8 @@ def clean_and_tighten_donor_16k(audio_16k: np.ndarray, max_pause_sec: float = 0.
     if not keep_chunks:
         return w
     out = np.concatenate(keep_chunks).astype(np.float32)
-    # 70 ms de cola silenciosa limpia para que ContentVec/HiFiGAN jamás recorten la consonante final
-    return np.concatenate([np.zeros(int(sr * 0.03), dtype=np.float32), out, np.zeros(int(sr * 0.07), dtype=np.float32)])
+    # 60 ms de margen inicial + 70 ms de cola silenciosa limpia para que ContentVec/HiFiGAN jamás recorten consonantes
+    return np.concatenate([np.zeros(int(sr * 0.06), dtype=np.float32), out, np.zeros(int(sr * 0.07), dtype=np.float32)])
 
 
 def apply_studio_denoise_gate(wav: np.ndarray, sr: int) -> np.ndarray:
@@ -245,7 +245,7 @@ def resample_audio_fast(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.n
 
 
 def find_rvc_model_files(folder: Path) -> tuple[Optional[Path], Optional[Path]]:
-    """Busca recursivamente el archivo `.pth` principal y su `.index` (`added_*` preferido sobre `trained_*`)."""
+    """Busca el archivo `.pth` principal y su `.index`, priorizando `<carpeta>.pth` y `added_<carpeta>_v2.index`."""
     if not folder.exists():
         return None, None
     pths = [
@@ -254,17 +254,27 @@ def find_rvc_model_files(folder: Path) -> tuple[Optional[Path], Optional[Path]]:
     ]
     if not pths:
         return None, None
-    pths.sort(key=lambda p: p.stat().st_size, reverse=True)
-    best_pth = pths[0]
+    canonical_pth = folder / f"{folder.name}.pth"
+    if canonical_pth.is_file() and canonical_pth.stat().st_size > 5_000_000:
+        best_pth = canonical_pth
+    else:
+        # Priorizar archivos recientes sin sufijos legacy (ej. jarvis_test.pth)
+        non_legacy = [p for p in pths if p.name.lower() not in ("jarvis_test.pth", "model.pth", "ultrones.pth")]
+        pool_pth = non_legacy if non_legacy else pths
+        pool_pth.sort(key=lambda p: (p.stat().st_mtime, p.stat().st_size), reverse=True)
+        best_pth = pool_pth[0]
 
     idxs = [p for p in folder.rglob("*.index") if p.is_file() and p.stat().st_size > 32_000]
     best_idx: Optional[Path] = None
     if idxs:
-        # Preferir `added_*.index` sobre `trained_*.index` (estándar RVC v2)
-        added = [p for p in idxs if p.name.lower().startswith("added_") or not p.name.lower().startswith("trained_")]
-        pool = added if added else idxs
-        pool.sort(key=lambda p: p.stat().st_size, reverse=True)
-        best_idx = pool[0]
+        canonical_idx = folder / f"added_{folder.name}_v2.index"
+        if canonical_idx.is_file() and canonical_idx.stat().st_size > 32_000:
+            best_idx = canonical_idx
+        else:
+            added = [p for p in idxs if p.name.lower().startswith("added_") or not p.name.lower().startswith("trained_")]
+            pool = added if added else idxs
+            pool.sort(key=lambda p: p.stat().st_size, reverse=True)
+            best_idx = pool[0]
     return best_pth, best_idx
 
 

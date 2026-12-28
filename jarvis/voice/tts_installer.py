@@ -137,9 +137,9 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
     VoiceCatalogItem(
         id="rvc_actor_viernes",
         engine="rvc",
-        label="★ RVC v2 · Viernes / Friday (Cony Madera · GAN 240 ep 40 kHz Español Latino)",
+        label="★ RVC v2 · Viernes / Friday (Cony Madera · GAN 280 ep 40 kHz Español Latino)",
         lang="es_MX",
-        size_mb="58 MB",
+        size_mb="77 MB",
         offline=True,
         files=[
             (
@@ -158,9 +158,9 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
     VoiceCatalogItem(
         id="rvc_actor_cortana",
         engine="rvc",
-        label="★ RVC v2 · Cortana / Joyeuse / El Arma (Erica Edwards · GAN 280 ep 40 kHz Español Latino)",
+        label="★ RVC v2 · Cortana / Joyeuse (Erica Edwards · GAN 280 ep 40 kHz Español Latino)",
         lang="es_MX",
-        size_mb="94 MB",
+        size_mb="81 MB",
         offline=True,
         files=[
             (
@@ -179,9 +179,9 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
     VoiceCatalogItem(
         id="rvc_actor_jarvis",
         engine="rvc",
-        label="★ RVC v2 · Jarvis (Milton Wolch · GAN 280 ep 40 kHz Español Latino)",
+        label="★ RVC v2 · Jarvis (Milton Wolch · GAN 300 ep 40 kHz Español Latino)",
         lang="es_MX",
-        size_mb="90 MB",
+        size_mb="101 MB",
         offline=True,
         files=[
             (
@@ -222,7 +222,7 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
     VoiceCatalogItem(
         id="kokoro_base",
         engine="kokoro",
-        label="★ Kokoro-82M v1.0 + 5 Personajes Español Latino (Ultrón, Jarvis, Viernes, Cortana/El Arma, CIRC + 54 voces)",
+        label="★ Kokoro-82M v1.0 + 5 Personajes Español Latino (Ultrón, Jarvis, Viernes, Cortana/Joyeuse, CIRC + 54 voces)",
         lang="es / en",
         size_mb="~120 MB",
         offline=True,
@@ -264,7 +264,7 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
     # --- Piper · Personajes Entrenados y Voces Neurales Latinoamericanas ---
     _custom_piper_item(
         "piper_es_mx_cortana_high",
-        "Piper · ★ Cortana / Joyeuse / El Arma (Halo Infinite Español Latino · 19,669 épocas High)",
+        "Piper · ★ Cortana / Joyeuse (Halo Infinite Español Latino · 19,669 épocas High)",
         "es_MX", "Personajes", "Muy alta", "60 MB",
         f"{_HF_HIRCOIR_SPACE}/es_MX-cortana-19669-epoch-high",
         "es_MX-cortana-19669-epoch-high",
@@ -773,6 +773,13 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
 
         if progress_cb:
             progress_cb(f"✓ {item.label} instalada.", 100)
+        # Limpiar archivos legacy si es un modelo RVC oficial (evita cargar jarvis_test.pth, model.pth, etc.)
+        if item.engine == "rvc" and item.id.startswith("rvc_actor_") and item.files:
+            parent_dir = (PROJECT_ROOT / item.files[0][1]).parent
+            keep = {(PROJECT_ROOT / rel).name.lower() for _, rel in item.files}
+            for old in list(parent_dir.glob("*.pth")) + list(parent_dir.glob("*.index")):
+                if old.name.lower() not in keep:
+                    old.unlink(missing_ok=True)
         return True
     except Exception as exc:
         logger.exception("Error descargando voz %s: %s", item.id, exc)

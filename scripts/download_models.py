@@ -81,8 +81,14 @@ def main() -> None:
     rvc_rel = "https://github.com/WarMachine027/jarvis-agent/releases/download/voices-rvc-v2"
     for char_name in ("circ", "cortana", "jarvis", "ultron", "viernes"):
         char_dir = MODELS_DIR / "rvc" / char_name
-        download_file(f"{rvc_rel}/{char_name}.pth", char_dir / f"{char_name}.pth")
-        download_file(f"{rvc_rel}/added_{char_name}_v2.index", char_dir / f"added_{char_name}_v2.index")
+        pth_name = f"{char_name}.pth"
+        idx_name = f"added_{char_name}_v2.index"
+        download_file(f"{rvc_rel}/{pth_name}", char_dir / pth_name)
+        download_file(f"{rvc_rel}/{idx_name}", char_dir / idx_name)
+        # Eliminar pesos antiguos incompatibles (ej. jarvis_test.pth de Paul Bettany)
+        for old in list(char_dir.glob("*.pth")) + list(char_dir.glob("*.index")):
+            if old.name.lower() not in (pth_name.lower(), idx_name.lower()):
+                old.unlink(missing_ok=True)
 
     # 3. Modelos ONNX de openWakeWord (extractores + hey_jarvis)
     oww_files = {
