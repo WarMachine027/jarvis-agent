@@ -25,8 +25,6 @@ from typing import Callable, Optional
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
-from scipy.optimize import nnls
-from scipy.signal import butter, get_window, resample_poly, sosfilt
 
 from jarvis.config import PROJECT_ROOT
 
@@ -252,6 +250,7 @@ def apply_character_mastering(
     if samples_f32.size < 256 or not character_key or character_key not in CHARACTER_PRESETS:
         return samples_f32
 
+    from scipy.signal import butter, sosfilt
     x = np.asarray(samples_f32, dtype=np.float64)
     nyq = 0.5 * float(sr)
 
@@ -311,6 +310,7 @@ def _resample(w: np.ndarray, sr: int, target: int) -> np.ndarray:
     w = np.asarray(w, dtype=np.float64)
     if sr == target:
         return w
+    from scipy.signal import resample_poly
     g = math.gcd(sr, target)
     return resample_poly(w, target // g, sr // g)
 
@@ -428,6 +428,7 @@ def enroll_custom_kokoro_voice(
         # Inclinación espectral
         w24 = np.pad(_resample(wav, sr, 24000), 512, mode="reflect")
         fr24 = sliding_window_view(w24, 1024)[::256]
+        from scipy.signal import get_window
         spec = (np.abs(np.fft.rfft(fr24 * get_window("hann", 1024))) ** 2).mean(0)
         freqs = np.linspace(0.0, 12000.0, len(spec))
         b_mask = (freqs > 300.0) & (freqs < 4000.0)
@@ -494,6 +495,7 @@ def enroll_custom_kokoro_voice(
         pen = grade_pen * np.maximum(0.0, 2.0 - grades[ok_m])
         A = np.vstack([stats_tbl[ok_m].T / scale[:, None], 10.0 * np.ones((1, ok_m.sum())), np.diag(pen)])
         b = np.concatenate([z / scale, [10.0], np.zeros(ok_m.sum())])
+        from scipy.optimize import nnls
         bw, _ = nnls(A, b)
         bw /= bw.sum()
         blend = {str(n): float(v) for n, v in zip(np.array(names)[ok_m], bw) if v > 1e-3}

@@ -1,4 +1,4 @@
-"""Rutas HTTP + SSE loopback (127.0.0.1) para la interfaz gráfica Tauri v2 del panel de control.
+"""Rutas HTTP + SSE loopback (127.0.0.1) para la interfaz gráfica 100% nativa en Rust (eframe/egui).
 
 Reutiliza 100% los motores Python existentes (Ollama, Whisper, Kokoro, Piper, RVC v2, FAISS,
 Skills, MCP, RAG, Rutinas, Doctor, Updater) sin mover ni reescribir ninguna lógica de IA/voz.

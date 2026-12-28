@@ -11,6 +11,12 @@ import sys
 import traceback
 from pathlib import Path
 
+# Evitar que OpenBLAS/MKL reserven ~950 MB de memoria privada en pools de hilos (16 hilos por defecto en Ryzen/i5).
+# Whisper/RVC/PyTorch controlan su propio paralelismo independientemente de OpenBLAS.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
 # Fijar AppUserModelID propio ANTES de inicializar cualquier UI/COM para que Windows 11
 # muestre el ícono mandala en la barra de tareas y nunca el ícono genérico de Python.
 try:
@@ -92,9 +98,9 @@ def main() -> int:
     parser.add_argument(
         "--ui",
         type=str,
-        choices=("auto", "tauri", "tkinter"),
+        choices=("auto", "native", "tauri", "tkinter"),
         default="auto",
-        help="Interfaz gráfica del panel de control: auto (Tauri si está disponible, fallback Tkinter), tauri o tkinter",
+        help="Interfaz gráfica del panel de control: auto (Rust nativo si está disponible, fallback Tkinter), native o tkinter",
     )
     parser.add_argument("--no-tray", action="store_true", help="Ejecutar modo voz en consola sin ícono de bandeja")
     parser.add_argument(
@@ -158,13 +164,13 @@ def main() -> int:
             return 0
         # La ventana textual es apoyo: asegurar que el servicio de voz 24/7 siga activo en segundo plano
         _ensure_background_voice_running(args.config)
-        # Intentar interfaz nativa Tauri v2 si está compilada/descargada (o fallback transparente a Tkinter)
-        tauri_candidates = [
+        # Intentar interfaz 100% nativa en Rust (eframe/egui, 0 Chromium) si está compilada/descargada (o fallback transparente a Tkinter)
+        native_candidates = [
             PROJECT_ROOT / "bin" / "AsistenteIALocal-UI.exe",
-            PROJECT_ROOT / "ui_tauri" / "src-tauri" / "target" / "release" / "asistente-ia-local-ui.exe",
+            PROJECT_ROOT / "ui_rust" / "target" / "release" / "asistente-ia-local-ui.exe",
         ]
-        tauri_exe = next((p for p in tauri_candidates if p.exists()), None)
-        if args.ui in ("auto", "tauri") and tauri_exe is not None:
+        native_exe = next((p for p in native_candidates if p.exists()), None)
+        if args.ui in ("auto", "native", "tauri") and native_exe is not None:
             import secrets
             import socket
 
@@ -191,7 +197,7 @@ def main() -> int:
                 env["JARVIS_STUDIO_URL"] = f"http://127.0.0.1:{port}"
                 env["JARVIS_STUDIO_TOKEN"] = token
                 try:
-                    proc = subprocess.Popen([str(tauri_exe)], cwd=str(PROJECT_ROOT), env=env)
+                    proc = subprocess.Popen([str(native_exe)], cwd=str(PROJECT_ROOT), env=env)
                     proc.wait()
                 finally:
                     srv.stop()

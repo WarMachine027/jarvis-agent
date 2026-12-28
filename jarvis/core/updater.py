@@ -215,11 +215,34 @@ _PRESERVE_TOP_LEVEL = {
     "config.yaml", "config.yaml.bak", "config.yaml.gpu_bak", ".env",
 }
 _SYNC_CLEAN_DIRS = ("jarvis", "scripts", "assets")
+_OBSOLETE_PATHS = (
+    Path("bin") / "WebView2Loader.dll",
+    Path("bin") / ".WebView2Loader.dll.etag",
+    Path("bin") / "WebView2Loader.dll.old",
+    Path("bin") / "WebView2Loader.dll.part",
+    Path("ui_tauri"),
+)
 
 
 def _cleanup_obsolete_project_artifacts(new_tree_root: Optional[Path] = None) -> int:
     """Elimina archivos de código/UI/scripts ya inexistentes, cachés .pyc huérfanos, .tmp/.part y carpetas vacías."""
     removed = 0
+
+    # 0. Eliminar artefactos explícitamente obsoletos (ej. WebView2Loader.dll y ui_tauri al migrar a Rust nativo)
+    for rel_obs in _OBSOLETE_PATHS:
+        obs_path = PROJECT_ROOT / rel_obs
+        if obs_path.is_file():
+            try:
+                obs_path.unlink(missing_ok=True)
+                removed += 1
+            except OSError:
+                pass
+        elif obs_path.is_dir():
+            try:
+                shutil.rmtree(obs_path, ignore_errors=True)
+                removed += 1
+            except OSError:
+                pass
 
     # 1. En actualizaciones ZIP: borrar cualquier archivo dentro de jarvis/, scripts/, assets/ que ya no exista en la nueva versión
     if new_tree_root is not None and new_tree_root.exists():
@@ -450,19 +473,26 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
     except Exception as exc:
         logger.warning("No se pudo sincronizar automáticamente las voces RVC: %s", exc)
 
-    # 5c. Descargar/actualizar binario ligero Tauri v2 + WebView2Loader.dll si existe Release `tauri-ui-v1` (sin Rust/MSVC en portátil)
-    _report("Comprobando interfaz nativa Tauri v2...", 90)
+    # 5c. Descargar/actualizar binario único nativo Rust (eframe/egui · 0 Chromium · 0 WebView2) desde Release `native-ui-v1`
+    _report("Comprobando interfaz nativa Rust (0 Chromium)...", 90)
     try:
         bin_dir = PROJECT_ROOT / "bin"
-        base_tauri_url = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/tauri-ui-v1"
+        # Limpiar DLLs obsoletas de Tauri/WebView2 si quedaron de versiones anteriores
+        for stale_name in ("WebView2Loader.dll", ".WebView2Loader.dll.etag", "WebView2Loader.dll.old", "WebView2Loader.dll.part"):
+            stale_p = bin_dir / stale_name
+            if stale_p.exists():
+                try:
+                    stale_p.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        base_native_url = f"https://github.com/{REPO_OWNER}/{REPO_NAME}/releases/download/native-ui-v1"
+        asset_name = "AsistenteIALocal-UI.exe"
+        dest = bin_dir / asset_name
+        stamp = bin_dir / f".{asset_name}.etag"
+        url = f"{base_native_url}/{asset_name}"
         with httpx.Client(follow_redirects=True, timeout=20.0) as client:
-            for asset_name in ("AsistenteIALocal-UI.exe", "WebView2Loader.dll"):
-                dest = bin_dir / asset_name
-                stamp = bin_dir / f".{asset_name}.etag"
-                url = f"{base_tauri_url}/{asset_name}"
-                head = client.head(url)
-                if head.status_code != 200:
-                    continue
+            head = client.head(url)
+            if head.status_code == 200:
                 exp_len = int(head.headers.get("content-length") or 0)
                 exp_etag = (head.headers.get("etag") or "").strip('"')
                 cur_etag = stamp.read_text(encoding="utf-8").strip() if stamp.exists() else ""
@@ -472,7 +502,7 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
                     and (not exp_etag or cur_etag == exp_etag)
                 )
                 if not up_to_date:
-                    _report(f"Descargando {asset_name} (Tauri v2)...", 91)
+                    _report(f"Descargando {asset_name} (Rust nativo, 0 Chromium)...", 91)
                     bin_dir.mkdir(parents=True, exist_ok=True)
                     tmp_f = dest.with_suffix(dest.suffix + ".part")
                     with client.stream("GET", url, timeout=90.0) as resp:
@@ -490,9 +520,9 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
                     tmp_f.replace(dest)
                     if exp_etag:
                         stamp.write_text(exp_etag, encoding="utf-8")
-            _report("Interfaz nativa Tauri v2 lista ✓", 92)
+                _report("Interfaz nativa Rust lista ✓", 92)
     except Exception as exc:
-        logger.debug("Interfaz Tauri v2 aún no disponible o sin red (%s); se conserva fallback Tkinter.", exc)
+        logger.debug("Interfaz nativa Rust aún no disponible o sin red (%s); se conserva fallback Tkinter.", exc)
 
     # 6. Borrar shortcut viejo y recrear únicamente el nuevo en el Escritorio
     _report("Actualizando acceso directo en el Escritorio...", 93)

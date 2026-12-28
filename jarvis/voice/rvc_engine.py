@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 import numpy as np
-from scipy import signal
 
 from jarvis.config import PROJECT_ROOT
 
@@ -206,6 +205,7 @@ def apply_studio_denoise_gate(wav: np.ndarray, sr: int) -> np.ndarray:
     if x.size < 400:
         return x
 
+    from scipy import signal
     # 1. Filtro paso alto limpio (70 Hz) + paso bajo suave (10.5 kHz) para eliminar siseo digital de HiFi-GAN
     nyq = 0.5 * float(sr)
     sos_bp = signal.butter(
@@ -239,6 +239,7 @@ def resample_audio_fast(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.n
     arr = np.asarray(audio, dtype=np.float32).reshape(-1)
     if arr.size == 0 or orig_sr == target_sr or orig_sr <= 0 or target_sr <= 0:
         return arr
+    from scipy import signal
     frac = Fraction(int(target_sr), int(orig_sr)).limit_denominator(1000)
     out = signal.resample_poly(arr, frac.numerator, frac.denominator)
     return np.asarray(out, dtype=np.float32)
@@ -1234,7 +1235,15 @@ class SwiftF0ONNX:
 # Motor Singleton RVC v2 con Caché en RAM de Modelos e Índices FAISS
 # =====================================================================
 
-_BH_16K, _AH_16K = signal.butter(N=5, Wn=48, btype="high", fs=16000)
+_BH_16K_CACHE: Optional[tuple[np.ndarray, np.ndarray]] = None
+
+
+def _get_bh_16k() -> tuple[np.ndarray, np.ndarray]:
+    global _BH_16K_CACHE
+    if _BH_16K_CACHE is None:
+        from scipy import signal
+        _BH_16K_CACHE = signal.butter(N=5, Wn=48, btype="high", fs=16000)
+    return _BH_16K_CACHE
 
 
 def _match_rms_envelope(
@@ -1475,7 +1484,9 @@ class LocalRVCEngine:
             peak = float(np.max(np.abs(audio_16k)))
             if peak > 0.95:
                 audio_16k = audio_16k * (0.95 / peak)
-            audio_16k = signal.filtfilt(_BH_16K, _AH_16K, audio_16k).astype(np.float32)
+            from scipy import signal
+            _bh, _ah = _get_bh_16k()
+            audio_16k = signal.filtfilt(_bh, _ah, audio_16k).astype(np.float32)
             # Limpiar silencios muertos, acortar pausas excesivas de comas (<=0.16s) y proteger consonantes finales ('s')
             audio_16k = clean_and_tighten_donor_16k(audio_16k, max_pause_sec=0.16)
 

@@ -7,13 +7,14 @@ import os
 import time
 import wave
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Any, Optional
 
 import numpy as np
-from faster_whisper import WhisperModel
-from scipy.signal import resample_poly
 
 from jarvis.config import STTConfig
+
+if TYPE_CHECKING:
+    from faster_whisper import WhisperModel
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +33,13 @@ class LocalSTT:
         self.language = language
         self.download_root = str(download_root) if download_root else None
         self.assistant_name = (assistant_name or "Jarvis").strip()
-        self._model: Optional[WhisperModel] = None
+        self._model: Optional[Any] = None
 
     def load(self) -> None:
         if self._model is not None:
             return
         t0 = time.monotonic()
+        from faster_whisper import WhisperModel  # Importación diferida: ahorra ~800-950 MB de RAM privada en reposo
         logger.info(
             "Cargando faster-whisper (%s, device=%s, compute=%s)...",
             self.config.model_size,
@@ -127,5 +129,6 @@ class LocalSTT:
         if channels > 1:
             audio = audio.reshape(-1, channels).mean(axis=1).astype(np.int16)
         if sr != 16000:
+            from scipy.signal import resample_poly
             audio = resample_poly(audio.astype(np.float32), 16000, sr).astype(np.int16)
         return self.transcribe_pcm(audio, sample_rate=16000)

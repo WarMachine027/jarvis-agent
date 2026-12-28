@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from scipy.fft import dct
 
 from jarvis.config import PROJECT_ROOT
 
@@ -69,6 +68,7 @@ def extract_voiceprint(audio_int16: np.ndarray, sample_rate: int = 16000, n_band
         band_energies[:, b] = np.mean(spec[:, lo:hi], axis=1)
 
     log_bands = np.log(np.maximum(band_energies, 1e-8))
+    from scipy.fft import dct
     cep = dct(log_bands, type=2, axis=1, norm="ortho")[:, 1:17]  # 16 coeficientes tipo MFCC (ignora c0 de volumen)
     mean_vec = np.mean(cep, axis=0)
     std_vec = np.std(cep, axis=0) * 0.35
