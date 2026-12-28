@@ -33,11 +33,11 @@ También puedes iniciar el **Servidor API local compatible con OpenAI** (estrict
 .\.venv\Scripts\python.exe run_jarvis.py --serve --port 8765
 ```
 
-### Interfaz gráfica híbrida: **Rust nativo (`eframe`/`egui`) principal + Tkinter de respaldo**
+### Interfaz gráfica optimizada: **Tkinter completo (por defecto) + Rust nativo experimental (`--ui native`)**
 
-- **Por defecto (`--ui auto`):** abre el binario único **100% nativo en Rust** (`bin/AsistenteIALocal-UI.exe`, **3.94 MB**, **0 Chromium · 0 WebView2 · 0 DLLs extra**) conectado en loopback (`127.0.0.1`) al motor IA/voz en Python (con `OPENBLAS_NUM_THREADS=1` y *lazy-loading* de `faster_whisper`/`scipy`, ahorrando **~964 MB de memoria privada**).
-- **Respaldo ultraligero (`--ui tkinter`):** `.\.venv\Scripts\python.exe run_jarvis.py --chat --ui tkinter` (solo **`129 MB WS / 77 MB Priv`**, ideal para PCs muy justos de RAM o sin aceleración OpenGL).
-- **Actualización en 1 clic:** el botón **⟳ Actualizar** descarga automáticamente `AsistenteIALocal-UI.exe` desde el Release `native-ui-v1` y elimina restos antiguos (`WebView2Loader.dll`, `ui_tauri/`), sin instalar Rust ni usar la consola.
+- **Por defecto (`--ui auto`):** abre **Tkinter optimizado** con **100% de paridad visual y funcional** (todas las Skills, todos los íconos, tarjetas uniformes, modales y bandeja 24/7 con aro de colores y las 15 opciones), consumiendo solo **`129 MB WS / 77 MB Priv`** gracias a `OPENBLAS_NUM_THREADS=1` y *lazy-loading* de `faster_whisper`/`scipy` (**~964 MB menos de commit privado** que antes).
+- **Experimental (`--ui native`):** `.\.venv\Scripts\python.exe run_jarvis.py --chat --ui native` (prototipo nativo en Rust `eframe`/`egui` sin Chromium, aún en proceso de igualar el 100% de la paridad visual de Tkinter).
+- **Cero consolas parpadeando:** `win_hidden.py` + `SHGetFolderPathW` nativo + `os.startfile` ocultan por completo los subprocesos de fondo en Windows 11.
 
 | Arquitectura | Procesos | RAM física (WS) | Commit privado | CPU activo (1 núcleo) | CPU minimizada |
 |---|---:|---:|---:|---:|---:|

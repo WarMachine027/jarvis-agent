@@ -286,29 +286,26 @@ class StudioController:
 
     def _list_skills(self) -> list[dict[str, Any]]:
         try:
-            return [
-                {
-                    "name": s.name,
-                    "description": s.description,
-                    "path": str(s.path),
-                    "active": self.app.skills.is_active(s.name),
+            active_set = {str(x).lower() for x in (getattr(self.app.skills, "active_skills", None) or [])}
+            all_fn = getattr(self.app.skills, "all_skills", None)
+            items = all_fn() if callable(all_fn) else list(getattr(self.app.skills, "_skills", {}).values())
+            out = []
+            for s in items:
+                name = getattr(s, "name", "")
+                sid = getattr(s, "skill_id", name)
+                p = getattr(s, "skill_md_path", None) or getattr(s, "path", "")
+                out.append({
+                    "id": sid,
+                    "name": name,
+                    "description": getattr(s, "description", ""),
+                    "path": str(p),
+                    "active": (sid.lower() in active_set) or (name.lower() in active_set),
                     "source": getattr(s, "source", "local"),
-                }
-                for s in self.app.skills.list_all()
-            ]
-        except Exception:
-            try:
-                out = []
-                for s in getattr(self.app.skills, "skills", {}).values():
-                    out.append({
-                        "name": getattr(s, "name", ""),
-                        "description": getattr(s, "description", ""),
-                        "path": str(getattr(s, "path", "")),
-                        "active": bool(getattr(s, "name", "") in (self.app.config.skills.active_skills or [])),
-                    })
-                return out
-            except Exception:
-                return []
+                })
+            return out
+        except Exception as exc:
+            logger.warning("Error listando skills para Studio API: %s", exc)
+            return []
 
     def _list_gems(self) -> list[dict[str, Any]]:
         gems_dir = PROJECT_ROOT / "data" / "memory"
@@ -738,9 +735,13 @@ class StudioController:
             return {"ok": True, "report": rep.format_text()}
 
         if action == "toggle_skill":
-            name = str(params.get("name") or "")
-            if hasattr(self.app.skills, "toggle_skill"):
-                self.app.skills.toggle_skill(name)
+            name = str(params.get("name") or "").strip()
+            if name:
+                active_set = {str(x).lower() for x in (getattr(self.app.skills, "active_skills", None) or [])}
+                if name.lower() in active_set and hasattr(self.app.skills, "deactivate_skill"):
+                    self.app.skills.deactivate_skill(name)
+                elif hasattr(self.app.skills, "activate_skill"):
+                    self.app.skills.activate_skill(name)
             return {"ok": True, "skills": self._list_skills()}
 
         if action == "view_skill":

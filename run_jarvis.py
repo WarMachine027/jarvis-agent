@@ -98,9 +98,9 @@ def main() -> int:
     parser.add_argument(
         "--ui",
         type=str,
-        choices=("auto", "native", "tauri", "tkinter"),
+        choices=("auto", "tkinter", "native", "tauri"),
         default="auto",
-        help="Interfaz gráfica del panel de control: auto (Rust nativo si está disponible, fallback Tkinter), native o tkinter",
+        help="Interfaz gráfica del panel de control: auto (Tkinter optimizado completo, 100%% paridad), o native (Rust egui experimental)",
     )
     parser.add_argument("--no-tray", action="store_true", help="Ejecutar modo voz en consola sin ícono de bandeja")
     parser.add_argument(
@@ -164,13 +164,14 @@ def main() -> int:
             return 0
         # La ventana textual es apoyo: asegurar que el servicio de voz 24/7 siga activo en segundo plano
         _ensure_background_voice_running(args.config)
-        # Intentar interfaz 100% nativa en Rust (eframe/egui, 0 Chromium) si está compilada/descargada (o fallback transparente a Tkinter)
+        # Por defecto usar Tkinter optimizado (100% paridad visual, Skills, íconos y bandeja 24/7 con aro de colores,
+        # solo ~129 MB WS / ~77 MB Priv gracias a OPENBLAS=1 + lazy-loading). Rust nativo sigue disponible vía --ui native.
         native_candidates = [
             PROJECT_ROOT / "bin" / "AsistenteIALocal-UI.exe",
             PROJECT_ROOT / "ui_rust" / "target" / "release" / "asistente-ia-local-ui.exe",
         ]
         native_exe = next((p for p in native_candidates if p.exists()), None)
-        if args.ui in ("auto", "native", "tauri") and native_exe is not None:
+        if args.ui in ("native", "tauri") and native_exe is not None:
             import secrets
             import socket
 

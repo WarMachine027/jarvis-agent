@@ -233,7 +233,9 @@ impl StudioApp {
         client.fetch_logo(tx.clone());
         client.start_sse(tx.clone());
 
-        let tray = build_tray();
+        // No crear un segundo TrayIcon reducido: el daemon 24/7 en Python (`jarvis/ui/tray.py`)
+        // ya muestra el ícono mandala con aro de color por estado y las 15 opciones completas.
+        let tray: Option<TrayIcon> = None;
         let hk_mgr = GlobalHotKeyManager::new().ok();
 
         let mut visuals = egui::Visuals::dark();
@@ -674,7 +676,8 @@ impl StudioApp {
                     }
                 });
                 ui.separator();
-                ScrollArea::vertical().id_salt("tab_scroll").show(ui, |ui| {
+                ScrollArea::vertical().id_salt("tab_scroll").auto_shrink([false, false]).show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
                     match self.active_tab {
                         Tab::Model => self.ui_tab_model(ui, bg_c, bdr, acc),
                         Tab::Voice => self.ui_tab_voice(ui, bg_c, bdr, acc),
@@ -682,12 +685,15 @@ impl StudioApp {
                         Tab::Theme => self.ui_tab_theme(ui, bg_c, bdr, acc),
                         Tab::System => self.ui_tab_system(ui, bg_c, bdr, acc),
                     }
+                    ui.add_space(16.0);
                 });
             });
     }
 
     fn card<F: FnOnce(&mut egui::Ui)>(ui: &mut egui::Ui, bg: Color32, bdr: Color32, title: &str, tip: &str, f: F) {
+        let card_w = (ui.available_width() - 6.0).max(200.0);
         Frame::new().fill(bg).corner_radius(CornerRadius::same(11)).stroke(Stroke::new(1.0, bdr)).inner_margin(Margin::same(10)).show(ui, |ui| {
+            ui.set_width((card_w - 20.0).max(160.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).strong().size(11.0).color(Color32::from_rgb(180, 192, 210)));
                 if !tip.is_empty() { info_badge(ui, tip); }

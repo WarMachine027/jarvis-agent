@@ -547,9 +547,20 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
     except Exception as exc:
         logger.warning("No se pudo sincronizar automáticamente las voces RVC: %s", exc)
 
-    # 5c. Descargar/actualizar binario único nativo Rust (eframe/egui · 0 Chromium · 0 WebView2) desde Release `native-ui-v1`
-    _report("Comprobando interfaz nativa Rust (0 Chromium)...", 90)
-    sync_native_ui_binary(report_cb=_report)
+    # 5c. Limpiar artefactos obsoletos de Tauri/WebView2. NO descargar ni activar la UI Rust experimental automáticamente
+    #     hasta alcanzar paridad visual 1:1 completa con Tkinter (que ya usa solo ~129 MB WS / ~77 MB Priv con OPENBLAS=1).
+    _report("Limpiando restos obsoletos de WebView2/Tauri...", 90)
+    try:
+        bin_dir = PROJECT_ROOT / "bin"
+        for stale_name in ("WebView2Loader.dll", ".WebView2Loader.dll.etag", "WebView2Loader.dll.old", "WebView2Loader.dll.part"):
+            stale_p = bin_dir / stale_name
+            if stale_p.exists():
+                stale_p.unlink(missing_ok=True)
+        old_tauri_dir = PROJECT_ROOT / "ui_tauri"
+        if old_tauri_dir.is_dir():
+            shutil.rmtree(old_tauri_dir, ignore_errors=True)
+    except OSError:
+        pass
 
     # 6. Borrar shortcut viejo y recrear únicamente el nuevo en el Escritorio
     _report("Actualizando acceso directo en el Escritorio...", 93)
@@ -558,6 +569,8 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
         try:
             _sc_env = os.environ.copy()
             _sc_env["JARVIS_NATIVE_UI_SYNCED"] = "1"
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             subprocess.run(
                 [py_exe, str(shortcuts_script)],
                 cwd=str(PROJECT_ROOT),
@@ -565,7 +578,7 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
                 capture_output=True,
                 text=True,
                 timeout=25,
-                creationflags=0x08000000,
+                **hidden_subprocess_kwargs(),
             )
         except Exception as exc:
             logger.warning("No se pudo refrescar acceso directo: %s", exc)

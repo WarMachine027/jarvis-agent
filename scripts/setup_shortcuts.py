@@ -153,20 +153,19 @@ def main() -> int:
         APP_ID_STUDIO,
     )
 
-    # 2b. Garantizar descarga de interfaz nativa Rust (`native-ui-v1`) y limpieza de WebView2/ui_tauri
-    #     incluso si el equipo se actualizó desde una versión vieja con `updater.py` antiguo en memoria.
-    import os
-    if os.environ.get("JARVIS_NATIVE_UI_SYNCED") != "1":
-        try:
-            from jarvis.core.updater import sync_native_ui_binary
-
-            ok_ui, msg_ui = sync_native_ui_binary(timeout=15.0)
-            if ok_ui:
-                print("OK: Interfaz nativa Rust (bin/AsistenteIALocal-UI.exe) sincronizada.")
-            else:
-                print(f"[INFO] UI nativa Rust no sincronizada ({msg_ui}); se mantiene fallback Tkinter.")
-        except Exception as exc:
-            print(f"[WARN] No se pudo sincronizar UI nativa Rust: {exc}")
+    # 2b. Limpiar restos obsoletos de WebView2/Tauri (no descargar UI experimental automáticamente)
+    try:
+        import shutil as _shutil
+        bin_dir = PROJECT_ROOT / "bin"
+        for stale_name in ("WebView2Loader.dll", ".WebView2Loader.dll.etag", "WebView2Loader.dll.old", "WebView2Loader.dll.part"):
+            p = bin_dir / stale_name
+            if p.exists():
+                p.unlink(missing_ok=True)
+        old_tauri = PROJECT_ROOT / "ui_tauri"
+        if old_tauri.is_dir():
+            _shutil.rmtree(old_tauri, ignore_errors=True)
+    except Exception:
+        pass
 
     # 3. Notificar al Shell de Windows para refrescar caché de íconos (oculto)
     try:
