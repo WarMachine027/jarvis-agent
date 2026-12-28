@@ -2123,7 +2123,7 @@ class JarvisChatWindow:
         sb.pack_propagate(False)
         tk.Label(
             sb,
-            text="100% Local • Ctrl+V pega fotos/archivos • Arrastrar y soltar activo • Táctil activo • Enter envía",
+            text="100% Local • Interfaz: Tkinter (estable) • Ctrl+V pega fotos/archivos • Arrastrar y soltar • Enter envía",
             bg=BG_SURFACE,
             fg=FG_MUTED,
             font=("Segoe UI", 7),
@@ -2333,6 +2333,43 @@ class JarvisChatWindow:
             self.warmup_var,
             "Si está activo, carga el modelo en VRAM al arrancar. Desactívalo para mantener 0 MB de VRAM en juegos.",
         ).pack(anchor="w", pady=2)
+
+        c_ui = self._section_card(
+            f,
+            "Interfaz gráfica (Motor UI)",
+            "Cambia con 1 clic entre Tkinter (100% completo, 129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
+        )
+        cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
+        self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
+        rb_tk = tk.Radiobutton(
+            c_ui,
+            text="Tkinter estable (100% paridad · ~129 MB RAM)",
+            variable=self.ui_engine_var,
+            value="tkinter",
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            selectcolor=BG_INPUT,
+            activebackground=BG_CARD,
+            activeforeground=FG_TEXT,
+            font=("Segoe UI", 8),
+        )
+        rb_tk.pack(anchor="w", pady=1)
+        rb_rs = tk.Radiobutton(
+            c_ui,
+            text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
+            variable=self.ui_engine_var,
+            value="native",
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            selectcolor=BG_INPUT,
+            activebackground=BG_CARD,
+            activeforeground=FG_TEXT,
+            font=("Segoe UI", 8),
+        )
+        rb_rs.pack(anchor="w", pady=1)
+        self._make_soft_btn(
+            c_ui, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
+        ).pack(fill=tk.X, pady=(4, 1))
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
@@ -2544,6 +2581,43 @@ class JarvisChatWindow:
         self.spk_combo_var = tk.StringVar()
         self.spk_combo = ttk.Combobox(c_io, textvariable=self.spk_combo_var, state="readonly")
         self.spk_combo.pack(fill=tk.X, pady=(2, 2))
+
+        c_ui = self._section_card(
+            f,
+            "Interfaz gráfica (Motor UI)",
+            "Cambia con 1 clic entre Tkinter (100% completo, 129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
+        )
+        cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
+        self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
+        rb_tk = tk.Radiobutton(
+            c_ui,
+            text="Tkinter estable (100% paridad · ~129 MB RAM)",
+            variable=self.ui_engine_var,
+            value="tkinter",
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            selectcolor=BG_INPUT,
+            activebackground=BG_CARD,
+            activeforeground=FG_TEXT,
+            font=("Segoe UI", 8),
+        )
+        rb_tk.pack(anchor="w", pady=1)
+        rb_rs = tk.Radiobutton(
+            c_ui,
+            text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
+            variable=self.ui_engine_var,
+            value="native",
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            selectcolor=BG_INPUT,
+            activebackground=BG_CARD,
+            activeforeground=FG_TEXT,
+            font=("Segoe UI", 8),
+        )
+        rb_rs.pack(anchor="w", pady=1)
+        self._make_soft_btn(
+            c_ui, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
+        ).pack(fill=tk.X, pady=(4, 1))
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 8))
@@ -2979,6 +3053,43 @@ class JarvisChatWindow:
             lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "data" / "memory")]),
         ).pack(fill=tk.X, pady=2)
         self._make_btn(c_acts, "Abrir archivo de logs", self._open_logs).pack(fill=tk.X, pady=2)
+
+        c_ui = self._section_card(
+            f,
+            "Interfaz gráfica (Motor UI)",
+            "Cambia con 1 clic entre Tkinter (100% completo, 129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
+        )
+        cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
+        self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
+        rb_tk = tk.Radiobutton(
+            c_ui,
+            text="Tkinter estable (100% paridad · ~129 MB RAM)",
+            variable=self.ui_engine_var,
+            value="tkinter",
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            selectcolor=BG_INPUT,
+            activebackground=BG_CARD,
+            activeforeground=FG_TEXT,
+            font=("Segoe UI", 8),
+        )
+        rb_tk.pack(anchor="w", pady=1)
+        rb_rs = tk.Radiobutton(
+            c_ui,
+            text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
+            variable=self.ui_engine_var,
+            value="native",
+            bg=BG_CARD,
+            fg=FG_TEXT,
+            selectcolor=BG_INPUT,
+            activebackground=BG_CARD,
+            activeforeground=FG_TEXT,
+            font=("Segoe UI", 8),
+        )
+        rb_rs.pack(anchor="w", pady=1)
+        self._make_soft_btn(
+            c_ui, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
+        ).pack(fill=tk.X, pady=(4, 1))
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
@@ -7525,6 +7636,8 @@ class JarvisChatWindow:
         self._mandala_job = None
         if not self.root.winfo_exists():
             return
+        t0 = time.perf_counter()
+        delay_ms = 160
         try:
             # Pausar renderizado a 0% CPU cuando la ventana está minimizada/oculta o el modo es 'off'
             st = self.root.state()
@@ -7535,9 +7648,13 @@ class JarvisChatWindow:
                 and self._mandala.mode != "off"
             ):
                 self._render_mandala_once()
+                smooth = bool(getattr(self.app.config.ui, "smooth_animations", True))
+                target_ms = 16.6 if smooth else 40.0
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                delay_ms = max(4, int(round(target_ms - elapsed_ms)))
         except Exception:
-            pass
-        self._mandala_job = self.root.after(34, self._tick_mandala)
+            delay_ms = 34
+        self._mandala_job = self.root.after(delay_ms, self._tick_mandala)
 
     def _on_mandala_settings_changed(self, _e: Any = None) -> None:
         lbl = self.mandala_mode_var.get()
@@ -8853,6 +8970,33 @@ class JarvisChatWindow:
             os.startfile(str(log_path))  # type: ignore[attr-defined]
         else:
             os.startfile(str(log_path.parent))  # type: ignore[attr-defined]
+
+    def _apply_ui_engine_and_restart(self) -> None:
+        chosen = (self.ui_engine_var.get() or "tkinter").strip().lower()
+        if chosen not in ("tkinter", "native"):
+            chosen = "tkinter"
+        if chosen == "native":
+            exe = PROJECT_ROOT / "bin" / "AsistenteIALocal-UI.exe"
+            if not exe.exists():
+                self._log_console("Descargando interfaz nativa Rust (native-ui-v1)...", "info")
+                try:
+                    from jarvis.core.updater import sync_native_ui_binary
+
+                    ok, msg = sync_native_ui_binary(timeout=45.0)
+                    if not ok:
+                        messagebox.showerror(
+                            "Error descargando Rust nativo",
+                            f"No se pudo descargar AsistenteIALocal-UI.exe:\n{msg}",
+                            parent=self.root,
+                        )
+                        return
+                except Exception as exc:
+                    messagebox.showerror("Error descargando Rust nativo", str(exc), parent=self.root)
+                    return
+        self.app.config.ui.engine = chosen
+        save_config(self.app.config, self.config_path)
+        self._log_console(f"Motor UI cambiado a '{chosen}'. Reiniciando...", "ok")
+        self._restart_jarvis()
 
     def _restart_jarvis(self) -> None:
         self._log_console(f"Reiniciando Asistente de IA Local ({self.assistant_name})...", "warn")

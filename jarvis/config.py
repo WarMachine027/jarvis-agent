@@ -60,7 +60,7 @@ class TTSConfig(BaseModel):
     engine: str = "rvc"  # "rvc" | "kokoro" | "piper" | "sapi" | "edge" | "clone" | "elevenlabs" | "openai_tts"
     rvc_voice: str = "char_jarvis"
     rvc_pitch_shift: int = 0
-    rvc_index_rate: float = 0.80
+    rvc_index_rate: Optional[float] = None  # None = usa el index_rate afinado por actor (ultron=0.55, jarvis=0.50, viernes=0.35, cortana=0.50, circ=0.85)
     rvc_donor: str = "piper"  # "piper" (100% offline es_MX) | "edge" (neural Microsoft -> RVC local)
     kokoro_model: str = "models/kokoro/kokoro-v1.0.int8.onnx"
     kokoro_voices: str = "models/kokoro/voices-v1.0.bin"
@@ -233,6 +233,7 @@ class ThemeConfig(BaseModel):
 
 
 class UIConfig(BaseModel):
+    engine: str = "tkinter"  # "tkinter" (completa, por defecto) | "native" (Rust egui GPU 60 fps, experimental)
     tray_enabled: bool = True
     notifications_enabled: bool = True
     chat_speak_replies: bool = False

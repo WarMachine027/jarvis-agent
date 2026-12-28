@@ -164,14 +164,17 @@ def main() -> int:
             return 0
         # La ventana textual es apoyo: asegurar que el servicio de voz 24/7 siga activo en segundo plano
         _ensure_background_voice_running(args.config)
-        # Por defecto usar Tkinter optimizado (100% paridad visual, Skills, íconos y bandeja 24/7 con aro de colores,
-        # solo ~129 MB WS / ~77 MB Priv gracias a OPENBLAS=1 + lazy-loading). Rust nativo sigue disponible vía --ui native.
+        # Selector de interfaz gráfica: CLI --ui tiene prioridad; en --ui auto se respeta config.yaml -> ui.engine
+        # ("tkinter" por defecto con 100% paridad y bandeja 24/7 con aro de colores; "native" = Rust egui GPU 60 fps).
+        ui_mode = args.ui
+        if ui_mode == "auto":
+            ui_mode = str(getattr(app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
         native_candidates = [
             PROJECT_ROOT / "bin" / "AsistenteIALocal-UI.exe",
             PROJECT_ROOT / "ui_rust" / "target" / "release" / "asistente-ia-local-ui.exe",
         ]
         native_exe = next((p for p in native_candidates if p.exists()), None)
-        if args.ui in ("native", "tauri") and native_exe is not None:
+        if ui_mode in ("native", "tauri") and native_exe is not None:
             import secrets
             import socket
 

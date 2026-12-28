@@ -262,10 +262,19 @@ class StudioController:
         return None
 
     def _ensure_tts(self):
+        if getattr(self.app, "tts", None) is not None:
+            self.app.tts.config = self.app.config.voice.tts
+            return self.app.tts
         if self._tts is None:
-            from jarvis.voice.tts import TextToSpeech
+            from jarvis.voice.tts import LocalTTS
 
-            self._tts = TextToSpeech(self.app.config.voice.tts)
+            cfg = self.app.config
+            self._tts = LocalTTS(
+                cfg.voice.tts,
+                model_path=cfg.resolve_path(cfg.voice.tts.voice_model),
+                config_path=cfg.resolve_path(cfg.voice.tts.voice_config),
+            )
+            self._tts.load()
         else:
             self._tts.config = self.app.config.voice.tts
         return self._tts
@@ -610,9 +619,12 @@ class StudioController:
                 ensure_themed_icon_file(cfg.theme.accent, cfg.ui.mandala_mode)
             except Exception:
                 pass
-        if "voice" in payload and self._tts is not None:
-            self._tts.config = cfg.voice.tts
-            self._tts.reload()
+        if "voice" in payload:
+            tts_obj = getattr(self.app, "tts", None) or self._tts
+            if tts_obj is not None:
+                tts_obj.config = cfg.voice.tts
+                if hasattr(tts_obj, "reset_engine"):
+                    tts_obj.reset_engine()
         self.hub.publish("config_updated", {"config": cfg.model_dump(mode="python")})
         self.log_console("Configuración guardada en config.yaml.", "ok")
         return {"ok": True, "config": cfg.model_dump(mode="python"), "capabilities": self._model_caps_dict()}
@@ -827,12 +839,18 @@ class StudioController:
             self.app.config.voice.tts.rvc_voice = ckey
             self.app.config.voice.tts.kokoro_voice = ckey
             self.app.config.voice.tts.kokoro_speed = p.default_speed
+            self.app.config.voice.tts.edge_voice = p.edge_voice
+            self.app.config.voice.tts.rvc_index_rate = None
+            self.app.config.voice.tts.rvc_pitch_shift = 0
             if sync_id:
                 self.app.config.identity.name = p.character_name
                 self.app.config.voice.wake_word.keywords = list(p.wake_words)
             save_config(self.app.config, self.config_path)
-            if self._tts is not None:
-                self._tts.reload()
+            tts_obj = getattr(self.app, "tts", None) or self._tts
+            if tts_obj is not None:
+                tts_obj.config = self.app.config.voice.tts
+                if hasattr(tts_obj, "reset_engine"):
+                    tts_obj.reset_engine()
             return {"ok": True, "config": self.app.config.model_dump(mode="python")}
 
         if action == "recommend_vram":

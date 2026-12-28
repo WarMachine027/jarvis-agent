@@ -206,24 +206,7 @@ fn load_window_icon() -> Option<egui::IconData> {
     Some(egui::IconData { rgba: img.into_raw(), width: w, height: h })
 }
 
-fn build_tray() -> Option<TrayIcon> {
-    let img = image::load_from_memory(ICON_PNG).ok()?.resize(32, 32, image::imageops::FilterType::Triangle).to_rgba8();
-    let (w, h) = img.dimensions();
-    let icon = Icon::from_rgba(img.into_raw(), w, h).ok()?;
-    let menu = Menu::new();
-    let _ = menu.append(&MenuItem::with_id("open", "Abrir Panel Studio", true, None));
-    let _ = menu.append(&MenuItem::with_id("invoke", "Hablar ahora", true, None));
-    let _ = menu.append(&MenuItem::with_id("cancel", "Cancelar operación", true, None));
-    let _ = menu.append(&MenuItem::with_id("orb", "Mostrar / Ocultar Orbe", true, None));
-    let _ = menu.append(&PredefinedMenuItem::separator());
-    let _ = menu.append(&MenuItem::with_id("quit", "Salir", true, None));
-    TrayIconBuilder::new()
-        .with_menu(Box::new(menu))
-        .with_tooltip("Asistente de IA Local")
-        .with_icon(icon)
-        .build()
-        .ok()
-}
+// Tray 24/7 lo gestiona exclusivamente Python (`jarvis/ui/tray.py`) con aro de color por estado y las 15 opciones completas.
 
 impl StudioApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
@@ -472,7 +455,28 @@ impl StudioApp {
                         let ips = data["ips"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|ip| format!("http://{}:{}/hud?key={}", ip, data["port"], data["key"].as_str().unwrap_or(""))).collect::<Vec<_>>().join("\n")).unwrap_or_default();
                         self.phone_text = format!("Puerto: {}\nClave: {}\n\nURLs locales:\n{}", data["port"], data["key"].as_str().unwrap_or(""), ips);
                     }
-                    "skills_toggle" => if !data["skills"].is_null() { self.boot["skills"] = data["skills"].clone(); },
+                    "skills_toggle" => if !data["skills"].is_null() {
+                        self.boot["skills"] = data["skills"].clone();
+                        self.push_log("ok", "Estado de Skill actualizado.".into());
+                    },
+                    "act_char" => {
+                        if data["ok"].as_bool() == Some(true) {
+                            if !data["config"].is_null() {
+                                self.cfg = data["config"].clone();
+                                self.sync_fields_from_cfg();
+                            }
+                            self.push_log("ok", format!("Personaje activado: {} (motor={}, vel={:.2}).", self.f_name, self.f_tts_eng, self.f_tts_spd));
+                        } else {
+                            self.push_log("err", format!("Error activando personaje: {}", data["error"].as_str().unwrap_or("desconocido")));
+                        }
+                    }
+                    "test_voice" => {
+                        if data["ok"].as_bool() == Some(true) {
+                            self.push_log("ok", "Reproduciendo prueba de voz…".into());
+                        } else {
+                            self.push_log("err", format!("Error probando voz: {}", data["error"].as_str().unwrap_or("desconocido")));
+                        }
+                    }
                     "refresh_models" => {
                         if !data["models"].is_null() { self.boot["installed_models"] = data["models"].clone(); }
                         if !data["capabilities"].is_null() { self.boot["capabilities"] = data["capabilities"].clone(); }
@@ -711,8 +715,9 @@ impl StudioApp {
         let models: Vec<String> = self.boot["installed_models"].as_array().map(|a| a.iter().filter_map(|m| m["name"].as_str().map(String::from)).collect()).unwrap_or_default();
 
         Self::card(ui, bg, bdr, "MODELO ACTIVO (OLLAMA)", "Modelo local 100% offline.", |ui| {
+            let w = ui.available_width();
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("m_sel").selected_text(&self.f_model).width(240.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("m_sel").selected_text(&self.f_model).width((w - 36.0).max(160.0)).show_ui(ui, |ui| {
                     for m in &models { ui.selectable_value(&mut self.f_model, m.clone(), m); }
                 });
                 if ui.button("↻").clicked() { self.client.action("refresh_models", json!({}), "refresh_models", self.tx.clone()); }
@@ -781,11 +786,12 @@ impl StudioApp {
 
     fn ui_tab_voice(&mut self, ui: &mut egui::Ui, bg: Color32, bdr: Color32, acc: Color32) {
         Self::card(ui, bg, bdr, "IDENTIDAD Y WAKE WORDS", "Cambia Jarvis por Ultron, Cortana, Viernes, etc.", |ui| {
+            let w = ui.available_width();
             ui.label("Nombre del asistente:");
-            ui.text_edit_singleline(&mut self.f_name);
+            ui.add_sized([w, 22.0], egui::TextEdit::singleline(&mut self.f_name));
             ui.label("Wake words (separadas por coma):");
-            ui.text_edit_singleline(&mut self.f_wake);
-            if ui.button("Aplicar nombre y wake words").clicked() {
+            ui.add_sized([w, 22.0], egui::TextEdit::singleline(&mut self.f_wake));
+            if ui.add_sized([w, 24.0], egui::Button::new("Aplicar nombre y wake words")).clicked() {
                 let kws: Vec<String> = self.f_wake.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
                 self.client.save_config(json!({ "identity": { "name": self.f_name }, "voice": { "wake_word": { "keywords": kws } } }), self.tx.clone());
             }
@@ -793,8 +799,9 @@ impl StudioApp {
 
         let chars = self.boot["characters"].as_array().cloned().unwrap_or_default();
         Self::card(ui, bg, bdr, "PERSONAJES ICÓNICOS · ESPAÑOL LATINO (RVC v2)", "Actores reales en 40 kHz GAN 100% local.", |ui| {
+            let w = ui.available_width();
             let cur_lbl = chars.iter().find(|x| x["key"].as_str() == Some(&self.f_char_key)).and_then(|x| x["display_name"].as_str()).unwrap_or(&self.f_char_key).to_string();
-            egui::ComboBox::from_id_salt("ch_sel").selected_text(cur_lbl).width(320.0).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("ch_sel").selected_text(cur_lbl).width(w).show_ui(ui, |ui| {
                 for ch in &chars {
                     let k = ch["key"].as_str().unwrap_or("").to_string();
                     let l = ch["display_name"].as_str().unwrap_or(&k).to_string();
@@ -814,17 +821,18 @@ impl StudioApp {
         });
 
         Self::card(ui, bg, bdr, "MOTOR DE VOZ (TTS — 8 MOTORES)", "rvc / kokoro / piper / edge / sapi / elevenlabs / openai_tts / clone.", |ui| {
-            egui::ComboBox::from_id_salt("tts_eng").selected_text(&self.f_tts_eng).show_ui(ui, |ui| {
+            let w = ui.available_width();
+            egui::ComboBox::from_id_salt("tts_eng").selected_text(&self.f_tts_eng).width(w).show_ui(ui, |ui| {
                 for e in ["rvc", "kokoro", "piper", "edge", "sapi", "elevenlabs", "openai_tts", "clone"] {
                     ui.selectable_value(&mut self.f_tts_eng, e.into(), e);
                 }
             });
-            ui.text_edit_singleline(&mut self.f_tts_key);
+            ui.add_sized([w, 22.0], egui::TextEdit::singleline(&mut self.f_tts_key));
             ui.add(egui::Slider::new(&mut self.f_tts_spd, 0.7..=1.5).step_by(0.02).text("Velocidad"));
             ui.add(egui::Slider::new(&mut self.f_tts_vol, 0.1..=1.5).step_by(0.05).text("Volumen"));
             ui.checkbox(&mut self.f_char_fx, "Masterización sci-fi sutil del personaje");
             ui.checkbox(&mut self.f_cont_follow, "Conversación continua en repreguntas");
-            if ui.button("+ Instalar / Actualizar voces en 1 clic…").clicked() { self.modal = ModalKind::VoiceManager; }
+            if ui.add_sized([w, 24.0], egui::Button::new("+ Instalar / Actualizar voces en 1 clic…")).clicked() { self.modal = ModalKind::VoiceManager; }
         });
 
         Self::card(ui, bg, bdr, "VOICE ID (OPCIONAL)", "Huella vocal local 0 MB extra.", |ui| {
@@ -833,8 +841,9 @@ impl StudioApp {
             if ui.button("Borrar huella").clicked() { self.client.action("clear_voice_id", json!({}), "clr_vid", self.tx.clone()); }
         });
 
+        let bw = (ui.available_width() - 6.0).max(200.0);
         ui.horizontal(|ui| {
-            if ui.add_sized([ui.available_width() - 120.0, 28.0], egui::Button::new(RichText::new("Aplicar y guardar voz").strong().color(Color32::BLACK)).fill(acc)).clicked() {
+            if ui.add_sized([(bw - 98.0).max(120.0), 30.0], egui::Button::new(RichText::new("Aplicar y guardar voz").strong().color(Color32::BLACK)).fill(acc)).clicked() {
                 let mut tts = self.cfg["voice"]["tts"].clone();
                 tts["engine"] = json!(self.f_tts_eng);
                 tts["kokoro_speed"] = json!(self.f_tts_spd);
@@ -849,7 +858,7 @@ impl StudioApp {
                 }
                 self.client.save_config(json!({ "voice": { "tts": tts, "speaker_id": { "enabled": self.f_sp_en, "threshold": self.f_sp_thr } } }), self.tx.clone());
             }
-            if ui.button("▶ Probar voz").clicked() { self.client.action("test_voice", json!({}), "test_voice", self.tx.clone()); }
+            if ui.add_sized([92.0, 30.0], egui::Button::new("▶ Probar voz")).clicked() { self.client.action("test_voice", json!({}), "test_voice", self.tx.clone()); }
         });
     }
 
@@ -862,17 +871,27 @@ impl StudioApp {
             if ui.button("Recetas y Agentes Locales…").clicked() { self.client.action("recipes_list", json!({}), "list_modal", self.tx.clone()); }
             if ui.button("Gestionar Rutinas por Voz…").clicked() { self.client.action("routines_list", json!({}), "list_modal", self.tx.clone()); }
         });
-        Self::card(ui, bg, bdr, "LISTADO DE SKILLS", "Doble clic para ver SKILL.md.", |ui| {
-            ui.text_edit_singleline(&mut self.skill_search);
+        Self::card(ui, bg, bdr, "LISTADO DE SKILLS", "Doble clic para ver SKILL.md. Pasa el mouse para ver descripción.", |ui| {
+            let w = ui.available_width();
+            ui.add_sized([w, 22.0], egui::TextEdit::singleline(&mut self.skill_search).hint_text("Filtrar skills…"));
             let q = self.skill_search.to_lowercase();
-            ScrollArea::vertical().max_height(260.0).id_salt("sk_scroll").show(ui, |ui| {
+            let active_n = skills.iter().filter(|s| s["active"].as_bool().unwrap_or(false)).count();
+            ui.label(RichText::new(format!("{} skills totales • {} activas", skills.len(), active_n)).size(10.5).color(Color32::from_rgb(148, 163, 184)));
+            ScrollArea::vertical().max_height(290.0).id_salt("sk_scroll").show(ui, |ui| {
                 for (i, s) in skills.iter().enumerate() {
                     let name = s["name"].as_str().unwrap_or("");
-                    if !q.is_empty() && !name.to_lowercase().contains(&q) { continue; }
+                    let src = s["source"].as_str().unwrap_or("");
+                    let desc = s["description"].as_str().unwrap_or("");
+                    if !q.is_empty() && !name.to_lowercase().contains(&q) && !desc.to_lowercase().contains(&q) { continue; }
                     let on = s["active"].as_bool().unwrap_or(false);
                     let sel = self.selected_skill_idx == Some(i);
-                    let lbl = format!("{} {}", if on { "●" } else { "○" }, name);
-                    let r = ui.selectable_label(sel, lbl);
+                    let lbl = if src.is_empty() {
+                        format!("{} {}", if on { "●" } else { "○" }, name)
+                    } else {
+                        format!("{} {}  ({})", if on { "●" } else { "○" }, name, src)
+                    };
+                    let mut r = ui.selectable_label(sel, lbl);
+                    if !desc.is_empty() { r = r.on_hover_text(desc); }
                     if r.clicked() { self.selected_skill_idx = Some(i); }
                     if r.double_clicked() {
                         self.client.action("view_skill", json!({ "path": s["path"] }), "view_skill", self.tx.clone());
@@ -987,6 +1006,14 @@ impl StudioApp {
                 }}), self.tx.clone());
                 self.register_hotkeys();
                 self.push_log("ok", "4 atajos globales registrados en Rust ✓".into());
+            }
+        });
+
+        Self::card(ui, bg, bdr, "INTERFAZ GRÁFICA (MOTOR UI)", "Cambia entre Tkinter estable (100% paridad) y Rust nativo (GPU 60 fps).", |ui| {
+            ui.label(RichText::new("Activo ahora: Rust nativo (GPU 60 fps · 0 Chromium)").size(11.0).color(Color32::from_rgb(16, 185, 129)));
+            if ui.add_sized([ui.available_width(), 26.0], egui::Button::new("Cambiar a Tkinter estable y reiniciar")).clicked() {
+                self.client.save_config(json!({ "ui": { "engine": "tkinter" } }), self.tx.clone());
+                self.client.action("restart_app", json!({}), "restart", self.tx.clone());
             }
         });
 
