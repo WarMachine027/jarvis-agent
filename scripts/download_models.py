@@ -77,6 +77,13 @@ def main() -> None:
         rvc_base / "vec-768-layer-12.onnx",
     )
 
+    # 2c. 5 voces RVC v2 40 kHz GAN (Espanol Latino) desde GitHub Release voices-rvc-v2
+    rvc_rel = "https://github.com/WarMachine027/jarvis-agent/releases/download/voices-rvc-v2"
+    for char_name in ("circ", "cortana", "jarvis", "ultron", "viernes"):
+        char_dir = MODELS_DIR / "rvc" / char_name
+        download_file(f"{rvc_rel}/{char_name}.pth", char_dir / f"{char_name}.pth")
+        download_file(f"{rvc_rel}/added_{char_name}_v2.index", char_dir / f"added_{char_name}_v2.index")
+
     # 3. Modelos ONNX de openWakeWord (extractores + hey_jarvis)
     oww_files = {
         "melspectrogram.onnx": "https://github.com/dscripka/openWakeWord/releases/download/v0.5.1/melspectrogram.onnx",
