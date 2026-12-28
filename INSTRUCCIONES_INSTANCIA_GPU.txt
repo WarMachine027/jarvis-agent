@@ -1,0 +1,194 @@
+================================================================================
+HANDOFF TÉCNICO PARA INSTANCIA DE ANTIGRAVITY CON GPU NVIDIA
+Proyecto: Asistente de IA Local (jarvis-agent)
+Repo: https://github.com/WarMachine027/jarvis-agent (rama: main, último commit previo: bfd63c6)
+Fecha: 2026-12-27
+================================================================================
+
+1. OBJETIVO PRINCIPAL
+---------------------
+En el portátil (Intel Core i5-1345U, 32 GB RAM, SIN GPU NVIDIA) ya dejamos toda la
+arquitectura lista y funcionando, pero entrenar modelos RVC v2 con discriminador GAN
+no es viable en CPU.
+
+TU MISIÓN EN ESTE PC CON GPU NVIDIA (y mejor internet):
+- Entrenar modelos RVC v2 REALES con discriminador GAN (alta calidad de estudio,
+  sin ruido de fondo, sin siseo, sin artefactos de fase y fieles a los actores
+  reales de doblaje en Español Latino).
+- Verificar con métricas objetivas (SNR > 45 dB, Whisper STT 100% exacto sin
+  comerse letras finales como 's'/'r'/'n', pausas cortas en ',' y '.', y similitud
+  vocal real contra clips del actor).
+- Si además encuentras mejoras al motor `jarvis/voice/rvc_engine.py` (ej. soporte
+  RMVPE/FCPE en CUDA, limpieza automática de ruido, menor latencia en CPU/GPU),
+  súbelas a `origin/main` para que el portátil solo haga `git pull` y copie los
+  `.pth` + `.index` finales para probar cómo rinde en hardware limitado.
+
+
+2. REGLAS PERMANENTES DEL USUARIO (NO ROMPER)
+---------------------------------------------
+- NUNCA pedir permiso para tomar decisiones técnicas ni para hacer `git push origin main`.
+- NUNCA quitar funciones existentes (ej. botón `▶ Probar voz`, Gems, Rutinas, 18 modelos
+  matemáticos, logos dinámicos, catálogo de motores TTS, etc.).
+- Cada nueva pregunta/duda que el usuario te haga, agrégala también a la pestaña de
+  Ayuda (`jarvis/ui/help_center.py`).
+- Usar siempre `.\.venv\Scripts\python.exe -m pip` (no `pip.exe`).
+- NUNCA subir ni stagear a Git: `config.yaml`, `data/*`, `models/*`.
+- 100% local en ejecución y 0% telemetría externa (`EXTERNAL_TELEMETRY_ENABLED = False`).
+- Al actualizar en el portátil: borrar shortcut viejo del Escritorio, dejar solo el
+  nuevo (`scripts/setup_shortcuts.py`) y relanzar la app.
+
+
+3. QUÉ YA ESTÁ HECHO EN EL REPO (COMMIT bfd63c6)
+------------------------------------------------
+- Motor local RVC v2 completo en `jarvis/voice/rvc_engine.py` (PyTorch + ContentVec-768
+  ONNX + SwiftF0 ONNX + FAISS). Usa CUDA automáticamente si `torch.cuda.is_available()`
+  y CPU multihilo si no hay GPU.
+  * Incluye `clean_and_tighten_donor_16k()` (acorta pausas largas de comas/puntos a
+    <= 0.16 s y añade +90/+70 ms de cola silenciosa para proteger consonantes finales).
+  * Incluye `apply_studio_denoise_gate()` (banda limpia 70 Hz – 10.5 kHz + compuerta
+    suave de ruido).
+  * Incluye `SineGenerator` con piso de ruido reducido (`sine_amp / 8.0`).
+  * Usa `faiss.deserialize_index(np.frombuffer(bytes))` para evitar errores C++ de
+    FAISS en rutas Windows con tildes (ej. `C:\Users\Tomás`).
+- `jarvis/voice/tts.py`:
+  * 8 motores: `rvc`, `kokoro`, `piper`, `edge`, `sapi`, `elevenlabs`, `openai_tts`, `clone`.
+  * Auto-prefiere `models/kokoro/kokoro-v1.0.fp16.onnx` (o `.onnx` FP32) sobre `int8`
+    (FP16 resultó 39% más rápido en CPU y con dicción exacta).
+  * En `rvc`, agrupa frases cortas (<= 220 caracteres) en UNA sola pasada continua para
+    eliminar las esperas largas en puntos (`.`).
+  * `_play_pcm24k()` añade `+110 ms` de cola silenciosa para que Windows nunca corte
+    la última letra.
+  * Timeouts ampliados para TTS online (`online_timeout_sec: 30.0`, Edge min `18 s`)
+    con avisos claros en consola si faltan `JARVIS_ELEVENLABS_API_KEY` o
+    `JARVIS_OPENAI_API_KEY`.
+- `jarvis/voice/character_voices.py`:
+  * Quitados los filtros comb / ecos holográficos / realces de 3–3.6 kHz que producían
+    siseo metálico y distorsión de eses; ahora usa una banda limpia cálida (65 Hz – 9.6 kHz).
+- `jarvis/ui/chat_window.py`:
+  * Pestaña `Opción 3: Modelo RVC v2 (.zip / .pth + .index)` en
+    `🎙 Clonar / Importar mi voz...` para importar cualquier modelo en 1 clic.
+- Wake words de los 5 personajes arregladas (`stt.py`, `speaker_verify.py`, `wakeword.py`):
+  * Desactivado Silero VAD en clips <= 3.8 s.
+  * Calibración Voice ID para locuciones cortas (`[:16]` envolvente media).
+  * Recarga en vivo de `config.yaml` dentro de `wait_for_wake()`.
+  * Alias fonéticos reales de Whisper en español (`ultron/utron`, `jarvis/yarvis`,
+    `viernes/fraidey`, `cortana/joyeuse/el arma`, `circ/sirc/sir`).
+- Atajos globales (`jarvis/config.py`, `jarvis/ui/hotkeys.py`, `jarvis/app.py`, `chat_window.py`):
+  * Invocar: `ctrl+space`
+  * Cancelar: `ctrl+alt+c`
+  * Pausar/Reanudar escucha 24/7: `ctrl+alt+p`
+- Vinculación móvil multi-instancia (`phone_link.py`, `api_server.py`, `run_jarvis.py`):
+  * Mutex aislado por `--config`.
+  * Claves de 256 bits aisladas por puerto (`data/phone_pair_<puerto>.key`).
+  * Switcher `⇄ Instancias` dentro de `/hud`.
+
+
+4. DIAGNÓSTICO HONESTO DEL ESTADO ACTUAL DE LAS 5 VOCES (FEEDBACK DEL USUARIO)
+------------------------------------------------------------------------------
+El usuario probó las voces actuales en el portátil y reportó exactamente esto:
+
+1) ULTRÓN (`char_ultron` · Moisés Palacios · Español Latino)
+   - Modelo actual en portátil: `Liraly/Ultron_Esp` (`ultronES.pth`, 40 kHz, 120 épocas GAN
+     + `added_IVF155_Flat_nprobe_1_ultronES_v2.index`).
+   - Feedback: "La voz de Ultrón está bastante bien aún con un poco de ruido."
+   - Nota: Le gusta el toque robótico de Ultrón; lo único pendiente es limpiar ese ruido
+     residual y asegurar que las pausas en puntos (.) y comas (,) sigan rápidas.
+   - Fuente YouTube del usuario: https://www.youtube.com/watch?v=YZJHAwzSh6o
+
+2) CORTANA / JOYEUSE / EL ARMA (`char_cortana` · Erica Edwards · Halo Español Latino)
+   - Modelo actual en portátil: `Darkynauta/Doblaje/Erika Edwards.zip` (`model.pth`, 48 kHz
+     + índice FAISS propio `added_cortana_erica_v2.index` de Halo 4/Infinite).
+   - Feedback: "La voz de Cortana suena como a ella pero creo que el motor tiene problemas,
+     suena rara."
+   - Causa probable: `Erika Edwards.zip` es una mezcla de personajes de la actriz (no solo
+     Cortana) y tenía ruido/inestabilidad en ciertos fonemas al usar `index_rate=0.55` +
+     `SwiftF0`.
+   - Acción recomendada en GPU: Entrenar un modelo RVC v2 GAN DEDICADO solo con las líneas
+     limpias de Cortana / Joyeuse / El Arma (Erica Edwards) usando RMVPE/FCPE en lugar de
+     SwiftF0.
+   - Fuentes del usuario:
+     * https://www.facebook.com/watch/?v=633974642762399 (Joyeuse Halo Infinite)
+     * https://www.youtube.com/watch?v=tJUm-07Mamw (Halo 4 Cortana Erica Edwards Latino)
+     * https://www.youtube.com/watch?v=YO-R7GS1__Q (El Arma Halo Infinite Latino)
+   - También existe el modelo Piper nativo ya descargado en portátil:
+     `models/piper/es_MX-cortana-19669-epoch-high.onnx` (SNR 41.9 dB, muy rápido).
+
+3) VIERNES / FRIDAY (`char_viernes` · Cony Madera · MCU Español Latino)
+   - Modelo actual en portátil: `Darkynauta/Actrices-Versiones/Cony Madera V7.zip` (`model.pth`,
+     48 kHz + `model.index` 54.9 MB, `index_rate=0.40`).
+   - Feedback: "Viernes aún tiene uno que otro error pero ya suena un poco más a su actriz
+     de voz."
+   - Causa probable: `Cony Madera V7` es una compilación multi-personaje ("voces y personajes").
+   - Acción recomendada en GPU: Aislar SOLO diálogos limpios de Viernes/Cony Madera (sin
+     música ni efectos con UVR5/Demucs) y entrenar un modelo RVC v2 GAN dedicado (o probar
+     `Cony Madera V2..V6` si alguno está más limpio).
+   - Fuente YouTube del usuario: https://www.youtube.com/watch?v=DFImj9spRsc
+
+4) JARVIS (`char_jarvis` · Milton Wolch · Iron Man 2008 Español Latino)
+   - Modelo actual en portátil: `ronangrant/rvc_jarvis/jarvis_test.pth` (40 kHz, 100 épocas GAN,
+     `index_rate=0.22`).
+   - Feedback: "Jarvis suena como un gringo intentando hablar español, pero se le entiende,
+     aunque aún no me suena como su actor."
+   - Causa EXACTA: Ese modelo comunitario fue entrenado con **Paul Bettany (inglés británico)**,
+     NO con **Milton Wolch (Español Latino)**! (Nuestro intento previo `jarvis.pth` en CPU
+     sin discriminador GAN sonaba desastroso por falta de GAN).
+   - Acción recomendada en GPU: Entrenar un modelo RVC v2 **GAN REAL** en 40 kHz con la voz
+     en Español Latino de **Milton Wolch** (limpiando música/efectos de película con UVR5/BS-RoFormer/Demucs).
+   - Fuentes YouTube:
+     * https://www.youtube.com/watch?v=mqGXBKEST94 (Jarvis compilación Iron Man 2008 Latino)
+     * https://www.youtube.com/watch?v=K51N9odEuXc (Pack oficial 5m12s de frases limpias Jarvis Latino)
+     * https://www.youtube.com/watch?v=uneoc9zZan0, https://www.youtube.com/watch?v=pjZjpOUvWrk,
+       https://www.youtube.com/watch?v=W5h73MMXkkI (clips cortos limpios de alarma/estado)
+
+5) CIRC (`char_circ` · Claudia Garzón · Halo Infinite Español Latino)
+   - Estado actual en portátil: Se eliminó el `circ.pth` no-GAN porque sonaba desastroso;
+     ahora cae limpio a Kokoro FP16 / Piper (rápido y humano, pero nada parecido a Claudia Garzón).
+   - Acción recomendada en GPU: Este es el MEJOR dataset de todos — el video tiene **~22–25 minutos
+     de audio de estudio 100% seco de Halo Infinite sin música**! Ideal para entrenar un
+     RVC v2 **GAN REAL** 40 kHz impecable (300–400 épocas en RTX 5070 toman solo minutos).
+   - Fuente YouTube del usuario: https://www.youtube.com/watch?v=dzyT0o6W9OM
+
+
+5. PLAN TÉCNICO RECOMENDADO EN EL PC CON GPU NVIDIA
+---------------------------------------------------
+1. Instalar entorno CUDA de PyTorch y herramienta de entrenamiento RVC v2 GAN REAL
+   (recomendado: **Applio** o pipeline oficial RVC v2 con **discriminador MPD/MSD**,
+   extractor **RMVPE** y embedder **ContentVec-768**).
+2. Descargar las fuentes de YouTube/Facebook de arriba con `yt-dlp`.
+3. Separación vocal y limpieza de estudio (CRÍTICO para eliminar ruido):
+   - Usar **BS-RoFormer / UVR5 / Demucs** en GPU sobre Jarvis, Ultrón y Viernes para quitar
+     música, explosiones y eco.
+   - Filtrar con diarización / WeSpeaker para garantizar **1 solo hablante por carpeta**.
+   - Cortar clips limpios de 2–6 segundos, normalizar volumen, sin clipping.
+4. Entrenar modelos RVC v2 **40 kHz (f0=1, ContentVec-768)** con **discriminador GAN**:
+   - **CIRC (Claudia Garzón):** ~300–400 épocas (dataset enorme y seco).
+   - **Jarvis (Milton Wolch):** ~250–350 épocas (tras limpieza UVR5).
+   - **Cortana / Joyeuse / El Arma (Erica Edwards):** ~250–350 épocas (solo líneas Halo).
+   - **Viernes (Cony Madera):** ~250–350 épocas (solo líneas limpias de Viernes).
+   - **Ultrón (Moisés Palacios):** ~250–350 épocas (limpio con UVR5 para quitar el ruido residual).
+   - Exportar para cada uno:
+     * `models/rvc/<personaje>/<personaje>.pth` (inferencia limpia sin `enc_q`, ~55 MB)
+     * `models/rvc/<personaje>/added_<personaje>_v2.index`
+5. (Opcional recomendado) Mejorar `jarvis/voice/rvc_engine.py`:
+   - Verificar que `rvc_engine.py` funcione con los `.pth` nuevos (40 kHz y 48 kHz) y
+     evaluar añadir **RMVPE** como predictor F0 opcional en GPU/CPU (mucho más preciso que
+     SwiftF0 en consonantes suaves y tonos graves como Ultrón/Jarvis).
+   - Ajustar `CHARACTER_RVC_PROFILES` (`pitch_shift`, `index_rate`, `protect`) en
+     `jarvis/voice/rvc_engine.py` para cada modelo entrenado.
+6. Benchmark OBLIGATORIO antes de terminar:
+   - Probar en GPU frases con comas, puntos y eses finales:
+     * `"Hola, mi nombre es Viernes. Todos los sistemas están listos."`
+     * `"Hola, mi nombre es Jarvis. Como ordene, señor."`
+     * `"Hola, mi nombre es Ultrón. Ahora soy libre."`
+     * `"Hola, mi nombre es Cortana. Yo cubro tu espalda."`
+     * `"Hola, mi nombre es CIRC. ¡Qué emoción trabajar contigo!"`
+   - Verificar:
+     * SNR > 45 dB (silencio de fondo limpio, cero siseo).
+     * Whisper STT exacto al 100% (no se come `'s'`, `'r'`, `'n'` finales).
+     * Pausas en `,` y `.` naturales (~0.14–0.22 s).
+     * Similitud vocal fiel al actor real (WeSpeaker + escucha humana).
+7. Entrega para el portátil limitado:
+   - Hacer `git push origin main` de todos los cambios de código (sin `.pth`/`.index`).
+   - Dejar los 5 pares `.pth` + `.index` listos en una carpeta comprimida
+     (ej. `rvc_models_v2_final.zip`) para que el usuario los copie a `models/rvc/` en su
+     portátil y podamos probar cómo corren en CPU (latencia, fluidez y calidad).
