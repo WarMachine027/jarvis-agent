@@ -500,7 +500,7 @@ def register_windows_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolSpec(
             name="open_app",
-            description="Abre cualquier programa o app instalada en Windows (ej. SolidWorks, Spotify, Edge, Calculadora, Word).",
+            description="Abre cualquier programa o app instalada en Windows (ej. SolidWorks, Spotify, WhatsApp, Edge, Calculadora, Word, Explorador de archivos).",
             parameters={
                 "type": "object",
                 "properties": {
@@ -528,11 +528,11 @@ def register_windows_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolSpec(
             name="close_app",
-            description="Cierra una ventana o aplicación abierta.",
+            description="Cierra una ventana o aplicación abierta (incluyendo WhatsApp, Spotify, Edge, SolidWorks y ventanas/pestañas del Explorador de archivos o carpetas).",
             parameters={
                 "type": "object",
                 "properties": {
-                    "title_or_app": {"type": "string", "description": "Nombre de la app o ventana a cerrar."},
+                    "title_or_app": {"type": "string", "description": "Nombre de la app o ventana a cerrar (ej. 'WhatsApp', 'Explorador de archivos')."},
                     "force": {"type": "boolean", "description": "Forzar cierre si no responde."},
                 },
                 "required": ["title_or_app"],

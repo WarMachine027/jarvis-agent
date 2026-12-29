@@ -69,6 +69,14 @@ Nota importante: actualmente estás ejecutándote con un modelo ligero de solo c
 Responde siempre en español claro, útil y conciso. Si el usuario te pide ejecutar acciones en su PC (abrir programas, controlar WhatsApp o leer la pantalla), indícale brevemente que cambie en la pestaña Modelo a un modelo compatible con 🛠 Tools (por ejemplo `qwen3:1.7b` en CPU o `gemma4:e2b` / `gemma4:e4b`).
 """
 
+COMPACT_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal 100% local en Windows 11 con autorización completa del dueño. Fecha: {now}.
+{user_profile_block}{active_gem_block}{playbooks_block}
+Reglas críticas:
+- Cuando el usuario pida hacer CUALQUIER acción en su PC (abrir, cerrar, enfocar apps o el Explorador de archivos/carpetas, escribir/leer WhatsApp, controlar música, buscar en web, leer pantalla o ejecutar comandos), NO respondas solo con texto ni digas que ya lo hiciste: SIEMPRE llama primero a las herramientas mediante `tool_calls`.
+- Si pide varias acciones en una frase (ej. cerrar una app y abrir otra), llama a TODAS las herramientas necesarias en el mismo turno (o encadénalas).
+- Nunca inventes resultados ni placeholders: afirma que completaste una tarea solo cuando la herramienta haya devuelto `ok: true` en ESTE turno.
+- Responde en 1 o 2 frases cortas, naturales, en español y sin markdown."""
+
 FAST_CHAT_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal 100% local en Windows 11. Fecha y hora: {now}.
 Responde de forma amable, natural y muy breve (1 frase corta en español, sin markdown)."""
 
@@ -160,7 +168,8 @@ def _select_relevant_tool_schemas(
             "desktop_wait",
         })
 
-    if any(k in q for k in ("archivo", "carpeta", "documento", "txt", "pdf", "word", "excel", "código", "codigo", "parche", "patch", "copia", "mueve", "borra", "elimina", "busca archivo", "reciente", "portapapeles", "clipboard", "crea", "edita", "escribe")):
+    q_no_explorer = q.replace("explorador de archivos", "explorador").replace("file explorer", "explorador")
+    if any(k in q_no_explorer for k in ("archivo", "carpeta", "documento", "txt", "pdf", "word", "excel", "código", "codigo", "parche", "patch", "copia", "mueve", "borra", "elimina", "busca archivo", "reciente", "portapapeles", "clipboard", "crea", "edita")):
         selected.update({
             "list_recent_files",
             "search_files",
@@ -438,111 +447,8 @@ def _try_fast_direct_action(
             return f"Listo, abrí {url} en Edge."
         return None
 
-    # 3.9. Comandos compuestos simples de abrir/cerrar apps (ej. "Cierra el explorador de archivos y abre WhatsApp")
-    if re.search(r"\s+(?:y|luego|despu[eé]s)\s+", raw, re.IGNORECASE) and not any(
-        bad in low for bad in ("http", "playlist", "canción", "cancion", "escribe", "escribas", "mensaje")
-    ):
-        parts = [p.strip(" ,.") for p in re.split(r"\s+(?:y\s+luego|y\s+despu[eé]s|y|luego|despu[eé]s)\s+", raw, flags=re.IGNORECASE) if p.strip(" ,.")]
-        if 2 <= len(parts) <= 4:
-            parsed: list[tuple[str, str]] = []
-            all_ok = True
-            for p in parts:
-                mc = _FAST_CLOSE_APP_RE.match(p)
-                mo = _FAST_OPEN_APP_RE.match(p)
-                if mc and len(mc.group(1).split()) <= 4 and mc.group(1).lower() not in ("el pc", "el equipo", "la computadora", "windows", "sesión", "sesion"):
-                    parsed.append(("close", mc.group(1).strip()))
-                elif mo and len(mo.group(1).split()) <= 4:
-                    parsed.append(("open", mo.group(1).strip()))
-                else:
-                    all_ok = False
-                    break
-            if all_ok:
-                replies: list[str] = []
-                for kind, app_name in parsed:
-                    if kind == "close":
-                        state.set_state(AgentState.EXECUTING, f"Cerrando {app_name}")
-                        emit("tool_call", {"name": "close_app", "arguments": {"title_or_app": app_name, "force": False}})
-                        res = tools.execute("close_app", {"title_or_app": app_name, "force": False})
-                        if not res.ok:
-                            res = tools.execute("close_app", {"title_or_app": app_name, "force": True})
-                        emit("tool_result", {"name": "close_app", "ok": res.ok, "preview": str(res.output)[:200]})
-                        replies.append(f"cerré {app_name}" if res.ok else f"no encontré {app_name} abierto")
-                    else:
-                        app_low = app_name.lower()
-                        state.set_state(AgentState.EXECUTING, f"Abriendo {app_name}")
-                        if app_low in ("edge", "microsoft edge", "el navegador", "navegador"):
-                            emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": "https://www.bing.com"}})
-                            res = tools.execute("open_in_my_edge", {"url": "https://www.bing.com"})
-                            if not res.ok:
-                                res = tools.execute("open_app", {"app_name": "Microsoft Edge"})
-                            emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": str(res.output)[:200]})
-                        elif app_low == "spotify":
-                            emit("tool_call", {"name": "spotify_open", "arguments": {}})
-                            res = tools.execute("spotify_open", {})
-                            emit("tool_result", {"name": "spotify_open", "ok": res.ok, "preview": str(res.output)[:200]})
-                        else:
-                            emit("tool_call", {"name": "open_app", "arguments": {"app_name": app_name}})
-                            res = tools.execute("open_app", {"app_name": app_name})
-                            emit("tool_result", {"name": "open_app", "ok": res.ok, "preview": str(res.output)[:200]})
-                        replies.append(f"abrí {app_name}" if res.ok else f"no pude abrir {app_name}")
-                return "Listo: " + "; ".join(replies) + "."
-
-    # 4. "Cierra <app>" simple de 1 solo paso (evita alucinaciones/rechazos de modelos pequeños como qwen3:1.7b)
-    if not any(sep in low for sep in (" y ", " luego ", " después ", " despues ", "http", "el pc", "el equipo", "la computadora", "windows", "sesión", "sesion")):
-        m_close = _FAST_CLOSE_APP_RE.match(raw)
-        if m_close:
-            app_name = m_close.group(1).strip()
-            app_low = app_name.lower()
-            if app_low not in ("el navegador", "todo", "esto", "eso", "la ventana", "el chat") and len(app_name.split()) <= 3:
-                state.set_state(AgentState.EXECUTING, f"Cerrando {app_name}")
-                emit("tool_call", {"name": "close_app", "arguments": {"title_or_app": app_name, "force": False}})
-                res = tools.execute("close_app", {"title_or_app": app_name, "force": False})
-                emit("tool_result", {"name": "close_app", "ok": res.ok, "preview": str(res.output)[:200]})
-                if res.ok:
-                    return f"Listo, cerré {app_name}."
-                # Si no se cerró con el intento suave, reintentar con force=True
-                res_f = tools.execute("close_app", {"title_or_app": app_name, "force": True})
-                emit("tool_result", {"name": "close_app", "ok": res_f.ok, "preview": str(res_f.output)[:200]})
-                if res_f.ok:
-                    return f"Listo, cerré {app_name}."
-                return str(res_f.output)
-
-    # 5. "Abre <app>" simple de 1 solo paso (sin "y", "luego", "después", "playlist", etc.)
-    if not any(sep in low for sep in (" y ", " luego ", " después ", " despues ", " con ", " para ", "playlist", "canción", "cancion", "http")):
-        m_app = _FAST_OPEN_APP_RE.match(raw)
-        if m_app:
-            app_name = m_app.group(1).strip()
-            app_low = app_name.lower()
-            if app_low in ("edge", "microsoft edge", "el navegador", "navegador"):
-                state.set_state(AgentState.EXECUTING, "Abriendo Microsoft Edge")
-                emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": "https://www.bing.com"}})
-                res = tools.execute("open_in_my_edge", {"url": "https://www.bing.com"})
-                if not res.ok:
-                    res = tools.execute("open_app", {"app_name": "Microsoft Edge"})
-                emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": str(res.output)[:200]})
-                if res.ok:
-                    return "Listo, abrí Microsoft Edge."
-                return None
-
-            if app_low in ("spotify",):
-                state.set_state(AgentState.EXECUTING, "Abriendo Spotify")
-                emit("tool_call", {"name": "spotify_open", "arguments": {}})
-                res = tools.execute("spotify_open", {})
-                emit("tool_result", {"name": "spotify_open", "ok": res.ok, "preview": str(res.output)[:200]})
-                if res.ok:
-                    return "Listo, abrí Spotify."
-                return None
-
-            if len(app_name.split()) <= 3:
-                state.set_state(AgentState.EXECUTING, f"Abriendo {app_name}")
-                emit("tool_call", {"name": "open_app", "arguments": {"app_name": app_name}})
-                res = tools.execute("open_app", {"app_name": app_name})
-                emit("tool_result", {"name": "open_app", "ok": res.ok, "preview": str(res.output)[:200]})
-                if res.ok:
-                    return f"Listo, abrí {app_name}."
-                # Si open_app no la encontró, intentar continuar con el LLM normal
-                return None
-
+    # Nota arquitectónica: las órdenes conversacionales de abrir/cerrar/combinar apps pasan SIEMPRE por el LLM real
+    # (con COMPACT_SYSTEM_PROMPT en modelos ligeros) para que entienda contexto y llame tool_calls sin frases pregrabadas.
     return None
 
 
@@ -638,7 +544,12 @@ class JarvisAgent:
                 playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP (SOLO REFERENCIA) ===\n{self._last_sent_whatsapp}"
 
         if tools_enabled:
-            sys_content = SYSTEM_PROMPT.format(
+            model_low = (self.config.llm.model or "").lower()
+            is_compact_model = self.config.llm.num_ctx <= 6144 or any(
+                tag in model_low for tag in (":1.5b", ":1.7b", ":2b", ":3b", ":e2b", ":0.5b", ":0.6b")
+            )
+            template = COMPACT_SYSTEM_PROMPT if is_compact_model else SYSTEM_PROMPT
+            sys_content = template.format(
                 assistant_name=assistant_name,
                 now=now,
                 user_profile_block=user_profile_block,
