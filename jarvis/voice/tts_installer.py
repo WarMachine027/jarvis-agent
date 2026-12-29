@@ -23,11 +23,13 @@ RVC_MANIFEST_FILE = PROJECT_ROOT / "models" / "rvc" / ".manifest.json"
 RVC_RELEASE_MANIFEST: dict[str, dict[str, object]] = {
     "added_circ_v2.index": {"size": 205195899, "updated_at": "2026-12-28T03:10:41Z"},
     "added_cortana_v2.index": {"size": 43588299, "updated_at": "2026-12-28T23:31:48Z"},
+    "added_cortana_v2_clean.index": {"size": 29820699, "updated_at": "2026-12-29T01:27:57Z"},
     "added_jarvis_v2.index": {"size": 50607619, "updated_at": "2026-12-28T17:19:34Z"},
     "added_ultron_v2.index": {"size": 23072419, "updated_at": "2026-12-28T03:10:19Z"},
     "added_viernes_v2.index": {"size": 25625739, "updated_at": "2026-12-28T17:20:09Z"},
     "circ.pth": {"size": 55173364, "updated_at": "2026-12-28T03:10:13Z"},
     "cortana.pth": {"size": 55174290, "updated_at": "2026-12-28T23:31:28Z"},
+    "cortana_v2.pth": {"size": 55175679, "updated_at": "2026-12-29T01:28:01Z"},
     "jarvis.pth": {"size": 55175216, "updated_at": "2026-12-28T17:19:42Z"},
     "ultron.pth": {"size": 55173827, "updated_at": "2026-12-28T03:10:22Z"},
     "viernes.pth": {"size": 55175679, "updated_at": "2026-12-28T17:19:50Z"},
@@ -75,11 +77,14 @@ def prune_obsolete_rvc_files() -> list[Path]:
     removed: list[Path] = []
     models_dir = PROJECT_ROOT / "models"
     rvc_dir = models_dir / "rvc"
-    for char_name in ("circ", "cortana", "jarvis", "ultron", "viernes"):
+    for char_name in ("circ", "cortana", "cortana_v2", "jarvis", "ultron", "viernes"):
         char_dir = rvc_dir / char_name
         if not char_dir.exists():
             continue
-        keep = {f"{char_name}.pth".lower(), f"added_{char_name}_v2.index".lower()}
+        if char_name == "cortana_v2":
+            keep = {"cortana_v2.pth", "added_cortana_v2_clean.index"}
+        else:
+            keep = {f"{char_name}.pth".lower(), f"added_{char_name}_v2.index".lower()}
         for f in list(char_dir.iterdir()):
             if f.is_file() and f.suffix.lower() in (".pth", ".index", ".zip", ".part"):
                 if f.name.lower() not in keep:
@@ -240,9 +245,9 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
     VoiceCatalogItem(
         id="rvc_actor_cortana",
         engine="rvc",
-        label="★ RVC v2 · Cortana / Joyeuse (Erica Edwards · GAN 280 ep 40 kHz Español Latino)",
+        label="★ RVC v2 · Cortana V1 (Erica Edwards · 1er entreno 280 ep 40 kHz)",
         lang="es_MX",
-        size_mb="81 MB",
+        size_mb="94 MB",
         offline=True,
         files=[
             (
@@ -256,7 +261,28 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
         ],
         voice_key="char_cortana",
         region="Personajes",
-        quality="Actriz GAN (40 kHz)",
+        quality="Actriz GAN V1 (40 kHz)",
+    ),
+    VoiceCatalogItem(
+        id="rvc_actor_cortana_v2",
+        engine="rvc",
+        label="★ RVC v2 · Cortana V2 (Erica Edwards · Reentreno limpio 280 ep 40 kHz)",
+        lang="es_MX",
+        size_mb="81 MB",
+        offline=True,
+        files=[
+            (
+                "https://github.com/WarMachine027/jarvis-agent/releases/download/voices-rvc-v2/cortana_v2.pth",
+                "models/rvc/cortana_v2/cortana_v2.pth",
+            ),
+            (
+                "https://github.com/WarMachine027/jarvis-agent/releases/download/voices-rvc-v2/added_cortana_v2_clean.index",
+                "models/rvc/cortana_v2/added_cortana_v2_clean.index",
+            ),
+        ],
+        voice_key="char_cortana_v2",
+        region="Personajes",
+        quality="Actriz GAN V2 (40 kHz)",
     ),
     VoiceCatalogItem(
         id="rvc_actor_jarvis",

@@ -1803,7 +1803,9 @@ class JarvisChatWindow:
         vram_btn.pack(side=tk.LEFT, padx=2)
         _HoverTooltip(vram_btn, "Libera toda la memoria VRAM (0 MB) al instante para Modo Juego.")
 
-        self._make_btn(right, "↻", self._refresh_all_async, padx=7, pady=4).pack(side=tk.LEFT, padx=2)
+        refresh_btn = self._make_btn(right, "↻", self._refresh_all_async, padx=7, pady=4)
+        refresh_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(refresh_btn, "Refresca modelos de Ollama, Skills, voces y config.yaml en vivo (sin reiniciar).")
         self._make_btn(right, "＋ Nuevo", self._clear_chat, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
         self._make_btn(right, "▸ Consola", self._toggle_console, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
         self._make_btn(
