@@ -586,12 +586,19 @@ class JarvisApplication:
                     reply = self.agent.run(command_text)
                 finally:
                     self.pilot_monitor.end_desktop_run()
+                if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
+                    logger.info("Respuesta descartada porque el usuario canceló o pausó la escucha.")
+                    continue
                 logger.info("%s responde: %s", assistant_name, reply)
 
                 if reply:
                     self.echo_filter.remember_said(reply)
                     self._maybe_reload_live_config()
-                    if not getattr(self.config.ui, "silent_mode", False):
+                    if (
+                        not getattr(self.config.ui, "silent_mode", False)
+                        and not self.agent.cancel_event.is_set()
+                        and not self.state.is_paused
+                    ):
                         self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
                         self.tts.speak(reply)
 
@@ -633,6 +640,9 @@ class JarvisApplication:
                                 follow_reply = self.agent.run(follow_txt)
                             finally:
                                 self.pilot_monitor.end_desktop_run()
+                            if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
+                                logger.info("Respuesta de seguimiento descartada por cancelación/pausa.")
+                                continue
                             if follow_reply:
                                 self.echo_filter.remember_said(follow_reply)
                                 if not getattr(self.config.ui, "silent_mode", False):

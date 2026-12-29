@@ -169,13 +169,14 @@ def verify_speaker(
         return False, 0.0
 
     full_sim = cosine_similarity(ref, cur)
+    mean_sim = cosine_similarity(ref[:16], cur[:16]) if ref.size >= 16 else full_sim
+    # En clips cortos (wake words) y comandos de distancia variable usamos la envolvente media [:16]
+    # para no rechazar injustamente la propia voz del usuario ni dejar pasar ruido/TV con baja similitud.
+    sim = max(full_sim, mean_sim * 0.96)
     dur_sec = audio_int16.size / float(max(1, sample_rate))
     is_short = bool(short_utterance or dur_sec < 2.4)
-    if is_short and ref.size >= 16:
-        mean_sim = cosine_similarity(ref[:16], cur[:16])
-        sim = max(full_sim, mean_sim * 0.96)
-        eff_thr = max(0.45, float(threshold) - 0.22)
+    if is_short:
+        eff_thr = max(0.56, float(threshold) - 0.16)
     else:
-        sim = full_sim
-        eff_thr = float(threshold)
+        eff_thr = max(0.58, float(threshold) - 0.14)
     return sim >= eff_thr, round(sim, 3)

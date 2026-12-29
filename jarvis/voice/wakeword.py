@@ -264,9 +264,9 @@ class WakeWordDetector:
         silence_frames = 0
         oww_idle_frames = 0
         oww_sleeping = False
-        # 0.7s de silencio tras una frase corta para verificar si dijo "Jarvis..."
-        hybrid_silence_needed = 9  # 9 * 80 ms = 720 ms
-        max_hybrid_frames = 75     # 6.0 s máximo para frase one-shot ("Jarvis, abre Spotify")
+        # 0.48s de silencio tras una frase corta para verificar si dijo el nombre (antes 720ms)
+        hybrid_silence_needed = 6  # 6 * 80 ms = 480 ms
+        max_hybrid_frames = 70     # 5.6 s máximo para frase one-shot ("Jarvis, abre Spotify")
 
         def _passes_wake_voice_id(clip_pcm: np.ndarray, src: str) -> bool:
             sp_cfg = getattr(self.voice_config, "speaker_id", None)
@@ -400,14 +400,16 @@ class WakeWordDetector:
                         # Verificar solo si el segmento tiene al menos 0.4s de audio
                         if len(speech_frames) >= 5:
                             clip = np.concatenate(speech_frames)
-                            # Poner el nombre actual y los primeros keywords en el prompt de Whisper para máxima precisión en nombres sci-fi
-                            prompt_names = [self.assistant_name] + [k.title() for k in (self.cfg.keywords or [])[:4]]
-                            seen_p: list[str] = []
-                            for pn in prompt_names:
-                                pnc = pn.strip()
-                                if pnc and pnc.lower() not in {x.lower() for x in seen_p}:
-                                    seen_p.append(pnc)
-                            prompt_kws = ", ".join(seen_p[:5]) + "."
+                            # 1) Pre-filtro ultrarrápido de Voice ID (~5 ms) ANTES de Whisper (~4500 ms):
+                            #    descarta TV/voces ajenas al instante y evita bloquear el detector ni alucinar comandos.
+                            if not _passes_wake_voice_id(clip, "hybrid_pre"):
+                                self.reset_buffer()
+                                in_speech = False
+                                speech_frames = []
+                                silence_frames = 0
+                                continue
+                            # 2) Prompt minimalista (solo el nombre actual) para evitar que Whisper alucine alias como 'joyeuse'
+                            prompt_kws = f"{self.assistant_name}."
                             transcript = self.stt.transcribe_pcm(
                                 clip,
                                 sample_rate=self.voice_config.sample_rate,
@@ -417,12 +419,12 @@ class WakeWordDetector:
                             logger.debug("Verificación híbrida escuchó: '%s' (keywords=%s)", transcript, effective_kws[:6])
                             cmd = extract_wake_command(transcript, effective_kws)
                             if cmd is not None:
-                                if not _passes_wake_voice_id(clip, "hybrid_stt"):
-                                    self.reset_buffer()
-                                    in_speech = False
-                                    speech_frames = []
-                                    silence_frames = 0
-                                    continue
+                                # Si el resto después de la wake word es solo otro alias/wake word (ej. 'cortana joyeuse'),
+                                # tratarlo como activación simple ('') y jamás enviarlo al LLM como comando.
+                                cmd_norm = _normalize_text(cmd)
+                                kw_set = {_normalize_text(k) for k in effective_kws} | {"oye", "hey", "ey", "ok", "hola"}
+                                if cmd_norm and all(tok in kw_set for tok in cmd_norm.split()):
+                                    cmd = ""
                                 logger.info(
                                     "Wake word detectada en modo híbrido (prompt=%s, comando directo: '%s')",
                                     prompt_kws,

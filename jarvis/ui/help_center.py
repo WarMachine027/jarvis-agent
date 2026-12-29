@@ -223,6 +223,18 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
+        question="¿Por qué se demora en activarse con mi voz, se activa con ruido de fondo o ignora mis comandos?",
+        answer=(
+            "• **Filtro rápido Voice ID antes de Whisper (`5 ms` vs `4500 ms`):** ahora el verificador de voz descarta TV o voces ajenas en **5 ms** *antes* de ejecutar Whisper, acelerando enormemente la respuesta cuando sí hablas tú.\n"
+            "• **Sin alucinaciones de alias (ej. `'joyeuse'`):** el prompt interno de Whisper solo usa el nombre actual del asistente y descarta cualquier alias repetido como si fuera un comando.\n"
+            "• **Calibración consistente entre wake word y comando:** si tus muestras de voz tienen ruido o mucha distancia, borra y vuelve a registrar 2–3 muestras limpias en la pestaña **Voz → Voice ID** (umbral recomendado: `0.72–0.80`).\n"
+            "• **Cancelar detiene también la respuesta pendiente:** si pulsas `ctrl+alt+c` o `ctrl+alt+p`, la respuesta que Ollama estaba generando se descarta y no habla después."
+        ),
+        action_key="tab_voice",
+        action_label="Ajustar Voice ID →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
         question="¿Cómo hago para que solo obedezca a MI voz y no a otras personas o videos (Voice ID)?",
         answer=(
             "En la pestaña «Voz» baja hasta la tarjeta «Verificación de hablante (Voice ID local)»:\n"
