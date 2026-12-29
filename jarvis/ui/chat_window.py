@@ -7773,17 +7773,17 @@ class JarvisChatWindow:
                     audio_bands=bands,
                     audio_source=src,
                 )
-                # Ritmo adaptativo: 16 FPS suaves en reposo (~4x menos CPU que 60 FPS), 30 FPS al hablar/pensar/tocar
+                # Ritmo adaptativo: 30 FPS mínimo en reposo, 60 FPS al hablar/pensar/grabar o con cursor/clic encima
                 is_active = (
                     rms > 0.025
                     or cur_state in ("thinking", "executing", "speaking", "recording")
                     or bool(self._mandala._ripples)
-                    or self._mandala._ptr_boost > 0.08
+                    or self._mandala._ptr_boost > 0.04
                 )
                 smooth = bool(getattr(self.app.config.ui, "smooth_animations", True))
-                target_ms = (33.3 if is_active else 62.5) if smooth else 75.0
+                target_ms = (16.6 if is_active else 33.3) if smooth else 40.0
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                delay_ms = max(12, int(round(target_ms - elapsed_ms)))
+                delay_ms = max(4, int(round(target_ms - elapsed_ms)))
         except Exception:
             delay_ms = 65
         self._mandala_job = self.root.after(delay_ms, self._tick_mandala)
