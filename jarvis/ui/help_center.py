@@ -82,6 +82,32 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- MODELOS E INFERENCIA ---
     QAEntry(
         category="Modelos e Inferencia",
+        question="¿El asistente recorre las 90+ herramientas en cada pregunta? ¿Cómo se priorizan para no perder tiempo?",
+        answer=(
+            "NO las recorre todas en cada mensaje. Antes de llamar al modelo, `_select_relevant_tool_schemas()` filtra dinámicamente "
+            "solo las herramientas relevantes (normalmente **~4 a 12 de las 91**):\n"
+            "• **Grupo núcleo (siempre listo y ligero):** `open_app`, `open_file`, `focus_window`, `run_powershell`.\n"
+            "• **Grupos bajo demanda (solo si tu frase los menciona):** navegador/Edge/web, Spotify/música, WhatsApp, escritorio/OCR, RAG/KB, ingeniería, etc.\n"
+            "• **Atajos cero-LLM (instantáneos):** saludos puros y rutinas por voz no cargan herramientas ni pierden tiempo pensando."
+        ),
+        action_key="tab_skills",
+        action_label="Ver Skills y Herramientas →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
+        question="¿Se puede hacer que RVC v2 sea tan rápido como Piper o Kokoro en un portátil sin GPU?",
+        answer=(
+            "No de forma idéntica en CPU pura porque **RVC v2** ejecuta 3 redes pesadas por frase (**ContentVec-768** + **SwiftF0/RMVPE** + **HiFi-GAN NSF 40/48 kHz**), "
+            "donde HiFi-GAN por sí solo tarda **`1.5–2.1 s` en CPU** (total ~3–5 s por frase). En cambio:\n"
+            "• **En PC con GPU NVIDIA (ej. RTX 5070):** el mismo RVC v2 tarda **`~0.05–0.15 s`** (instantáneo).\n"
+            "• **En portátil sin GPU:** si necesitas respuesta instantánea (`0.08–0.15 s`), usa el motor **`piper`** (ej. `es_MX-cortana-19669-epoch-high` o `es_MX-claude-high`) o **`edge`**. "
+            "La única forma futura de acercar RVC en CPU es exportar el decodificador `net_g` cuantizado a ONNX INT8."
+        ),
+        action_key="tab_voice",
+        action_label="Cambiar motor de voz →",
+    ),
+    QAEntry(
+        category="Modelos e Inferencia",
         question="¿Cuál es la diferencia entre Ollama y LM Studio y cuál me conviene más?",
         answer=(
             "Ambos ejecutan modelos de IA locales (como Gemma 4, Qwen 3, Llama, DeepSeek) en tu PC usando el mismo motor base (`llama.cpp`), pero están pensados para usos distintos:\n"
