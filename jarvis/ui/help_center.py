@@ -161,6 +161,21 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Portátil vs RTX 5070",
+        question="¿Por qué `ollama.exe` / `llama-server.exe` usa ~2.6 GB de RAM en reposo y cómo bajo ese consumo?",
+        answer=(
+            "El servicio `ollama.exe` en sí solo usa **~13 MB**. Lo que ves ocupando ~2.6 GB es el proceso hijo **`llama-server.exe`**, "
+            "que mantiene el modelo (ej. `qwen3:1.7b`) y su caché de contexto cargados en RAM para responder rápido.\n"
+            "• **Opción 1 — Bajar `keep_alive` en la pestaña `Modelo`:** cámbialo de `25m` a **`2m` o `90s`** y apaga **`warmup_on_start`**. Así Ollama descarga el modelo automáticamente cuando no le hablas y baja de ~2.6 GB a **~13 MB** (la primera respuesta tras un rato tardará ~1–2 s extra al recargarlo).\n"
+            "• **Opción 2 — Botón `⏻ VRAM` o voz «Modo juego»:** descarga el modelo de RAM/VRAM al instante en cualquier momento.\n"
+            "• **Opción 3 — Reducir `num_ctx` y cuantizar caché KV:** baja `num_ctx` a `2048–4096` y ejecuta una vez en PowerShell:\n"
+            "  `setx OLLAMA_FLASH_ATTENTION 1` y `setx OLLAMA_KV_CACHE_TYPE q8_0` (reduce el uso de RAM/VRAM mientras está activo).\n"
+            "• **Opción 4 — Modo `hybrid`:** si no quieres que tu portátil cargue ningún modelo en RAM, puedes usar un servidor OpenAI-compatible remoto/red local y dejar Ollama solo como respaldo."
+        ),
+        action_key="tab_model",
+        action_label="Ajustar keep_alive y RAM →",
+    ),
+    QAEntry(
+        category="Portátil vs RTX 5070",
         question="¿Cómo libero toda la memoria de video (0 MB VRAM) cuando voy a jugar o usar SolidWorks pesado?",
         answer=(
             "Pulsa el botón «⏻ VRAM» arriba en la barra superior, o simplemente dile por voz: «Modo juego» / «Voy a jugar» / «Libera la VRAM».\n"
