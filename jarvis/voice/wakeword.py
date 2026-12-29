@@ -430,18 +430,18 @@ class WakeWordDetector:
                                     (transcript or "").strip(),
                                     cmd,
                                 )
-                            else:
-                                logger.info(
-                                    "Wake word no coincidió: escuché '%s' (esperadas: %s)",
-                                    (transcript or "").strip() or "(silencio/ruido)",
-                                    ", ".join(effective_kws[:5]),
-                                )
                                 self.reset_buffer()
                                 return WakeEvent(
                                     triggered=True,
                                     inline_command=cmd,
                                     source="hybrid_stt",
                                     confidence=0.9,
+                                )
+                            else:
+                                logger.info(
+                                    "Wake word no coincidió: escuché '%s' (esperadas: %s)",
+                                    (transcript or "").strip() or "(silencio/ruido)",
+                                    ", ".join(effective_kws[:5]),
                                 )
                         in_speech = False
                         speech_frames = []
