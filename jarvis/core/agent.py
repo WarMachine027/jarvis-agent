@@ -122,7 +122,7 @@ def _select_relevant_tool_schemas(
         "run_powershell",
     }
 
-    if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escribe", "manda", "reenv", "responde", "dile", "contacto")):
+    if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escrib", "escríb", "mand", "mánd", "envi", "enví", "reenv", "respond", "dile", "digas", "avis", "avís", "chate", "contacto")):
         selected.update({"whatsapp_open_chat", "whatsapp_read_chat", "whatsapp_write_message", "desktop_read_screen_ocr"})
 
     if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ", "youtube music", "sonando", "qué suena", "que suena")):
@@ -576,7 +576,11 @@ class JarvisAgent:
             if parts:
                 skills_block = "\n=== SKILLS DE ANTIGRAVITY Y PLUGINS ===\n" + "\n\n".join(parts)
         if tools_enabled and self._last_sent_whatsapp:
-            playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP ===\n{self._last_sent_whatsapp}"
+            q_low = (user_text or "").lower()
+            # Solo inyectar el último mensaje enviado si el usuario pide explícitamente reenviarlo/adaptarlo;
+            # de lo contrario, modelos pequeños (qwen3:1.7b) confunden la acción previa con la nueva.
+            if any(k in q_low for k in ("reenv", "mismo mensaje", "lo mismo", "ese mensaje", "el anterior", "adapta", "como el que", "misma ")):
+                playbooks_block += f"\n\n=== ÚLTIMO MENSAJE ENVIADO EN WHATSAPP (SOLO REFERENCIA) ===\n{self._last_sent_whatsapp}"
 
         if tools_enabled:
             sys_content = SYSTEM_PROMPT.format(
@@ -821,12 +825,40 @@ class JarvisAgent:
                             or "procederé a " in low_c
                             or "a continuación, " in low_c
                         )
+                        fake_completion = (
+                            not had_tool_calls
+                            and bool(tool_schemas)
+                            and any(
+                                p in low_c
+                                for p in (
+                                    "ha sido enviado",
+                                    "fue enviado",
+                                    "ya fue enviado",
+                                    "ya está enviado",
+                                    "ya esta enviado",
+                                    "ya lo envié",
+                                    "ya lo envie",
+                                    "ya envié",
+                                    "ya envie",
+                                    "tarea completada",
+                                    "tarea está completada",
+                                    "tarea esta completada",
+                                    "la captura de pantalla muestra",
+                                    "no hay más acciones necesarias",
+                                    "no hay mas acciones necesarias",
+                                    "el usuario ha recibido",
+                                    "ya está abierto en whatsapp",
+                                    "ya esta abierto en whatsapp",
+                                )
+                            )
+                        )
                         narrated_tool = (
                             bool(tool_schemas)
                             and step < max_steps
-                            and tool_nudge_retries < 1
+                            and tool_nudge_retries < 2
                             and (
-                                promised_next
+                                fake_completion
+                                or promised_next
                                 or (
                                     not had_tool_calls
                                     and (
@@ -841,19 +873,36 @@ class JarvisAgent:
                         )
                         if narrated_tool:
                             tool_nudge_retries += 1
-                            logger.warning(
-                                "El modelo narró llamadas a herramientas en prosa sin emitir tool_calls; forzando reintento."
-                            )
-                            messages.append({"role": "assistant", "content": content})
-                            messages.append(
-                                {
-                                    "role": "user",
-                                    "content": (
-                                        "NO describas ni narres los pasos en texto. "
-                                        "Invoca AHORA las herramientas reales mediante `tool_calls` para ejecutar la orden del usuario."
-                                    ),
-                                }
-                            )
+                            if fake_completion:
+                                logger.warning(
+                                    "El modelo afirmó haber completado la acción SIN llamar herramientas en este turno; forzando ejecución real."
+                                )
+                                messages.append({"role": "assistant", "content": content})
+                                messages.append(
+                                    {
+                                        "role": "user",
+                                        "content": (
+                                            "ERROR: NO ejecutaste ninguna herramienta en ESTE turno, así que el mensaje/acción "
+                                            "NO se ha realizado todavía. Ignora lo que ocurrió en turnos anteriores. "
+                                            f"Ejecuta AHORA la orden actual del usuario («{user_text}») llamando a las "
+                                            "herramientas reales mediante `tool_calls` (por ejemplo `whatsapp_open_chat` y `whatsapp_write_message`)."
+                                        ),
+                                    }
+                                )
+                            else:
+                                logger.warning(
+                                    "El modelo narró llamadas a herramientas en prosa sin emitir tool_calls; forzando reintento."
+                                )
+                                messages.append({"role": "assistant", "content": content})
+                                messages.append(
+                                    {
+                                        "role": "user",
+                                        "content": (
+                                            "NO describas ni narres los pasos en texto. "
+                                            "Invoca AHORA las herramientas reales mediante `tool_calls` para ejecutar la orden del usuario."
+                                        ),
+                                    }
+                                )
                             continue
                         final_reply = content
                         break
