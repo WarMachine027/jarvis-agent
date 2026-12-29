@@ -4454,15 +4454,16 @@ class JarvisChatWindow:
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
 
-        # Barra de filtros de voces
+        # Barra de filtros de voces + buscador por nombre
         vbar = tk.Frame(body, bg=BG_CANVAS)
         vbar.pack(fill=tk.X, pady=(0, 5))
         region_var = tk.StringVar(value="Todas")
         status_var = tk.StringVar(value="Todas")
+        search_var = tk.StringVar(value="")
 
         for lbl, var, vals, wd in (
-            ("REGIÓN / IDIOMA", region_var, ("Todas", "Personajes", "Kokoro", "México", "España", "Argentina", "Inglés", "Portugués", "Francés", "Italiano", "Alemán"), 14),
-            ("ESTADO", status_var, ("Todas", "Instaladas", "No instaladas"), 14),
+            ("REGIÓN / IDIOMA", region_var, ("Todas", "Personajes", "Kokoro", "México", "España", "Argentina", "Inglés", "Portugués", "Francés", "Italiano", "Alemán"), 13),
+            ("ESTADO", status_var, ("Todas", "Instaladas", "No instaladas"), 13),
         ):
             grp = tk.Frame(vbar, bg=BG_CANVAS)
             grp.pack(side=tk.LEFT, padx=(0, 8))
@@ -4470,6 +4471,39 @@ class JarvisChatWindow:
             cb = ttk.Combobox(grp, textvariable=var, values=list(vals), state="readonly", width=wd)
             cb.pack()
             cb.bind("<<ComboboxSelected>>", lambda _e: _render_voices())
+
+        s_grp = tk.Frame(vbar, bg=BG_CANVAS)
+        s_grp.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        tk.Label(s_grp, text="BUSCAR POR NOMBRE", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+        s_row = tk.Frame(s_grp, bg=BG_INPUT, highlightthickness=1, highlightbackground=BORDER)
+        s_row.pack(fill=tk.X)
+        s_ent = tk.Entry(
+            s_row,
+            textvariable=search_var,
+            bg=BG_INPUT,
+            fg=FG_PRIMARY,
+            insertbackground=ACCENT,
+            relief=tk.FLAT,
+            bd=0,
+            font=("Segoe UI", 8),
+        )
+        s_ent.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(6, 2), pady=2)
+        s_ent.bind("<KeyRelease>", lambda _e: _render_voices())
+        s_clr = tk.Button(
+            s_row,
+            text="×",
+            command=lambda: (search_var.set(""), _render_voices(), s_ent.focus_set()),
+            bg=BG_INPUT,
+            fg=FG_MUTED,
+            activebackground=BG_INPUT,
+            activeforeground=FG_PRIMARY,
+            relief=tk.FLAT,
+            bd=0,
+            font=("Segoe UI", 9, "bold"),
+            cursor="hand2",
+            padx=4,
+        )
+        s_clr.pack(side=tk.RIGHT)
 
         v_count_lbl = tk.Label(vbar, text="", bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 8, "bold"))
         v_count_lbl.pack(side=tk.RIGHT, anchor="s", pady=4)
@@ -4533,6 +4567,7 @@ class JarvisChatWindow:
                 w.destroy()
             reg = region_var.get()
             st_f = status_var.get()
+            q = (search_var.get() or "").strip().lower()
             shown: list[VoiceCatalogItem] = []
             inst_total = 0
             for it in VOICE_CATALOG:
@@ -4545,6 +4580,10 @@ class JarvisChatWindow:
                     continue
                 if st_f == "No instaladas" and inst:
                     continue
+                if q:
+                    hay = f"{it.label} {it.id} {it.engine} {it.region} {it.lang}".lower()
+                    if q not in hay:
+                        continue
                 shown.append(it)
             v_count_lbl.config(text=f"Mostrando {len(shown)} · {inst_total} instaladas")
 
@@ -8532,29 +8571,13 @@ class JarvisChatWindow:
         ckey = self._char_label_to_key.get(lbl, "char_jarvis")
         preset = CHARACTER_PRESETS[ckey]
         v = self.app.config.voice
-        use_piper_cortana = False
-        piper_rel = str(getattr(preset, "piper_model", "") or "").strip()
-        if preset.key == "char_cortana" and piper_rel and (PROJECT_ROOT / piper_rel).exists():
-            use_piper_cortana = True
-
-        use_rvc = (not use_piper_cortana) and is_character_rvc_ready(preset.key)
-        if use_piper_cortana:
-            target_eng = "piper"
-            v.tts.engine = "piper"
-            v.tts.voice_model = piper_rel
-            v.tts.voice_config = f"{piper_rel}.json"
-            v.tts.kokoro_voice = preset.key
-            v.tts.rvc_voice = preset.key
-            v.tts.kokoro_speed = preset.default_speed
-            v.tts.edge_voice = preset.edge_voice
-            self.voice_key_var.set(piper_rel)
-        else:
-            target_eng = "rvc" if use_rvc else "kokoro"
-            v.tts.engine = target_eng
-            v.tts.rvc_voice = preset.key
-            v.tts.kokoro_voice = preset.key
-            v.tts.kokoro_speed = preset.default_speed
-            v.tts.edge_voice = preset.edge_voice
+        use_rvc = is_character_rvc_ready(preset.key)
+        target_eng = "rvc" if use_rvc else "kokoro"
+        v.tts.engine = target_eng
+        v.tts.rvc_voice = preset.key
+        v.tts.kokoro_voice = preset.key
+        v.tts.kokoro_speed = preset.default_speed
+        v.tts.edge_voice = preset.edge_voice
         self.tts_engine_var.set(target_eng)
         self.kokoro_speed_var.set(preset.default_speed)
         self._refresh_voice_key_options()
@@ -8568,14 +8591,9 @@ class JarvisChatWindow:
             self.app.tts.config = v.tts
             self.app.tts.reset_engine()
         save_config(self.app.config, self.config_path)
-        if use_piper_cortana:
-            mode_tag = "Piper Cortana 19,669 épocas · 100% local"
-        elif use_rvc:
-            mode_tag = "RVC v2 Actor Real 40/48 kHz · 100% local"
-        else:
-            mode_tag = "Kokoro ONNX 24 kHz"
-        self._log_console(f"★ Voz de personaje activada: {preset.display_name} ({mode_tag}).", "ok" if (use_rvc or use_piper_cortana) else "warn")
-        if (not use_rvc) and (not use_piper_cortana):
+        mode_tag = "RVC v2 Actor Real 40/48 kHz · 100% local" if use_rvc else "Kokoro ONNX 24 kHz"
+        self._log_console(f"★ Voz de personaje activada: {preset.display_name} ({mode_tag}).", "ok" if use_rvc else "warn")
+        if not use_rvc:
             try:
                 from jarvis.voice.rvc_engine import explain_rvc_missing
 
