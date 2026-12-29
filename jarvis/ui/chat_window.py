@@ -5588,6 +5588,7 @@ class JarvisChatWindow:
                         record.levelno >= logging.WARNING
                         or "ignorada" in low
                         or "ignorado" in low
+                        or "no coincidió" in low
                         or "descartad" in low
                         or "rechaz" in low
                         or "falló" in low

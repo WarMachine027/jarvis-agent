@@ -410,13 +410,13 @@ class WakeWordDetector:
                                 continue
                             # 2) Prompt minimalista (solo el nombre actual) para evitar que Whisper alucine alias como 'joyeuse'
                             prompt_kws = f"{self.assistant_name}."
+                            logger.info("Analizando audio (%.2f s) con Whisper para wake word...", len(clip) / float(self.voice_config.sample_rate))
                             transcript = self.stt.transcribe_pcm(
                                 clip,
                                 sample_rate=self.voice_config.sample_rate,
                                 fast=True,
                                 initial_prompt=prompt_kws,
                             )
-                            logger.debug("Verificación híbrida escuchó: '%s' (keywords=%s)", transcript, effective_kws[:6])
                             cmd = extract_wake_command(transcript, effective_kws)
                             if cmd is not None:
                                 # Si el resto después de la wake word es solo otro alias/wake word (ej. 'cortana joyeuse'),
@@ -426,9 +426,15 @@ class WakeWordDetector:
                                 if cmd_norm and all(tok in kw_set for tok in cmd_norm.split()):
                                     cmd = ""
                                 logger.info(
-                                    "Wake word detectada en modo híbrido (prompt=%s, comando directo: '%s')",
-                                    prompt_kws,
+                                    "Wake word detectada en modo híbrido (escuché='%s', comando directo='%s')",
+                                    (transcript or "").strip(),
                                     cmd,
+                                )
+                            else:
+                                logger.info(
+                                    "Wake word no coincidió: escuché '%s' (esperadas: %s)",
+                                    (transcript or "").strip() or "(silencio/ruido)",
+                                    ", ".join(effective_kws[:5]),
                                 )
                                 self.reset_buffer()
                                 return WakeEvent(
