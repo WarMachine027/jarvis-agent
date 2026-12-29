@@ -1377,6 +1377,12 @@ class JarvisChatWindow:
             f"skills={self.app.skills.count()} • tools={len(self.app.registry.list_names())}",
             "info",
         )
+        # Integración en tiempo real con el servicio 24/7 unificado (misma entidad):
+        # 1) Logs en vivo (wake word, Voice ID aceptado/rechazado con similitud, STT, TTS/RVC, herramientas, atajos)
+        # 2) Transcripción en tiempo real en el chat (usuario y respuesta de la IA por voz)
+        # 3) Indicador de estado en la cabecera (escuchando / grabando / pensando / ejecutando / hablando / pausado)
+        self._studio_log_handler: Optional[logging.Handler] = None
+        self._attach_live_voice_telemetry()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self.root.bind("<Escape>", lambda _e: self._cancel_operation() if self._is_busy else None)
@@ -5517,6 +5523,96 @@ class JarvisChatWindow:
     # ------------------------------------------------------------------
     # Helpers de UI / Consola / Cola
     # ------------------------------------------------------------------
+
+    def _attach_live_voice_telemetry(self) -> None:
+        """Conecta logs, estados y transcripciones en vivo del servicio 24/7 unificado con la consola y el chat."""
+        # 1. Transcripción de voz en vivo -> burbujas reales en el chat
+        def _on_voice_transcript(role: str, text: str) -> None:
+            clean = (text or "").strip()
+            if not clean:
+                return
+            if role == "user":
+                self._enqueue("add_bubble", ("user", "TÚ · VOZ", clean))
+            else:
+                self._enqueue("add_bubble", ("bot", f"{self.assistant_name.upper()} · VOZ", clean))
+
+        self.app.voice_transcript_cb = _on_voice_transcript
+
+        # 2. Estado en vivo -> indicador superior (dot + etiqueta)
+        state_palette = {
+            "listening": (GREEN, "Escuchando"),
+            "recording": (BLUE_INFO, "Grabando voz..."),
+            "thinking": (VIOLET, "Pensando..."),
+            "executing": (ACCENT, "Ejecutando..."),
+            "speaking": (ACCENT_TEXT, "Hablando..."),
+            "confirming": (ACCENT, "Confirmando..."),
+            "paused": (FG_MUTED, "Escucha pausada"),
+            "error": (RED, "Error"),
+        }
+
+        def _on_state_evt(new_state: Any, detail: str) -> None:
+            key = getattr(new_state, "name", str(new_state)).lower()
+            col, base_lbl = state_palette.get(key, (FG_SECONDARY, key))
+            lbl = detail.strip() if detail and len(detail.strip()) <= 36 else base_lbl
+            self._enqueue("status", (col, lbl))
+
+        try:
+            self.app.state.subscribe(_on_state_evt)
+        except Exception:
+            pass
+
+        # 3. Logging Handler en vivo -> Consola inferior (filtra HTTP/ruido técnico)
+        ui_self = self
+
+        class _StudioConsoleHandler(logging.Handler):
+            _ALLOWED_PREFIXES = ("jarvis.", "faster_whisper")
+            _SKIP_SUBSTRINGS = (
+                "HTTP Request:",
+                "No se pudo recargar config",
+                "Wake stream status:",
+            )
+
+            def emit(self, record: logging.LogRecord) -> None:
+                try:
+                    lname = record.name or ""
+                    if not lname.startswith(self._ALLOWED_PREFIXES) and lname != "jarvis":
+                        return
+                    msg = record.getMessage()
+                    if any(s in msg for s in self._SKIP_SUBSTRINGS):
+                        return
+                    short = lname.split(".")[-1]
+                    low = msg.lower()
+                    if record.levelno >= logging.ERROR:
+                        tag = "err"
+                    elif (
+                        record.levelno >= logging.WARNING
+                        or "ignorada" in low
+                        or "ignorado" in low
+                        or "descartad" in low
+                        or "rechaz" in low
+                        or "falló" in low
+                        or "pausada" in low
+                    ):
+                        tag = "warn"
+                    elif (
+                        "aceptada" in low
+                        or "aceptado" in low
+                        or "detectada" in low
+                        or "reanudada" in low
+                        or "cargado" in low
+                        or "registrado" in low
+                    ):
+                        tag = "ok"
+                    else:
+                        tag = "info"
+                    ui_self._enqueue("console", (tag, f"[{short}] {msg}"))
+                except Exception:
+                    pass
+
+        handler = _StudioConsoleHandler(level=logging.INFO)
+        root_logger = logging.getLogger()
+        root_logger.addHandler(handler)
+        self._studio_log_handler = handler
 
     def _enqueue(self, kind: str, payload: Any = None) -> None:
         self._ui_queue.put((kind, payload))

@@ -173,11 +173,21 @@ class JarvisApplication:
         self.wake: Optional[WakeWordDetector] = None
         self.tray: Optional[JarvisTray] = None
         self._voice_thread: Optional[threading.Thread] = None
+        self.voice_transcript_cb: Optional[Callable[[str, str], None]] = None
         self._heartbeat = ThinkingHeartbeat(
             output_device=config.voice.output_device,
             volume=config.voice.wake_word.heartbeat_volume,
         )
         self.state.subscribe(self._on_state_for_heartbeat)
+
+    def _emit_voice_transcript(self, role: str, text: str) -> None:
+        """Envía transcripciones en vivo del servicio 24/7 al panel Studio (si está unificado/abierto)."""
+        cb = self.voice_transcript_cb
+        if cb is not None and text:
+            try:
+                cb(role, text)
+            except Exception:
+                pass
 
     def _maybe_reload_live_config(self) -> None:
         """Sincroniza en vivo config.yaml (voz, nombre, wake words, modelo, tema y atajos) entre Studio y el servicio 24/7."""
@@ -582,6 +592,7 @@ class JarvisApplication:
                     continue
 
                 logger.info("Usuario dijo: %s", command_text)
+                self._emit_voice_transcript("user", command_text)
                 try:
                     reply = self.agent.run(command_text)
                 finally:
@@ -590,6 +601,8 @@ class JarvisApplication:
                     logger.info("Respuesta descartada porque el usuario canceló o pausó la escucha.")
                     continue
                 logger.info("%s responde: %s", assistant_name, reply)
+                if reply:
+                    self._emit_voice_transcript("bot", reply)
 
                 if reply:
                     self.echo_filter.remember_said(reply)
@@ -636,6 +649,7 @@ class JarvisApplication:
                         follow_txt = self.stt.transcribe_pcm(follow_audio, sample_rate=self.config.voice.sample_rate)
                         if follow_txt and len(follow_txt.strip()) >= 2 and not self.echo_filter.is_own_echo(follow_txt):
                             logger.info("Seguimiento conversacional escuchado: %s", follow_txt)
+                            self._emit_voice_transcript("user", follow_txt)
                             try:
                                 follow_reply = self.agent.run(follow_txt)
                             finally:
@@ -644,6 +658,7 @@ class JarvisApplication:
                                 logger.info("Respuesta de seguimiento descartada por cancelación/pausa.")
                                 continue
                             if follow_reply:
+                                self._emit_voice_transcript("bot", follow_reply)
                                 self.echo_filter.remember_said(follow_reply)
                                 if not getattr(self.config.ui, "silent_mode", False):
                                     self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
