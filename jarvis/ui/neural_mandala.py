@@ -216,14 +216,51 @@ class NeuralMandalaVisualizer:
         self._orb_pts, _ = _build_fibonacci_sphere(78)
         self._lorenz_pts = _build_lorenz_trajectory(340)
         self._classic_sparkles = _build_classic_logo_sparkles(84)
+        # Caché de colores pre-mezclados (acelera el render en Tkinter eliminando cientos de parseos hex/frame)
+        self._blend_cache: dict[tuple[str, int], str] = {}
+        # Estado táctil / cursor para paralaje, brillo local y ondas expansivas
+        self._ptr_tx: float = 0.0
+        self._ptr_ty: float = 0.0
+        self._ptr_x: float = 0.0
+        self._ptr_y: float = 0.0
+        self._ptr_boost: float = 0.0
+        self._ptr_target_boost: float = 0.0
+        self._ripples: list[tuple[float, float, float]] = []  # (nx, ny, birth_ts)
 
     def set_theme(self, bg_hex: str, accent_hex: str) -> None:
         self.bg_hex = bg_hex
         self.accent_hex = accent_hex
         self.palette = derive_harmonic_palette(accent_hex)
+        self._blend_cache.clear()
 
     def set_showcase(self, showcase: bool) -> None:
         self._target_showcase = 1.0 if showcase else 0.0
+
+    def on_pointer_move(self, nx: float, ny: float, is_drag: bool = False) -> None:
+        """Registra movimiento de dedo o puntero normalizado (-1..1) para paralaje y estela suave."""
+        self._ptr_tx = max(-1.0, min(1.0, float(nx)))
+        self._ptr_ty = max(-1.0, min(1.0, float(ny)))
+        self._ptr_target_boost = 1.0 if is_drag else 0.55
+        if is_drag:
+            now = time.monotonic()
+            if not self._ripples or (now - self._ripples[-1][2]) >= 0.14:
+                self._ripples.append((self._ptr_tx, self._ptr_ty, now))
+                if len(self._ripples) > 6:
+                    self._ripples.pop(0)
+
+    def on_pointer_tap(self, nx: float, ny: float) -> None:
+        """Emite una onda armónica expansiva donde tocó el usuario."""
+        self._ptr_tx = max(-1.0, min(1.0, float(nx)))
+        self._ptr_ty = max(-1.0, min(1.0, float(ny)))
+        self._ptr_target_boost = 1.0
+        self._ripples.append((self._ptr_tx, self._ptr_ty, time.monotonic()))
+        if len(self._ripples) > 6:
+            self._ripples.pop(0)
+
+    def on_pointer_leave(self) -> None:
+        self._ptr_tx = 0.0
+        self._ptr_ty = 0.0
+        self._ptr_target_boost = 0.0
 
     def clear(self) -> None:
         self.canvas.delete(self.TAG)
@@ -268,12 +305,17 @@ class NeuralMandalaVisualizer:
         target_scale = base_target_scale + breath + audio_rms * 0.28 + self.showcase_boost * 0.16
         self._cur_scale += (target_scale - self._cur_scale) * min(1.0, dt * 9.0)
 
+        self._ptr_x += (self._ptr_tx - self._ptr_x) * min(1.0, dt * 8.0)
+        self._ptr_y += (self._ptr_ty - self._ptr_y) * min(1.0, dt * 8.0)
+        self._ptr_boost += (self._ptr_target_boost - self._ptr_boost) * min(1.0, dt * 5.0)
+        self._ptr_target_boost = max(0.0, self._ptr_target_boost - dt * 0.55)
+
         target_speed = (
             2.35 if is_thinking
             else 1.95 if is_executing
             else (1.45 + audio_rms * 1.8) if (is_speaking or is_recording)
             else 0.75
-        )
+        ) + self._ptr_boost * 0.85
         self._cur_spin_speed += (target_speed - self._cur_spin_speed) * min(1.0, dt * 6.0)
 
         target_fold = 0.30 if is_thinking else (0.15 if is_executing else 0.0)
@@ -285,11 +327,15 @@ class NeuralMandalaVisualizer:
 
         eff_alpha = min(
             1.0,
-            self.intensity * (0.48 + 0.52 * self.showcase_boost) + audio_rms * 0.25 + (0.12 if is_thinking else 0.0),
+            self.intensity * (0.48 + 0.52 * self.showcase_boost)
+            + audio_rms * 0.25
+            + (0.12 if is_thinking else 0.0)
+            + self._ptr_boost * 0.16,
         )
 
-        cx = viewport_w * 0.5
-        cy = scroll_top_y + viewport_h * 0.5
+        # Paralaje suave hacia el dedo o puntero
+        cx = viewport_w * 0.5 + self._ptr_x * min(viewport_w * 0.045, 28.0)
+        cy = scroll_top_y + viewport_h * 0.5 + self._ptr_y * min(viewport_h * 0.045, 28.0)
         base_r = min(viewport_w, viewport_h) * 0.31 * self._cur_scale
 
         m = self.mode
@@ -328,10 +374,38 @@ class NeuralMandalaVisualizer:
         else:
             self._draw_jarvis_ultron_mandala(cx, cy, base_r, eff_alpha, audio_rms, audio_bands, is_thinking, now)
 
+        # Ondas armónicas táctiles al tocar o deslizar sobre el mandala
+        if self._ripples:
+            alive: list[tuple[float, float, float]] = []
+            max_rad = min(viewport_w, viewport_h) * 0.42
+            for rnx, rny, birth in self._ripples:
+                age = now - birth
+                if age < 0.95:
+                    alive.append((rnx, rny, birth))
+                    t = age / 0.95
+                    rad = 14.0 + max_rad * (1.0 - (1.0 - t) ** 2.4)
+                    rx = viewport_w * 0.5 + rnx * viewport_w * 0.46
+                    ry = scroll_top_y + viewport_h * 0.5 + rny * viewport_h * 0.46
+                    col = self._c("core" if t < 0.35 else "primary", (1.0 - t) * 0.65)
+                    self.canvas.create_oval(
+                        rx - rad, ry - rad, rx + rad, ry + rad,
+                        outline=col, width=max(1, int(round((1.0 - t) * 3.0))),
+                        tags=self.TAG,
+                    )
+            self._ripples = alive
+
         self.canvas.tag_lower(self.TAG)
 
     def _c(self, key: str, alpha: float) -> str:
-        return blend_hex(self.bg_hex, self.palette[key], alpha)
+        # Cuantizar alpha en 64 pasos para acertar casi siempre en caché (~3x menos strings/frame)
+        q = int(max(0.0, min(1.0, float(alpha))) * 64.0 + 0.5)
+        ck = (key, q)
+        hit = self._blend_cache.get(ck)
+        if hit is not None:
+            return hit
+        col = blend_hex(self.bg_hex, self.palette[key], q / 64.0)
+        self._blend_cache[ck] = col
+        return col
 
     def _rotate_3d(self, pts: np.ndarray, ax: float, ay: float, az: float) -> np.ndarray:
         cx, sx = math.cos(ax), math.sin(ax)

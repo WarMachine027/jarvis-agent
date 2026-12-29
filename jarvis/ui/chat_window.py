@@ -1337,6 +1337,8 @@ class JarvisChatWindow:
         self.root.option_add("*TCombobox*Listbox*selectBackground", ACCENT_SOFT)
         self.root.option_add("*TCombobox*Listbox*selectForeground", ACCENT_TEXT)
         self.root.option_add("*TCombobox*Listbox*Font", ("Segoe UI", 9))
+        # Evitar que la rueda del ratón cambie accidentalmente opciones de cualquier Combobox al hacer scroll
+        self.root.bind_class("TCombobox", "<MouseWheel>", self._on_combobox_wheel_passthrough)
 
         self._load_logo_assets()
         _apply_dark_titlebar(self.root)
@@ -1847,6 +1849,12 @@ class JarvisChatWindow:
         self.ollama_pill = self._make_pill(pills_row, "● Ollama", bg=BG_ELEVATED, fg=FG_SECONDARY)
         self.ollama_pill.pack(side=tk.LEFT, padx=4)
 
+        self.ui_engine_pill = self._make_pill(pills_row, "UI: Tkinter ⇄ Rust", bg=ACCENT_SOFT, fg=ACCENT_TEXT)
+        self.ui_engine_pill.pack(side=tk.LEFT, padx=4)
+        self.ui_engine_pill.configure(cursor="hand2")
+        self.ui_engine_pill.bind("<Button-1>", lambda _e: self._jump_to_system_ui_switcher())
+        _HoverTooltip(self.ui_engine_pill, "Haz clic para cambiar entre Tkinter (estable) y Rust nativo (GPU 60 fps).")
+
     # ------------------------------------------------------------------
     # Cuerpo principal: Paned horizontal arrastrable (Chat+Consola | Panel)
     # ------------------------------------------------------------------
@@ -2023,6 +2031,16 @@ class JarvisChatWindow:
             "<MouseWheel>",
             lambda e: (self.chat_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"), self._render_mandala_once()),
         )
+        # Interactividad táctil / puntero sobre el mandala matemático (paralaje + ondas expansivas)
+        def _mandala_ptr_coords(ev: tk.Event) -> tuple[float, float]:
+            w = max(1, self.chat_canvas.winfo_width())
+            h = max(1, self.chat_canvas.winfo_height())
+            return ((ev.x / w) * 2.0 - 1.0, (ev.y / h) * 2.0 - 1.0)
+
+        self.chat_canvas.bind("<Motion>", lambda e: self._mandala and self._mandala.on_pointer_move(*_mandala_ptr_coords(e), is_drag=False), add="+")
+        self.chat_canvas.bind("<Button-1>", lambda e: self._mandala and self._mandala.on_pointer_tap(*_mandala_ptr_coords(e)), add="+")
+        self.chat_canvas.bind("<B1-Motion>", lambda e: self._mandala and self._mandala.on_pointer_move(*_mandala_ptr_coords(e), is_drag=True), add="+")
+        self.chat_canvas.bind("<Leave>", lambda _e: self._mandala and self._mandala.on_pointer_leave(), add="+")
         self._bind_touch_pan(self.chat_canvas)
         self.root.after(60, self._tick_mandala)
 
@@ -2836,6 +2854,41 @@ class JarvisChatWindow:
         f = self._make_scrollable_tab(self.tab_sys)
         tk.Frame(f, bg=BG_SIDEBAR, height=8).pack()
 
+        c_ui_top = self._make_card(
+            f,
+            "Interfaz gráfica (Motor UI)",
+            "Cambia con 1 clic entre Tkinter (100% completo, ~129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
+        )
+        cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
+        self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
+        tk.Radiobutton(
+            c_ui_top,
+            text="Tkinter estable (100% paridad · ~129 MB RAM)",
+            variable=self.ui_engine_var,
+            value="tkinter",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            selectcolor=BG_INPUT,
+            activebackground=BG_SURFACE,
+            activeforeground=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", pady=1)
+        tk.Radiobutton(
+            c_ui_top,
+            text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
+            variable=self.ui_engine_var,
+            value="native",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            selectcolor=BG_INPUT,
+            activebackground=BG_SURFACE,
+            activeforeground=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", pady=1)
+        self._make_soft_btn(
+            c_ui_top, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
+        ).pack(fill=tk.X, pady=(4, 1))
+
         c_stat = self._make_card(
             f,
             "Telemetría local",
@@ -2990,43 +3043,6 @@ class JarvisChatWindow:
             lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "data" / "memory")]),
         ).pack(fill=tk.X, pady=2)
         self._make_btn(c_acts, "Abrir archivo de logs", self._open_logs).pack(fill=tk.X, pady=2)
-
-        c_ui = self._make_card(
-            f,
-            "Interfaz gráfica (Motor UI)",
-            "Cambia con 1 clic entre Tkinter (100% completo, ~129 MB RAM) y Rust nativo (animación GPU 60 fps, experimental).",
-        )
-        cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
-        self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
-        rb_tk = tk.Radiobutton(
-            c_ui,
-            text="Tkinter estable (100% paridad · ~129 MB RAM)",
-            variable=self.ui_engine_var,
-            value="tkinter",
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            selectcolor=BG_INPUT,
-            activebackground=BG_SURFACE,
-            activeforeground=FG_SECONDARY,
-            font=("Segoe UI", 8),
-        )
-        rb_tk.pack(anchor="w", pady=1)
-        rb_rs = tk.Radiobutton(
-            c_ui,
-            text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
-            variable=self.ui_engine_var,
-            value="native",
-            bg=BG_SURFACE,
-            fg=FG_SECONDARY,
-            selectcolor=BG_INPUT,
-            activebackground=BG_SURFACE,
-            activeforeground=FG_SECONDARY,
-            font=("Segoe UI", 8),
-        )
-        rb_rs.pack(anchor="w", pady=1)
-        self._make_soft_btn(
-            c_ui, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
-        ).pack(fill=tk.X, pady=(4, 1))
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
@@ -9058,6 +9074,31 @@ class JarvisChatWindow:
             os.startfile(str(log_path))  # type: ignore[attr-defined]
         else:
             os.startfile(str(log_path.parent))  # type: ignore[attr-defined]
+
+    def _on_combobox_wheel_passthrough(self, event: tk.Event) -> str:
+        """Bloquea cambios accidentales en Combobox al usar la rueda y reenvía el scroll al panel padre."""
+        w = event.widget
+        p = w.master if w is not None else None
+        while p is not None:
+            if isinstance(p, tk.Canvas):
+                try:
+                    steps = int(-1 * (event.delta / 120)) if getattr(event, "delta", 0) else 0
+                    if steps:
+                        p.yview_scroll(steps, "units")
+                except Exception:
+                    pass
+                break
+            p = getattr(p, "master", None)
+        return "break"
+
+    def _jump_to_system_ui_switcher(self) -> None:
+        if not self._panel_visible:
+            self._toggle_panel()
+        if hasattr(self, "notebook") and hasattr(self, "tab_sys"):
+            try:
+                self.notebook.select(self.tab_sys)
+            except Exception:
+                pass
 
     def _apply_ui_engine_and_restart(self) -> None:
         chosen = (self.ui_engine_var.get() or "tkinter").strip().lower()

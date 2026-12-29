@@ -300,7 +300,41 @@ class LocalTTS:
         return np.zeros(0, dtype=np.float32), 24000
 
     def _synthesize_rvc_pcm(self, cleaned_text: str, voice_key: str) -> tuple[np.ndarray, int]:
-        """Sintetiza español latino nativo y lo convierte localmente al actor real con RVC v2 (40/48 kHz)."""
+        """Sintetiza español latino nativo y lo convierte localmente al actor real con RVC v2 (40/48 kHz).
+        Para Cortana (`char_cortana`), usa directamente el modelo Piper 19,669 ep guardado en `models/rvc/cortana/`.
+        """
+        vk_low = (voice_key or "").split(" — ", 1)[0].strip().lower()
+        if vk_low in ("char_cortana", "rvc_cortana", "cortana", "joyeuse"):
+            from jarvis.voice.rvc_engine import find_cortana_piper_model
+
+            cp_path = find_cortana_piper_model()
+            if cp_path is not None:
+                from piper_tts import PiperVoice, SynthesisConfig
+                from piper_tts.voice import ESPEAK_DATA_DIR
+
+                c_path = Path(f"{cp_path}.json")
+                cache_key = str(cp_path)
+                p_voice = self._donor_piper_cache.get(cache_key)
+                if p_voice is None:
+                    p_voice = PiperVoice.load(
+                        str(cp_path),
+                        config_path=str(c_path if c_path.exists() else self.config_path),
+                        espeak_data_dir=_ensure_ascii_espeak_dir(ESPEAK_DATA_DIR, "piper-espeak-ng-data"),
+                    )
+                    self._donor_piper_cache[cache_key] = p_voice
+                speed = max(0.65, min(1.55, float(self.config.kokoro_speed or 1.02)))
+                syn_cfg = SynthesisConfig(length_scale=float(1.0 / speed), volume=1.0)
+                chunks: list[np.ndarray] = []
+                sr = int(p_voice.config.sample_rate)
+                for ch in p_voice.synthesize(cleaned_text, syn_config=syn_cfg):
+                    sr = int(ch.sample_rate)
+                    chunks.append(np.frombuffer(ch.audio_int16_bytes, dtype=np.int16))
+                if chunks:
+                    raw_f32 = np.concatenate(chunks).astype(np.float32) / 32768.0
+                    pcm = self._apply_fx_and_gain(raw_f32, sr, "char_cortana", rvc_native=True)
+                    return pcm, sr
+                return np.zeros(0, dtype=np.int16), sr
+
         pth_path, idx_path, prof = resolve_rvc_voice_files(voice_key)
         if pth_path is None or prof is None or not pth_path.exists():
             raise FileNotFoundError(f"No se encontró el modelo RVC v2 para '{voice_key}'.")

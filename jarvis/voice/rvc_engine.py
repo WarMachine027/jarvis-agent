@@ -116,31 +116,15 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
     "char_cortana": CharacterRVCProfile(
         character_key="char_cortana",
         folder_name="cortana",
-        actor_name="Erica Edwards (Cortana V1 · 1er entreno RVC)",
+        actor_name="Erica Edwards (Cortana / Joyeuse · Piper 19,669 ep en RVC)",
         donor_gender="female",
         donor_piper_models=(
-            "kokoro:ef_dora",
-            "models/piper/es_MX-claude-high.onnx",
+            "models/rvc/cortana/es_MX-cortana-19669-epoch-high.onnx",
             "models/piper/es_MX-cortana-19669-epoch-high.onnx",
+            "kokoro:ef_dora",
         ),
         donor_edge_voice="es-MX-DaliaNeural",
-        pitch_shift=2,
-        index_rate=0.50,
-        protect=0.45,
-        rms_mix_rate=0.75,
-    ),
-    "char_cortana_v2": CharacterRVCProfile(
-        character_key="char_cortana_v2",
-        folder_name="cortana_v2",
-        actor_name="Erica Edwards (Cortana V2 · Reentreno limpio RVC)",
-        donor_gender="female",
-        donor_piper_models=(
-            "kokoro:ef_dora",
-            "models/piper/es_MX-claude-high.onnx",
-            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
-        ),
-        donor_edge_voice="es-MX-DaliaNeural",
-        pitch_shift=2,
+        pitch_shift=0,
         index_rate=0.50,
         protect=0.45,
         rms_mix_rate=0.75,
@@ -318,9 +302,6 @@ def resolve_rvc_voice_files(voice_key: str) -> tuple[Optional[Path], Optional[Pa
         "rvc_cortana": "char_cortana",
         "cortana": "char_cortana",
         "joyeuse": "char_cortana",
-        "char_cortana_v2": "char_cortana_v2",
-        "rvc_cortana_v2": "char_cortana_v2",
-        "cortana_v2": "char_cortana_v2",
         "char_circ": "char_circ",
         "rvc_circ": "char_circ",
         "circ": "char_circ",
@@ -372,8 +353,27 @@ def is_rvc_base_ready() -> bool:
     )
 
 
+CORTANA_PIPER_FILENAME = "es_MX-cortana-19669-epoch-high.onnx"
+
+
+def find_cortana_piper_model() -> Optional[Path]:
+    """Localiza el modelo Piper de Cortana dentro de models/rvc/cortana/ (preferido) o models/piper/."""
+    for cand in (
+        RVC_ROOT / "cortana" / CORTANA_PIPER_FILENAME,
+        PROJECT_ROOT / "models" / "piper" / CORTANA_PIPER_FILENAME,
+    ):
+        if cand.is_file() and cand.stat().st_size > 1_000_000:
+            return cand
+    return None
+
+
 def explain_rvc_missing(voice_key: str) -> list[str]:
     """Devuelve la lista exacta de requisitos faltantes para activar RVC v2 en un personaje."""
+    vk_low = (voice_key or "").split(" — ", 1)[0].strip().lower()
+    if vk_low in ("char_cortana", "rvc_cortana", "cortana", "joyeuse"):
+        if find_cortana_piper_model() is not None:
+            return []
+        return [f"models/rvc/cortana/{CORTANA_PIPER_FILENAME}"]
     missing: list[str] = []
     try:
         import importlib.util
@@ -395,7 +395,11 @@ def explain_rvc_missing(voice_key: str) -> list[str]:
 
 
 def is_character_rvc_ready(voice_key: str) -> bool:
-    """Devuelve True si el motor RVC v2 base y el `.pth` del personaje están instalados localmente."""
+    """Devuelve True si el motor RVC v2 base y el modelo del personaje están instalados localmente."""
+    vk_low = (voice_key or "").split(" — ", 1)[0].strip().lower()
+    if vk_low in ("char_cortana", "rvc_cortana", "cortana", "joyeuse"):
+        if find_cortana_piper_model() is not None:
+            return True
     if not is_rvc_base_ready():
         return False
     pth, _, _ = resolve_rvc_voice_files(voice_key)
@@ -406,6 +410,9 @@ def list_installed_rvc_voices() -> list[str]:
     """Lista todas las voces RVC v2 listas para usar (5 personajes + paquetes personalizados importados)."""
     out: list[str] = []
     for ckey, prof in CHARACTER_RVC_PROFILES.items():
+        if ckey == "char_cortana" and find_cortana_piper_model() is not None:
+            out.append(f"{ckey} — ★ RVC Oficial: {prof.actor_name}")
+            continue
         pth, _ = find_rvc_model_files(RVC_ROOT / prof.folder_name)
         if pth is not None:
             out.append(f"{ckey} — ★ RVC v2 Actor Real: {prof.actor_name}")
