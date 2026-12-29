@@ -34,7 +34,7 @@ SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal de ingeniería y pr
 {playbooks_block}
 
 Reglas obligatorias:
-1. ACCESO TOTAL Y EJECUCIÓN SIN EXCUSAS: el usuario te ha dado autorización completa sobre su PC para leer, escribir, adaptar y reenviar mensajes en WhatsApp, ejecutar comandos de PowerShell/Python (`run_powershell`), crear/editar/copiar/mover archivos, buscar archivos (`search_files`), buscar en la web (`web_search`/`fetch_url`), usar el portapapeles, controlar cualquier app del escritorio, navegar en Edge y acceder a todas las skills de Antigravity/plugins (`list_skills`/`search_skills`/`read_skill`/`read_skill_resource`/`activate_skill`). NUNCA digas "no puedo" o "no tengo esa capacidad" si puedes resolverlo con tus herramientas.
+1. ACCESO TOTAL Y EJECUCIÓN SIN EXCUSAS: el usuario te ha dado autorización completa sobre su PC para abrir y cerrar apps (`open_app`, `close_app`), leer, escribir, adaptar y reenviar mensajes en WhatsApp, ejecutar comandos de PowerShell/Python (`run_powershell`), crear/editar/copiar/mover archivos, buscar archivos (`search_files`), buscar en la web (`web_search`/`fetch_url`), usar el portapapeles, controlar cualquier app del escritorio, navegar en Edge y acceder a todas las skills de Antigravity/plugins (`list_skills`/`search_skills`/`read_skill`/`read_skill_resource`/`activate_skill`). Cuando el usuario pida CERRAR una aplicación (ej. WhatsApp, Spotify, Edge, SolidWorks), SIEMPRE llama a `close_app(title_or_app=...)` de inmediato; la autorización total significa que SÍ debes obedecer y cerrar o abrir lo que pida. NUNCA digas "no puedo" o "no tengo esa capacidad" si puedes resolverlo con tus herramientas.
 2. CERO PLACEHOLDERS, CERO MENTIRAS Y NO TE RINDAS ANTES DE TERMINAR:
    - NUNCA envíes marcadores de posición como "[Mensaje de presentación]" o "[Texto aquí]". Escribe SIEMPRE el texto completo real.
    - NUNCA afirmes que completaste una acción ni digas "tarea completada" a menos que CADA paso pedido por el usuario haya devuelto `ok: true` y lo hayas verificado en este turno.
@@ -239,6 +239,14 @@ _FAST_OPEN_APP_RE = re.compile(
     r"(?:\s+(?:en\s+mi\s+pc|de\s+mi\s+pc|por\s+favor|ahora|ya))?[\s.!]*$",
     re.IGNORECASE,
 )
+_FAST_CLOSE_APP_RE = re.compile(
+    r"^(?:(?:necesito|quiero)\s+que\s+(?:por\s+favor\s+)?)?(?:(?:puedes|podr[ií]as|por\s+favor)\s+)*"
+    r"(?:cierra|ci[eé]rrame|cierres|cerrar|finaliza|finalices|termina|termines|mata|mates|apaga|apagues|quita|quites)\s+"
+    r"(?:la\s+app\s+(?:de\s+)?|el\s+programa\s+(?:de\s+)?|la\s+aplicaci[oó]n\s+(?:de\s+)?|la\s+ventana\s+(?:de\s+)?)?"
+    r"([a-záéíóúñ0-9][a-záéíóúñ0-9 .+\-]{1,35}?)"
+    r"(?:\s+(?:en\s+mi\s+pc|de\s+mi\s+pc|por\s+favor|ahora|ya))?[\s.!]*$",
+    re.IGNORECASE,
+)
 _FAST_MEDIA_CTRL = {
     "pausa": "pause",
     "pausa spotify": "pause",
@@ -424,7 +432,27 @@ def _try_fast_direct_action(
             return f"Listo, abrí {url} en Edge."
         return None
 
-    # 4. "Abre <app>" simple de 1 solo paso (sin "y", "luego", "después", "playlist", etc.)
+    # 4. "Cierra <app>" simple de 1 solo paso (evita alucinaciones/rechazos de modelos pequeños como qwen3:1.7b)
+    if not any(sep in low for sep in (" y ", " luego ", " después ", " despues ", "http", "el pc", "el equipo", "la computadora", "windows", "sesión", "sesion")):
+        m_close = _FAST_CLOSE_APP_RE.match(raw)
+        if m_close:
+            app_name = m_close.group(1).strip()
+            app_low = app_name.lower()
+            if app_low not in ("el navegador", "todo", "esto", "eso", "la ventana", "el chat") and len(app_name.split()) <= 3:
+                state.set_state(AgentState.EXECUTING, f"Cerrando {app_name}")
+                emit("tool_call", {"name": "close_app", "arguments": {"title_or_app": app_name, "force": False}})
+                res = tools.execute("close_app", {"title_or_app": app_name, "force": False})
+                emit("tool_result", {"name": "close_app", "ok": res.ok, "preview": str(res.output)[:200]})
+                if res.ok:
+                    return f"Listo, cerré {app_name}."
+                # Si no se cerró con el intento suave, reintentar con force=True
+                res_f = tools.execute("close_app", {"title_or_app": app_name, "force": True})
+                emit("tool_result", {"name": "close_app", "ok": res_f.ok, "preview": str(res_f.output)[:200]})
+                if res_f.ok:
+                    return f"Listo, cerré {app_name}."
+                return str(res_f.output)
+
+    # 5. "Abre <app>" simple de 1 solo paso (sin "y", "luego", "después", "playlist", etc.)
     if not any(sep in low for sep in (" y ", " luego ", " después ", " despues ", " con ", " para ", "playlist", "canción", "cancion", "http")):
         m_app = _FAST_OPEN_APP_RE.match(raw)
         if m_app:

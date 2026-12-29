@@ -81,6 +81,20 @@ QA_CATALOG: tuple[QAEntry, ...] = (
 
     # --- MODELOS E INFERENCIA ---
     QAEntry(
+        category="Voz y Clonación",
+        question="¿Cómo se acelera la transcripción de las wake words tras pasar Voice ID?",
+        answer=(
+            "El asistente ahora usa un **doble motor Whisper** opcional en `jarvis/voice/stt.py`:\n"
+            "• **Detección de wake word (`wake_model_size: \"tiny\"`):** una vez tu voz pasa el filtro biométrico (**Voice ID**, `~5 ms`), "
+            "el recorte corto se evalúa con `faster-whisper tiny` (sin timestamps, `temperature=0.0`, `beam_size=1`, `max_new_tokens=28`), "
+            "reduciendo la espera en CPU de **`~4.0 s` a solo `~0.4–0.9 s`**.\n"
+            "• **Transcripción de comandos (`model_size: \"small\"`):** cuando ya se activó la wake word, tu orden completa se sigue transcribiendo con el modelo principal (`small`) para mantener la máxima precisión en español.\n"
+            "• Si el modelo `tiny` aún no está descargado en `models/whisper/tiny/`, se usa automáticamente el modelo principal con los mismos parámetros rápidos."
+        ),
+        action_key="tab_voice",
+        action_label="Ir a pestaña Voz →",
+    ),
+    QAEntry(
         category="Modelos e Inferencia",
         question="¿El asistente recorre las 90+ herramientas en cada pregunta? ¿Cómo se priorizan para no perder tiempo?",
         answer=(

@@ -410,13 +410,19 @@ class WakeWordDetector:
                                 continue
                             # 2) Prompt minimalista (solo el nombre actual) para evitar que Whisper alucine alias como 'joyeuse'
                             prompt_kws = f"{self.assistant_name}."
-                            logger.info("Analizando audio (%.2f s) con Whisper para wake word...", len(clip) / float(self.voice_config.sample_rate))
-                            transcript = self.stt.transcribe_pcm(
+                            clip_sec = len(clip) / float(self.voice_config.sample_rate)
+                            logger.info(
+                                "Analizando audio (%.2f s) con Whisper (%s) para wake word...",
+                                clip_sec,
+                                self.stt.wake_model_label,
+                            )
+                            t_wake = time.monotonic()
+                            transcript = self.stt.transcribe_wake_pcm(
                                 clip,
                                 sample_rate=self.voice_config.sample_rate,
-                                fast=True,
                                 initial_prompt=prompt_kws,
                             )
+                            wake_ms = int((time.monotonic() - t_wake) * 1000)
                             cmd = extract_wake_command(transcript, effective_kws)
                             if cmd is not None:
                                 # Si el resto después de la wake word es solo otro alias/wake word (ej. 'cortana joyeuse'),
@@ -426,7 +432,8 @@ class WakeWordDetector:
                                 if cmd_norm and all(tok in kw_set for tok in cmd_norm.split()):
                                     cmd = ""
                                 logger.info(
-                                    "Wake word detectada en modo híbrido (escuché='%s', comando directo='%s')",
+                                    "Wake word detectada en %d ms (escuché='%s', comando directo='%s')",
+                                    wake_ms,
                                     (transcript or "").strip(),
                                     cmd,
                                 )
@@ -439,7 +446,8 @@ class WakeWordDetector:
                                 )
                             else:
                                 logger.info(
-                                    "Wake word no coincidió: escuché '%s' (esperadas: %s)",
+                                    "Wake word no coincidió en %d ms: escuché '%s' (esperadas: %s)",
+                                    wake_ms,
                                     (transcript or "").strip() or "(silencio/ruido)",
                                     ", ".join(effective_kws[:5]),
                                 )

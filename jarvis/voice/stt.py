@@ -34,6 +34,97 @@ class LocalSTT:
         self.download_root = str(download_root) if download_root else None
         self.assistant_name = (assistant_name or "Jarvis").strip()
         self._model: Optional[Any] = None
+        self._wake_model: Optional[Any] = None
+        self._wake_model_name: str = ""
+        self._wake_load_failed: bool = False
+
+    def load_wake(self) -> Optional[Any]:
+        """Carga un modelo ultraligero (ej. 'tiny') exclusivo para wake words; si no está disponible, usa el principal."""
+        wake_size = (getattr(self.config, "wake_model_size", "") or "").strip()
+        if not wake_size or wake_size == self.config.model_size:
+            self.load()
+            self._wake_model_name = self.config.model_size
+            return self._model
+        if self._wake_model is not None:
+            return self._wake_model
+        if self._wake_load_failed:
+            self.load()
+            self._wake_model_name = self.config.model_size
+            return self._model
+        t0 = time.monotonic()
+        from faster_whisper import WhisperModel
+        cpu_threads = min(8, os.cpu_count() or 4)
+        # 1) Buscar carpeta directa models/whisper/<wake_size>/model.bin (sin latencia de HF Hub)
+        local_dir = None
+        if self.download_root:
+            cand = Path(self.download_root) / wake_size
+            if (cand / "model.bin").exists():
+                local_dir = str(cand)
+        try:
+            self._wake_model = WhisperModel(
+                local_dir or wake_size,
+                device=self.config.device,
+                compute_type=self.config.compute_type,
+                cpu_threads=cpu_threads,
+                download_root=None if local_dir else self.download_root,
+                local_files_only=True,
+            )
+            self._wake_model_name = wake_size
+            logger.info("faster-whisper wake (%s) cargado localmente en %.2fs", wake_size, time.monotonic() - t0)
+            return self._wake_model
+        except Exception as exc:
+            logger.info("Modelo rápido wake '%s' no encontrado en caché local (%s); usando '%s'.", wake_size, exc, self.config.model_size)
+            self._wake_load_failed = True
+            self.load()
+            self._wake_model_name = self.config.model_size
+            return self._model
+
+    @property
+    def wake_model_label(self) -> str:
+        return self._wake_model_name or getattr(self.config, "wake_model_size", "") or self.config.model_size
+
+    def transcribe_wake_pcm(
+        self,
+        audio_int16: np.ndarray,
+        sample_rate: int = 16000,
+        initial_prompt: Optional[str] = None,
+    ) -> str:
+        """Transcripción ultrarrápida optimizada exclusivamente para clips cortos de wake word (1–3 s)."""
+        if audio_int16.size < int(sample_rate * 0.25):
+            return ""
+        model = self.load_wake()
+        assert model is not None
+        audio_f32 = audio_int16.astype(np.float32) / 32768.0
+        prompt = initial_prompt or f"{(self.assistant_name or 'Jarvis').strip()}."
+        segments, _info = model.transcribe(
+            audio_f32,
+            language=self.language,
+            beam_size=1,
+            best_of=1,
+            temperature=0.0,
+            vad_filter=False,
+            without_timestamps=True,
+            condition_on_previous_text=False,
+            initial_prompt=prompt,
+            max_new_tokens=28,
+        )
+        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        low = text.lower().strip(" .!¡¿?,")
+        hallucinations = (
+            "subtítulos por la comunidad de amara",
+            "subtitulos por la comunidad de amara",
+            "gracias por ver el video",
+            "gracias por ver este video",
+            "suscríbete al canal",
+            "suscribete al canal",
+            "suscríbase al canal",
+            "suscríbete",
+            "amara.org",
+        )
+        if any(h in low for h in hallucinations):
+            logger.debug("Descartada alucinación wake Whisper: '%s'", text)
+            return ""
+        return text
 
     def load(self) -> None:
         if self._model is not None:
