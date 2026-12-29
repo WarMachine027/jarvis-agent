@@ -541,6 +541,20 @@ class JarvisApplication:
             except Exception:
                 pass
 
+    def announce_phone_notification(self, sender: str, app_name: str, text: str) -> None:
+        """Lee en voz alta una notificación entrante del teléfono (OpenUltron #447) respetando silencio/pausa."""
+        if getattr(self.config.ui, "silent_mode", False) or self.state.is_paused:
+            return
+        if self.tts is None:
+            return
+        msg = f"Notificación de {app_name or 'tu teléfono'}: {sender or 'contacto'} dice: {text}"
+        self.echo_filter.remember_said(msg)
+        threading.Thread(
+            target=lambda: self.tts.speak(msg) if self.tts is not None else None,
+            name="JarvisPhoneNoticeTTS",
+            daemon=True,
+        ).start()
+
     def _voice_loop(self) -> None:
         """Bucle continuo 24/7 autorreparable: se recupera solo ante errores de audio, STT, TTS o red."""
         outer_err_count = 0
@@ -649,11 +663,35 @@ class JarvisApplication:
 
                         logger.info("Usuario dijo: %s", command_text)
                         self._emit_voice_transcript("user", command_text)
+                        stream_speaker = None
+                        can_stream_tts = (
+                            not getattr(self.config.ui, "silent_mode", False)
+                            and self.tts is not None
+                            and self.tts.config.engine in ("piper", "kokoro", "sapi")
+                        )
+                        if can_stream_tts:
+                            from jarvis.voice.tts import StreamingSentenceSpeaker
+
+                            stream_speaker = StreamingSentenceSpeaker(
+                                self.tts,
+                                on_spoken_chunk=lambda ch: self.echo_filter.remember_said(ch),
+                                on_speaking_start=lambda: self.state.set_state(AgentState.SPEAKING, "Respondiendo..."),
+                                is_cancelled=lambda: (
+                                    self.agent.cancel_event.is_set()
+                                    or self.state.is_paused
+                                    or self.state.should_stop
+                                ),
+                            )
                         try:
-                            reply = self.agent.run(command_text)
+                            reply = self.agent.run(
+                                command_text,
+                                on_event=stream_speaker.on_event if stream_speaker is not None else None,
+                            )
                         finally:
                             self.pilot_monitor.end_desktop_run()
                         if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
+                            if stream_speaker is not None:
+                                stream_speaker.abort()
                             logger.info("Respuesta descartada porque el usuario canceló o pausó la escucha.")
                             consec_errs = 0
                             continue
@@ -662,13 +700,19 @@ class JarvisApplication:
                             self._emit_voice_transcript("bot", reply)
                             self.echo_filter.remember_said(reply)
                             self._maybe_reload_live_config()
+                            already_spoken = (
+                                stream_speaker.finish(reply) if stream_speaker is not None else False
+                            )
                             if (
-                                not getattr(self.config.ui, "silent_mode", False)
+                                not already_spoken
+                                and not getattr(self.config.ui, "silent_mode", False)
                                 and not self.agent.cancel_event.is_set()
                                 and not self.state.is_paused
                             ):
                                 self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
                                 self.tts.speak(reply)
+                        elif stream_speaker is not None:
+                            stream_speaker.abort()
 
                         if self._pending_vram_unload:
                             self._pending_vram_unload = False
@@ -796,6 +840,9 @@ class JarvisApplication:
         self.browser.close()
         if self.tray:
             self.tray.stop()
+        # OpenJarvis #1469: esperar a que terminen escrituras pendientes de memoria para no perder hechos del último turno
+        if hasattr(self, "memory") and self.memory is not None:
+            self.memory.flush(timeout_sec=30.0)
 
     def run_voice_tray(self, use_tray: bool = True) -> None:
         log_path = setup_logging(self.config, verbose_console=not use_tray)

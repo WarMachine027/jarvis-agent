@@ -9,6 +9,7 @@ Mejoras de precisión visual y seguridad:
 
 from __future__ import annotations
 
+import hashlib
 import difflib
 import logging
 import re
@@ -33,6 +34,51 @@ logger = logging.getLogger(__name__)
 
 pyautogui.FAILSAFE = False
 pyautogui.PAUSE = 0.08
+
+# --- Pilot Reliability (#494 OpenUltron): Caché OCR por hash perceptual + límite de reintentos en pantalla sin cambios ---
+_OCR_CACHE: dict[str, tuple[float, str]] = {}
+_OCR_CACHE_TTL_SEC = 45.0
+_OCR_CACHE_MAX = 16
+_CLICK_RETRY_STATE: dict[str, int] = {}
+_LAST_SCREEN_HASH: str = ""
+_MAX_SAME_TARGET_RETRIES = 3
+
+
+def _compute_image_hash(img: Image.Image) -> str:
+    """Hash rápido (64×36 escala de grises) para detectar si la pantalla realmente cambió (~0.4 ms)."""
+    small = img.convert("L").resize((64, 36), Image.Resampling.BILINEAR)
+    return hashlib.blake2b(small.tobytes(), digest_size=12).hexdigest()
+
+
+def _quick_monitor_hash(monitor: int = 1) -> str:
+    try:
+        with mss.mss() as sct:
+            idx = int(monitor if monitor is not None else 1)
+            if idx < 0 or idx >= len(sct.monitors):
+                idx = min(max(1, idx), len(sct.monitors) - 1)
+            raw = sct.grab(sct.monitors[idx])
+            im = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+            return _compute_image_hash(im)
+    except Exception:
+        return ""
+
+
+def _check_click_retry_guard(target_key: str, screen_hash: str) -> tuple[bool, int]:
+    """Permite varios clics si la pantalla cambia; bloquea bucles idénticos (>3) en pantalla sin cambios."""
+    global _LAST_SCREEN_HASH
+    if screen_hash and screen_hash != _LAST_SCREEN_HASH:
+        _CLICK_RETRY_STATE.clear()
+        _LAST_SCREEN_HASH = screen_hash
+    sig = f"{_norm(target_key)}@{screen_hash}"
+    count = _CLICK_RETRY_STATE.get(sig, 0) + 1
+    _CLICK_RETRY_STATE[sig] = count
+    return count <= _MAX_SAME_TARGET_RETRIES, count
+
+
+def reset_pilot_action_caches() -> None:
+    """Limpia cachés de OCR y contadores de reintento (útil entre turnos/tests)."""
+    _OCR_CACHE.clear()
+    _CLICK_RETRY_STATE.clear()
 
 
 def _norm(text: str) -> str:
@@ -160,14 +206,25 @@ def desktop_inspect_window(title_or_app: str = "", max_controls: int = 55) -> To
             except Exception:
                 continue
 
-        return ToolResult(
-            ok=True,
-            output={
-                "window_title": target_win.window_text(),
-                "controls_found": len(controls),
-                "controls": controls,
-            },
-        )
+        # Si UI Automation no expuso controles (ej. menús dibujados en Canvas/juegos), usar OCR local cacheado (#494)
+        ocr_fallback = ""
+        if len(controls) == 0:
+            try:
+                ocr_res = desktop_read_screen_ocr(window_title=title_or_app, monitor=1)
+                if ocr_res.ok and isinstance(ocr_res.output, dict):
+                    ocr_fallback = str(ocr_res.output.get("ocr_text") or "")
+            except Exception:
+                ocr_fallback = ""
+
+        payload: dict[str, Any] = {
+            "window_title": target_win.window_text(),
+            "controls_found": len(controls),
+            "controls": controls,
+        }
+        if ocr_fallback:
+            payload["ocr_fallback_text"] = ocr_fallback[:2500]
+            payload["note"] = "La ventana no expone controles UIA (menú dibujado/juego); se añadió texto por OCR local."
+        return ToolResult(ok=True, output=payload)
     except Exception as exc:
         logger.exception("Error inspeccionando UI de ventana")
         return ToolResult(ok=False, output=f"Error al inspeccionar ventana: {exc}")
@@ -342,14 +399,102 @@ Write-Output ($lines -join "`n")
         return ""
 
 
+def _run_windows_ocr_boxes(image_path: Path, max_lines: int = 80) -> list[dict[str, Any]]:
+    """Extrae líneas y sus cajas de píxeles reales (x, y, w, h) vía WinRT OCR local para menús dibujados/juegos."""
+    import json
+    import subprocess
+
+    escaped_path = str(image_path).replace("'", "''")
+    ps_script = f"""
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Storage.Streams.IRandomAccessStream, Windows.Storage.Streams, ContentType=WindowsRuntime]
+$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+}})[0]
+function Await($op, $type) {{
+    $netTask = $asTaskGeneric.MakeGenericMethod($type).Invoke($null, @($op))
+    $netTask.Wait(-1) | Out-Null
+    return $netTask.Result
+}}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{escaped_path}')) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$items = @()
+foreach ($ln in $result.Lines) {{
+    if (-not $ln.Words -or $ln.Words.Count -eq 0) {{ continue }}
+    $x1 = 99999; $y1 = 99999; $x2 = 0; $y2 = 0
+    foreach ($wd in $ln.Words) {{
+        $r = $wd.BoundingRect
+        if ($r.X -lt $x1) {{ $x1 = $r.X }}
+        if ($r.Y -lt $y1) {{ $y1 = $r.Y }}
+        if (($r.X + $r.Width) -gt $x2) {{ $x2 = $r.X + $r.Width }}
+        if (($r.Y + $r.Height) -gt $y2) {{ $y2 = $r.Y + $r.Height }}
+    }}
+    $items += [PSCustomObject]@{{ text = $ln.Text; x = [int]$x1; y = [int]$y1; w = [int]($x2 - $x1); h = [int]($y2 - $y1) }}
+}}
+ConvertTo-Json -InputObject $items -Compress
+"""
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=0x08000000,
+        )
+        raw = (proc.stdout or "").strip()
+        if not raw:
+            return []
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        return [it for it in (parsed or [])[:max_lines] if isinstance(it, dict) and it.get("text")]
+    except Exception as exc:
+        logger.debug("Windows OCR boxes falló: %s", exc)
+        return []
+
+
 def desktop_read_screen_ocr(window_title: str = "", monitor: int = 1) -> ToolResult:
-    """Lee TODO el texto visible en el monitor indicado (1 = principal, 2 = segundo monitor) usando OCR nativo de Windows 11 + captura limpia."""
+    """Lee TODO el texto visible en el monitor indicado usando OCR nativo de Windows 11 con caché por hash de pantalla (#494)."""
     res = desktop_screenshot(window_title=window_title, show_grid=False, monitor=monitor)
     if not res.ok or not res.image_path:
         return res
-    ocr_text = _run_windows_ocr(Path(res.image_path))
+    img_path = Path(res.image_path)
+    img_hash = ""
+    try:
+        with Image.open(img_path) as im:
+            img_hash = _compute_image_hash(im)
+    except Exception:
+        img_hash = ""
+    cache_key = f"{int(monitor)}:{_norm(window_title)}:{img_hash}" if img_hash else ""
+    now_m = time.monotonic()
+    ocr_cached = False
+    ocr_text = ""
+    if cache_key and cache_key in _OCR_CACHE:
+        ts, cached_txt = _OCR_CACHE[cache_key]
+        if (now_m - ts) <= _OCR_CACHE_TTL_SEC:
+            ocr_text = cached_txt
+            ocr_cached = True
+    if not ocr_cached:
+        ocr_text = _run_windows_ocr(img_path)
+        if cache_key:
+            if len(_OCR_CACHE) >= _OCR_CACHE_MAX:
+                oldest = min(_OCR_CACHE.items(), key=lambda kv: kv[1][0])[0]
+                _OCR_CACHE.pop(oldest, None)
+            _OCR_CACHE[cache_key] = (now_m, ocr_text)
     data = dict(res.output) if isinstance(res.output, dict) else {"message": str(res.output)}
     data["ocr_text"] = ocr_text or "(No se detectó texto con OCR; lee la imagen adjunta directamente.)"
+    data["ocr_cached"] = ocr_cached
+    data["screen_hash"] = img_hash
     data["note"] = "Tienes el texto literal extraído por OCR local (`ocr_text`) y además la captura limpia adjunta."
     return ToolResult(
         ok=True,
@@ -476,19 +621,53 @@ def desktop_click_ui(
             except Exception:
                 continue
 
+        used_source = "uia"
+        if best_match is None and not on_desktop:
+            # Respaldo local para menús dibujados/juegos/canvas (#494): buscar etiqueta visible vía OCR con BoundingRect
+            try:
+                shot = desktop_screenshot(window_title=window_title, show_grid=False, monitor=1)
+                if shot.ok and shot.image_path and isinstance(shot.output, dict):
+                    s_res = shot.output.get("screen_resolution") or {}
+                    mon_org = shot.output.get("monitor_origin") or {"left": 0, "top": 0}
+                    with Image.open(shot.image_path) as im_s:
+                        sx = float(s_res.get("width") or im_s.width) / max(1.0, float(im_s.width))
+                        sy = float(s_res.get("height") or im_s.height) / max(1.0, float(im_s.height))
+                    boxes = _run_windows_ocr_boxes(Path(shot.image_path))
+                    for b in boxes:
+                        sc = _fuzzy_ui_score(q, str(b.get("text", "")))
+                        if sc < 0.68:
+                            continue
+                        cx = int(mon_org.get("left", 0) + (float(b["x"]) + float(b["w"]) / 2.0) * sx)
+                        cy = int(mon_org.get("top", 0) + (float(b["y"]) + float(b["h"]) / 2.0) * sy)
+                        if best_match is None or sc > best_match[0]:
+                            best_match = (sc, str(b["text"]), cx, cy)
+                            used_source = "ocr"
+            except Exception as exc_ocr:
+                logger.debug("Fallback OCR en desktop_click_ui falló: %s", exc_ocr)
+
         if best_match is None:
             return ToolResult(
                 ok=False,
-                output=f"No encontré en la interfaz ningún botón o ícono similar a '{q}'. Usa desktop_screenshot para inspeccionarlo visualmente.",
+                output=f"No encontré en la interfaz ni por OCR ningún botón o ícono similar a '{q}'. Usa desktop_screenshot para inspeccionarlo visualmente.",
             )
 
         sc, matched_name, cx, cy = best_match
+        scr_hash = _quick_monitor_hash(1)
+        allowed, attempt_n = _check_click_retry_guard(f"{window_title}:{matched_name}", scr_hash)
+        if not allowed:
+            return ToolResult(
+                ok=False,
+                output=(
+                    f"Límite de seguridad Pilot (#494): ya intentaste pulsar '{matched_name}' {attempt_n - 1} veces "
+                    "sin que la pantalla cambiara. Prueba otra estrategia o pide ayuda al usuario."
+                ),
+            )
         clicks = 2 if double_click else 1
         smooth_move_cursor(cx, cy, duration=0.18)
         pyautogui.click(x=cx, y=cy, clicks=clicks, interval=0.1, button="left")
         return ToolResult(
             ok=True,
-            output=f"{'Doble clic' if double_click else 'Clic'} realizado sobre '{matched_name}' en ({cx}, {cy}) [coincidencia {sc:.2f}].",
+            output=f"{'Doble clic' if double_click else 'Clic'} realizado sobre '{matched_name}' en ({cx}, {cy}) [fuente={used_source}, coincidencia={sc:.2f}].",
         )
     except Exception as exc:
         return ToolResult(ok=False, output=f"Error al buscar y pulsar '{q}' en la UI: {exc}")

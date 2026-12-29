@@ -56,6 +56,26 @@ DEFAULT_SCHEDULES: list[ScheduledTask] = [
 ]
 
 
+def validate_trigger(trigger: str) -> tuple[bool, str]:
+    """Valida que el trigger sea sintáctica y lógicamente válido (OpenUltron #526)."""
+    trig = (trigger or "").strip().lower()
+    if not trig:
+        return False, "Trigger vacío."
+    m_daily = re.match(r"^daily:(\d{1,2}):(\d{2})$", trig)
+    if m_daily:
+        hh, mm = int(m_daily.group(1)), int(m_daily.group(2))
+        if 0 <= hh <= 23 and 0 <= mm <= 59:
+            return True, ""
+        return False, f"Hora inválida en trigger diario '{trigger}' (usa HH:MM 00:00-23:59)."
+    m_int = re.match(r"^interval:(-?\d+)m$", trig)
+    if m_int:
+        minutes = int(m_int.group(1))
+        if 1 <= minutes <= 10080:  # 1 min a 7 días
+            return True, ""
+        return False, f"Intervalo inválido '{trigger}' (debe estar entre 1m y 10080m)."
+    return False, f"Formato de trigger no soportado: '{trigger}' (usa 'daily:HH:MM' o 'interval:Nm')."
+
+
 def load_schedules() -> list[ScheduledTask]:
     if not SCHEDULES_FILE.exists():
         save_schedules(DEFAULT_SCHEDULES)
@@ -63,20 +83,30 @@ def load_schedules() -> list[ScheduledTask]:
     try:
         raw = json.loads(SCHEDULES_FILE.read_text(encoding="utf-8"))
         out: list[ScheduledTask] = []
+        auto_paused = False
         for it in raw if isinstance(raw, list) else []:
             if not isinstance(it, dict) or not it.get("name"):
                 continue
+            trig = str(it.get("trigger") or "").strip()
+            enabled = bool(it.get("enabled", False))
+            ok_trig, reason = validate_trigger(trig)
+            if not ok_trig and enabled:
+                logger.warning("Auto-pausando tarea programada inválida '%s': %s", it.get("name"), reason)
+                enabled = False
+                auto_paused = True
             out.append(
                 ScheduledTask(
                     id=str(it.get("id") or re.sub(r"\W+", "_", it["name"].lower())).strip("_") or "tarea",
                     name=str(it["name"]).strip(),
-                    trigger=str(it.get("trigger") or "daily:09:00").strip(),
+                    trigger=trig or "daily:09:00",
                     action=str(it.get("action") or "health_check").strip(),
                     days=[str(d).lower()[:3] for d in (it.get("days") or list(_DAY_MAP.values()))],
-                    enabled=bool(it.get("enabled", False)),
+                    enabled=enabled,
                     last_run_iso=str(it.get("last_run_iso") or ""),
                 )
             )
+        if auto_paused:
+            save_schedules(out)
         return out
     except Exception as exc:
         logger.warning("No se pudo leer schedules.json: %s", exc)
@@ -84,16 +114,23 @@ def load_schedules() -> list[ScheduledTask]:
 
 
 def save_schedules(tasks: list[ScheduledTask]) -> None:
+    import os
+
     SCHEDULES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SCHEDULES_FILE.write_text(
+    tmp = SCHEDULES_FILE.with_suffix(".json.tmp")
+    tmp.write_text(
         json.dumps([asdict(t) for t in tasks], ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    os.replace(tmp, SCHEDULES_FILE)
 
 
 def is_task_due(task: ScheduledTask, now: datetime) -> bool:
     """Evalúa de forma determinista si `task` debe dispararse en el instante `now`."""
     if not task.enabled:
+        return False
+    ok_trig, _ = validate_trigger(task.trigger)
+    if not ok_trig:
         return False
     trig = (task.trigger or "").strip().lower()
     last_dt: Optional[datetime] = None
@@ -107,8 +144,6 @@ def is_task_due(task: ScheduledTask, now: datetime) -> bool:
     m_daily = re.match(r"^daily:(\d{1,2}):(\d{2})$", trig)
     if m_daily:
         hh, mm = int(m_daily.group(1)), int(m_daily.group(2))
-        if not (0 <= hh <= 23 and 0 <= mm <= 59):
-            return False
         day_code = _DAY_MAP[now.weekday()]
         if task.days and day_code not in {d.lower()[:3] for d in task.days}:
             return False
@@ -121,7 +156,7 @@ def is_task_due(task: ScheduledTask, now: datetime) -> bool:
     # Disparo por intervalo en minutos
     m_int = re.match(r"^interval:(\d+)m$", trig)
     if m_int:
-        minutes = max(1, int(m_int.group(1)))
+        minutes = int(m_int.group(1))
         if last_dt is None:
             return True
         elapsed = (now - last_dt).total_seconds()
@@ -153,23 +188,26 @@ class BackgroundScheduler:
         self._thread = None
 
     def check_once(self, now: Optional[datetime] = None) -> list[str]:
-        """Revisa una vez todas las tareas y dispara las pendientes (útil para tests y loop)."""
+        """Revisa una vez todas las tareas y revalida cada una antes de despachar (OpenUltron #527)."""
         ts = now or datetime.now()
         tasks = load_schedules()
+        due_ids = [t.id for t in tasks if is_task_due(t, ts)]
         fired: list[str] = []
-        changed = False
-        for t in tasks:
-            if is_task_due(t, ts):
-                t.last_run_iso = ts.isoformat(timespec="seconds")
-                changed = True
-                fired.append(t.id)
-                try:
-                    logger.info("Ejecutando tarea programada: %s (%s)", t.name, t.action)
-                    self.on_execute(t)
-                except Exception:
-                    logger.exception("Error ejecutando tarea programada '%s'", t.name)
-        if changed:
-            save_schedules(tasks)
+        for tid in due_ids:
+            # Rechequear estado real en disco justo antes de despachar (pudo deshabilitarse o borrarse)
+            fresh_tasks = load_schedules()
+            target = next((ft for ft in fresh_tasks if ft.id == tid), None)
+            if target is None or not is_task_due(target, ts):
+                logger.info("Tarea programada '%s' omitida tras revalidación previa al despacho.", tid)
+                continue
+            target.last_run_iso = ts.isoformat(timespec="seconds")
+            save_schedules(fresh_tasks)
+            fired.append(target.id)
+            try:
+                logger.info("Ejecutando tarea programada: %s (%s)", target.name, target.action)
+                self.on_execute(target)
+            except Exception:
+                logger.exception("Error ejecutando tarea programada '%s'", target.name)
         return fired
 
     def _loop(self) -> None:

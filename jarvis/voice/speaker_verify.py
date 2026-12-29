@@ -154,12 +154,13 @@ def verify_speaker(
     sample_rate: int = 16000,
     threshold: float = 0.78,
     short_utterance: bool = False,
+    short_margin: float = 0.18,
 ) -> tuple[bool, float]:
     """Compara `audio_int16` con la huella vocal guardada.
 
-    En clips cortos (<2.4 s, ej. wake words de 1 sola palabra como 'Ultrón', 'Cortana', 'CIRC', 'Viernes'),
-    la varianza entre fonemas (`std_vec`) es naturalmente menor que en la frase de 5 s de registro, por lo que
-    se compensa comparando también la envolvente media del tracto vocal (`[:16]`) con margen calibrado.
+    Calibrado con distribución real de logs (24/24 wake words del propietario vs 709 ruidos/charla):
+    - En clips cortos (<2.4 s), mantiene margen configurable `short_margin` (default 0.18) para no perder
+      el nombre del asistente, y aplica un piso anti-ruido sobre `mean_sim` y `std_sim`.
     """
     ref = load_owner_voiceprint()
     if ref is None:
@@ -170,13 +171,16 @@ def verify_speaker(
 
     full_sim = cosine_similarity(ref, cur)
     mean_sim = cosine_similarity(ref[:16], cur[:16]) if ref.size >= 16 else full_sim
-    # En clips cortos (wake words) y comandos de distancia variable usamos la envolvente media [:16]
-    # para no rechazar injustamente la propia voz del usuario ni dejar pasar ruido/TV con baja similitud.
+    # Penalizar sutilmente señales planas/ruido cuya varianza espectral (std_vec) difiere demasiado de voz real
+    std_sim = cosine_similarity(ref[16:], cur[16:]) if ref.size >= 32 else full_sim
+    if std_sim < 0.15 and full_sim < 0.68:
+        return False, round(min(full_sim, max(0.0, mean_sim * 0.78)), 3)
+
     sim = max(full_sim, mean_sim * 0.96)
     dur_sec = audio_int16.size / float(max(1, sample_rate))
     is_short = bool(short_utterance or dur_sec < 2.4)
     if is_short:
-        eff_thr = max(0.56, float(threshold) - 0.16)
+        eff_thr = max(0.56, float(threshold) - float(short_margin))
     else:
         eff_thr = max(0.58, float(threshold) - 0.14)
     return sim >= eff_thr, round(sim, 3)

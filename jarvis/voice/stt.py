@@ -138,13 +138,18 @@ class LocalSTT:
             self.config.compute_type,
         )
         cpu_threads = min(8, os.cpu_count() or 4)
+        local_dir = None
+        if self.download_root:
+            cand = Path(self.download_root) / self.config.model_size
+            if (cand / "model.bin").exists():
+                local_dir = str(cand)
         def _init_model(dev: str, ctype: str, local_only: bool) -> Any:
             return WhisperModel(
-                self.config.model_size,
+                local_dir or self.config.model_size,
                 device=dev,
                 compute_type=ctype,
                 cpu_threads=cpu_threads,
-                download_root=self.download_root,
+                download_root=None if local_dir else self.download_root,
                 local_files_only=local_only,
             )
         try:

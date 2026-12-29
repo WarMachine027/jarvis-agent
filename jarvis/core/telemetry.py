@@ -126,22 +126,43 @@ def record_trace(
 
 
 def load_traces(limit: int = MAX_TRACES) -> list[dict[str, Any]]:
+    """Carga trazas saltando líneas truncadas/corruptas y preservando orden estable en empates de timestamp (#525)."""
     if not TRACES_FILE.exists():
         return []
     try:
         lines = TRACES_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
-        out: list[dict[str, Any]] = []
-        for ln in reversed(lines[-limit:]):
+        parsed: list[tuple[str, int, dict[str, Any]]] = []
+        for idx, ln in enumerate(lines[-max(1, limit * 2) :]):
             ln = ln.strip()
             if not ln:
                 continue
             try:
-                out.append(json.loads(ln))
+                obj = json.loads(ln)
             except Exception:
                 continue
-        return out
+            if not isinstance(obj, dict):
+                continue
+            parsed.append((str(obj.get("ts") or ""), idx, obj))
+        # Orden estable descendente por (timestamp, índice original) para no perder mensajes simultáneos
+        parsed.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [it[2] for it in parsed[:limit]]
     except Exception:
         return []
+
+
+def compact_traces_file(max_keep: int = MAX_TRACES) -> None:
+    """Compacta traces.jsonl de forma atómica eliminando líneas corruptas y exceso antiguo."""
+    import os
+
+    if not TRACES_FILE.exists():
+        return
+    try:
+        rows = list(reversed(load_traces(limit=max_keep)))
+        tmp = TRACES_FILE.with_suffix(".jsonl.tmp")
+        tmp.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + ("\n" if rows else ""), encoding="utf-8")
+        os.replace(tmp, TRACES_FILE)
+    except Exception:
+        pass
 
 
 def get_telemetry_summary(limit: int = MAX_TRACES) -> dict[str, Any]:

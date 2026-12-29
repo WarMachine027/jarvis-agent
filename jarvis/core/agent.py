@@ -232,6 +232,16 @@ def _select_relevant_tool_schemas(
     if len(selected) <= 4:
         selected.update({"web_search", "list_recent_files", "close_app", "desktop_read_screen_ocr", "remember_fact", "save_app_playbook"})
 
+    # Aprendizaje local desde trazas (OpenJarvis learning/): añadir hasta 3 herramientas con éxito histórico probado
+    try:
+        from jarvis.core.learning import suggest_tools_for_query
+
+        avail = {s.get("function", {}).get("name") for s in all_schemas if s.get("function", {}).get("name")}
+        for t_learned in suggest_tools_for_query(user_text, avail, max_extra=3):
+            selected.add(t_learned)
+    except Exception:
+        pass
+
     filtered = [s for s in all_schemas if s.get("function", {}).get("name") in selected]
     return filtered or all_schemas[:10]
 
@@ -241,27 +251,6 @@ _FAST_SPOTIFY_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _FAST_PLAIN_URL_RE = re.compile(r"^\s*(https?://\S+)\s*$", re.IGNORECASE)
-_FAST_PREFIX_RE = (
-    r"^(?:(?:ok|okay|vale|bueno|listo|perfecto|genial|gracias|muchas\s+gracias|entonces|ahora|pues|oye|hey|"
-    r"por\s+el\s+momento\s+solo|por\s+ahora|solo|solamente)[\s,.;:!¡]*)*"
-    r"(?:(?:necesito|quiero)\s+que\s+(?:por\s+favor\s+)?)?(?:(?:puedes|podr[ií]as|por\s+favor)\s+)*"
-)
-_FAST_OPEN_APP_RE = re.compile(
-    _FAST_PREFIX_RE
-    + r"(?:abre|abres|abras|abrir|inicia|iniciar|lanza|lanzar|ejecuta|ejecutar)\s+"
-    r"(?:la\s+app\s+(?:de\s+)?|el\s+programa\s+(?:de\s+)?|la\s+aplicaci[oó]n\s+(?:de\s+)?)?"
-    r"([a-záéíóúñ0-9][a-záéíóúñ0-9 .+\-]{1,35}?)"
-    r"(?:\s+(?:en\s+mi\s+pc|de\s+mi\s+pc|por\s+favor|ahora|ya))?[\s.!]*$",
-    re.IGNORECASE,
-)
-_FAST_CLOSE_APP_RE = re.compile(
-    _FAST_PREFIX_RE
-    + r"(?:cierra|ci[eé]rrame|cierres|cerrar|finaliza|finalices|termina|termines|mata|mates|apaga|apagues|quita|quites)\s+"
-    r"(?:la\s+app\s+(?:de\s+)?|el\s+programa\s+(?:de\s+)?|la\s+aplicaci[oó]n\s+(?:de\s+)?|la\s+ventana\s+(?:de\s+)?)?"
-    r"([a-záéíóúñ0-9][a-záéíóúñ0-9 .+\-]{1,35}?)"
-    r"(?:\s+(?:en\s+mi\s+pc|de\s+mi\s+pc|por\s+favor|ahora|ya))?[\s.!]*$",
-    re.IGNORECASE,
-)
 _FAST_MEDIA_CTRL = {
     "pausa": "pause",
     "pausa spotify": "pause",
@@ -988,6 +977,14 @@ class JarvisAgent:
                     fast_path=False,
                     query_preview=history_user_text,
                 )
+            if tools_used_names:
+                def _refresh_learning() -> None:
+                    try:
+                        from jarvis.core.learning import rebuild_learning_state
+                        rebuild_learning_state()
+                    except Exception:
+                        pass
+                threading.Thread(target=_refresh_learning, name="JarvisLearningUpdate", daemon=True).start()
             # Garantizar que el estado (y el audio ThinkingHeartbeat) siempre se detengan al terminar o fallar
             if not self.state.should_stop and self.state.state in (AgentState.THINKING, AgentState.EXECUTING):
                 next_state = AgentState.PAUSED if self.state.is_paused else AgentState.LISTENING

@@ -16,6 +16,11 @@ class LLMConfig(BaseModel):
     model: str = "gemma4:e4b"
     num_ctx: int = 12288
     temperature: float = 0.15
+    top_p: Optional[float] = 0.90
+    top_k: Optional[int] = 40
+    min_p: Optional[float] = None
+    repeat_penalty: Optional[float] = 1.08
+    stop: list[str] = Field(default_factory=list)
     think: bool = True
     num_predict: int = 1024
     max_agent_steps: int = 10
@@ -89,6 +94,7 @@ class TTSConfig(BaseModel):
 class SpeakerIDConfig(BaseModel):
     enabled: bool = False
     threshold: float = 0.78
+    short_margin: float = 0.18  # Margen calibrado con logs reales para clips cortos (<2.4 s)
 
 
 class VoiceConfig(BaseModel):

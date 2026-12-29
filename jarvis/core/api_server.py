@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Optional
 from urllib.parse import parse_qs, urlparse
 
 from jarvis.core.engine import is_local_url
-from jarvis.core.phone_link import render_mobile_hud_html, verify_phone_key
+from jarvis.core.phone_link import PHONE_NOTIFICATIONS, render_mobile_hud_html, verify_phone_key
 from jarvis.core.redact import redact_secrets
 from jarvis.core.studio_api import StudioController
 from jarvis.core.telemetry import get_telemetry_summary
@@ -236,6 +236,9 @@ class LocalOpenAIAPIServer:
                         return
                     self._send_json(404, {"error": {"message": f"Ruta studio no encontrada: {path}"}})
                     return
+                if path == "/api/phone/notifications":
+                    self._send_json(200, {"ok": True, "notifications": PHONE_NOTIFICATIONS.list_pending()})
+                    return
                 if path == "/v1/models":
                     now = int(time.time())
                     models = [
@@ -287,6 +290,51 @@ class LocalOpenAIAPIServer:
                         self._send_json(200, {"ok": True, "path": p_out})
                         return
                     self._send_json(404, {"error": {"message": f"Ruta studio no encontrada: {path}"}})
+                    return
+                if path in ("/api/phone/notification", "/api/phone/notification/reply"):
+                    if not self._check_auth():
+                        return
+                    try:
+                        length = int(self.headers.get("Content-Length") or "0")
+                        body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length > 0 else {}
+                    except Exception as exc:
+                        self._send_json(400, {"error": {"message": f"JSON inválido: {exc}"}})
+                        return
+                    if path == "/api/phone/notification":
+                        notice = PHONE_NOTIFICATIONS.push(
+                            app=str(body.get("app") or "Teléfono"),
+                            sender=str(body.get("sender") or ""),
+                            text=str(body.get("text") or ""),
+                        )
+                        if not notice.sensitive_hidden and notice.text and hasattr(parent.app, "announce_phone_notification"):
+                            parent.app.announce_phone_notification(notice.sender, notice.app, notice.text)
+                        self._send_json(
+                            200,
+                            {
+                                "ok": True,
+                                "id": notice.id,
+                                "sensitive_hidden": notice.sensitive_hidden,
+                                "message": (
+                                    "Android ocultó el contenido sensible de esta notificación; no se leyó en voz alta."
+                                    if notice.sensitive_hidden
+                                    else "Notificación recibida."
+                                ),
+                            },
+                        )
+                        return
+                    nid = str(body.get("id") or "")
+                    if "approved" in body:
+                        updated = PHONE_NOTIFICATIONS.confirm_reply(nid, bool(body.get("approved")))
+                        if updated is None:
+                            self._send_json(404, {"error": {"message": "Notificación no encontrada."}})
+                            return
+                        self._send_json(200, {"ok": True, "confirmed": updated.confirmed, "reply": updated.pending_reply})
+                        return
+                    staged = PHONE_NOTIFICATIONS.stage_reply(nid, str(body.get("reply") or ""))
+                    if staged is None:
+                        self._send_json(404, {"error": {"message": "Notificación no encontrada o sensible."}})
+                        return
+                    self._send_json(200, {"ok": True, "id": staged.id, "pending_reply": staged.pending_reply, "needs_confirmation": True})
                     return
                 if path != "/v1/chat/completions":
                     self._send_json(404, {"error": {"message": f"Ruta no encontrada: {path}"}})

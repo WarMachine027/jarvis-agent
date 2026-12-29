@@ -11,14 +11,98 @@ from __future__ import annotations
 
 import hmac
 import html
+import re
 import secrets
 import socket
+import threading
+import time
+from collections import deque
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
 from jarvis.config import PROJECT_ROOT
 
 PHONE_KEY_FILE = PROJECT_ROOT / "data" / "phone_pair.key"
+
+# Filtros de privacidad Android 15+ (OpenUltron #447): jamás leer en voz alta un placeholder de contenido oculto
+_SENSITIVE_PLACEHOLDERS = (
+    "sensitive notification content hidden",
+    "contenido de notificación sensible oculto",
+    "contenido de notificacion sensible oculto",
+    "contenido sensible oculto",
+    "hidden content",
+    "mensaje oculto",
+    "notification content hidden",
+)
+
+
+@dataclass
+class PhoneNotification:
+    id: str
+    app: str
+    sender: str
+    text: str
+    ts: float
+    sensitive_hidden: bool = False
+    pending_reply: str = ""
+    confirmed: bool = False
+
+
+class PhoneNotificationQueue:
+    """Cola local efímera en memoria para notificaciones del teléfono con respuesta tras confirmación ('sí')."""
+
+    def __init__(self, max_items: int = 30) -> None:
+        self._items: deque[PhoneNotification] = deque(maxlen=max_items)
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def is_sensitive_placeholder(text: str) -> bool:
+        low = re.sub(r"\s+", " ", (text or "").strip().lower())
+        return any(ph in low for ph in _SENSITIVE_PLACEHOLDERS)
+
+    def push(self, app: str, sender: str, text: str) -> PhoneNotification:
+        raw_text = (text or "").strip()
+        sens = self.is_sensitive_placeholder(raw_text)
+        notice = PhoneNotification(
+            id=secrets.token_hex(6),
+            app=(app or "Teléfono").strip()[:40],
+            sender="" if sens else (sender or "").strip()[:80],
+            text="" if sens else raw_text[:400],
+            ts=time.time(),
+            sensitive_hidden=sens,
+        )
+        with self._lock:
+            self._items.append(notice)
+        return notice
+
+    def list_pending(self, limit: int = 10) -> list[dict]:
+        with self._lock:
+            return [asdict(n) for n in list(self._items)[-limit:]]
+
+    def stage_reply(self, notice_id: str, reply_text: str) -> Optional[PhoneNotification]:
+        with self._lock:
+            for n in self._items:
+                if n.id == notice_id and not n.sensitive_hidden:
+                    n.pending_reply = (reply_text or "").strip()[:400]
+                    n.confirmed = False
+                    return n
+        return None
+
+    def confirm_reply(self, notice_id: str, approved: bool) -> Optional[PhoneNotification]:
+        with self._lock:
+            for n in self._items:
+                if n.id == notice_id:
+                    if approved and n.pending_reply:
+                        n.confirmed = True
+                        return n
+                    n.pending_reply = ""
+                    n.confirmed = False
+                    return n
+        return None
+
+
+PHONE_NOTIFICATIONS = PhoneNotificationQueue()
 
 
 def _resolve_key_file(port: Optional[int] = None) -> Path:

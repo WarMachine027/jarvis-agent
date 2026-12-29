@@ -6607,16 +6607,20 @@ class JarvisChatWindow:
             cfg.llm.num_predict = 384
             cfg.llm.keep_alive = "25m"
             cfg.llm.max_agent_steps = 6
+            cfg.voice.stt.model_size = "base"
+            cfg.voice.stt.wake_model_size = "tiny"
             cfg.voice.stt.beam_size = 1
-            label = "Portátil CPU (rápido, num_ctx=4096, think=off, keep_alive=25m, STT beam=1)"
+            label = "Portátil CPU (rápido, num_ctx=4096, think=off, keep_alive=25m, STT base/tiny beam=1)"
         else:
             cfg.llm.num_ctx = 12288
             cfg.llm.think = False
             cfg.llm.num_predict = 1024
             cfg.llm.keep_alive = "90s"
             cfg.llm.max_agent_steps = 10
+            cfg.voice.stt.model_size = "small"
+            cfg.voice.stt.wake_model_size = "tiny"
             cfg.voice.stt.beam_size = 3
-            label = "Escritorio GPU (num_ctx=12288, num_predict=1024, keep_alive=90s, STT beam=3)"
+            label = "Escritorio GPU (num_ctx=12288, num_predict=1024, keep_alive=90s, STT small/tiny beam=3)"
         save_config(cfg, self.config_path)
         self.app.llm.config = cfg.llm
         self.ctx_var.set(str(cfg.llm.num_ctx))

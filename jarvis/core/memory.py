@@ -38,6 +38,31 @@ class MemoryManager:
         self.gems_dir.mkdir(parents=True, exist_ok=True)
 
         self.active_gem_name: Optional[str] = None
+        import threading
+        self._io_lock = threading.RLock()
+        self._pending_tasks: list[threading.Thread] = []
+
+    @property
+    def pending_writes(self) -> int:
+        with self._io_lock:
+            self._pending_tasks = [t for t in self._pending_tasks if t.is_alive()]
+            return len(self._pending_tasks)
+
+    def flush(self, timeout_sec: float = 30.0) -> bool:
+        """Espera hasta `timeout_sec` a que terminen escrituras pendientes de memoria al salir (OpenJarvis #1469)."""
+        import time
+        deadline = time.monotonic() + max(0.5, float(timeout_sec))
+        while True:
+            with self._io_lock:
+                alive = [t for t in self._pending_tasks if t.is_alive()]
+                self._pending_tasks = alive
+            if not alive:
+                return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning("Memoria: %d tarea(s) pendiente(s) no finalizaron antes del límite de %.1fs.", len(alive), timeout_sec)
+                return False
+            alive[0].join(timeout=min(0.5, remaining))
 
     # ---- Perfil y contexto del usuario ----
 
@@ -55,13 +80,19 @@ class MemoryManager:
         if not path.exists():
             return default
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            with self._io_lock:
+                return json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             return default
 
     def _save_json(self, path: Path, data: Any) -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        """Escritura atómica (.tmp -> os.replace) para impedir JSON truncados o corruptos (#525)."""
+        import os
+        with self._io_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(path.suffix + ".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            os.replace(tmp, path)
 
     @staticmethod
     def _extract_fact_slot(fact_text: str) -> Optional[str]:
@@ -141,19 +172,32 @@ class MemoryManager:
         return ToolResult(ok=True, output=f"Olvidado de memoria local: {removed_f} hecho(s) y {removed_p} procedimiento(s).")
 
     def save_session_summary(self, summary: str) -> None:
-        """Guarda un resumen breve de conversación anterior (opt-in por el usuario, estilo OpenUltron #70)."""
+        """Guarda un resumen breve de conversación anterior con secuencia estable en empates de timestamp (#525)."""
         clean = sanitize_for_memory(summary)
         if not clean:
             return
-        items: list[dict[str, str]] = self._load_json(self.sessions_file, [])
-        items.append({"ts": datetime.now().strftime("%Y-%m-%d %H:%M"), "summary": clean[:360]})
-        self._save_json(self.sessions_file, items[-40:])
+        with self._io_lock:
+            items: list[dict[str, Any]] = self._load_json(self.sessions_file, [])
+            next_seq = max((int(it.get("seq", i)) for i, it in enumerate(items)), default=-1) + 1
+            items.append(
+                {
+                    "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    "seq": next_seq,
+                    "summary": clean[:360],
+                }
+            )
+            items.sort(key=lambda it: (str(it.get("ts") or ""), int(it.get("seq", 0))))
+            self._save_json(self.sessions_file, items[-40:])
 
     def get_recent_session_summaries(self, max_items: int = 5) -> str:
-        items: list[dict[str, str]] = self._load_json(self.sessions_file, [])
+        items: list[dict[str, Any]] = self._load_json(self.sessions_file, [])
         if not items:
             return ""
-        return "\n".join(f"- [{it.get('ts','')}] {it.get('summary','')}" for it in items[-max_items:])
+        ordered = sorted(
+            ((str(it.get("ts") or ""), int(it.get("seq", i)), it) for i, it in enumerate(items) if isinstance(it, dict)),
+            key=lambda x: (x[0], x[1]),
+        )
+        return "\n".join(f"- [{it.get('ts','')}] {it.get('summary','')}" for _, _, it in ordered[-max_items:])
 
     # ---- Aprendizaje autónomo de aplicaciones (Playbooks) ----
 

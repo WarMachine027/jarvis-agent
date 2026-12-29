@@ -42,20 +42,25 @@ def record_command_event(
 
 
 def load_command_history(limit: int = 200) -> list[dict[str, Any]]:
+    """Carga el historial saltando líneas truncadas/corruptas y preservando orden estable en empates de timestamp (#525)."""
     if not HISTORY_FILE.exists():
         return []
     try:
         lines = HISTORY_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
-        out: list[dict[str, Any]] = []
-        for ln in reversed(lines[-limit:]):
+        parsed: list[tuple[str, int, dict[str, Any]]] = []
+        for idx, ln in enumerate(lines[-max(1, limit * 2) :]):
             ln = ln.strip()
             if not ln:
                 continue
             try:
-                out.append(json.loads(ln))
+                obj = json.loads(ln)
             except Exception:
                 continue
-        return out
+            if not isinstance(obj, dict):
+                continue
+            parsed.append((str(obj.get("ts") or ""), idx, obj))
+        parsed.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [it[2] for it in parsed[:limit]]
     except Exception:
         return []
 

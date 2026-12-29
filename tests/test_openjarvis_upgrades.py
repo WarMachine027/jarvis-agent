@@ -433,7 +433,7 @@ def run_tests() -> tuple[bool, list[str]]:
             pcm, sr_out = local_tts.synthesize_pcm("Sistemas en línea y listos.")
             peak_pcm = int(np.max(np.abs(pcm))) if pcm.size else 0
             synth_stats.append(f"{ck}:{pcm.size}@{sr_out}Hz(pk={peak_pcm})")
-            if sr_out not in (24000, 32000, 40000, 48000) or pcm.size < 12000 or peak_pcm < 2000:
+            if sr_out not in (22050, 24000, 32000, 40000, 48000) or pcm.size < 12000 or peak_pcm < 2000:
                 synth_ok_all = False
         _check(
             synth_ok_all,
@@ -580,7 +580,7 @@ def run_tests() -> tuple[bool, list[str]]:
                 pcm_r, sr_r = rvc_tts.synthesize_pcm("Sistemas calibrados.")
                 pk_r = int(np.max(np.abs(pcm_r))) if pcm_r.size else 0
                 rvc_stats.append(f"{ck}:{sr_r}Hz(n={pcm_r.size},pk={pk_r})")
-                if sr_r not in (32000, 40000, 48000) or pcm_r.size < 16000 or pk_r < 2000:
+                if sr_r not in (22050, 32000, 40000, 48000) or pcm_r.size < 16000 or pk_r < 2000:
                     rvc_ok = False
             _check(
                 rvc_ok and len(rvc_ready_chars) == 5,

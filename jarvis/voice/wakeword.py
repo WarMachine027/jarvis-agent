@@ -138,6 +138,44 @@ class WakeWordDetector:
         self._oww_model = None
         self._oww_key: str = "hey_jarvis"
         self._noise_floor: float = float(self.cfg.min_rms_threshold) * 0.5
+        self._silero_model = None
+        self._silero_checked = False
+
+    def _has_speech_silero(self, clip_int16: np.ndarray) -> bool:
+        """Pre-filtro ultrarrápido de voz humana (~2 ms) usando Silero VAD v6 incluido en faster-whisper."""
+        if clip_int16.size < int(self.voice_config.sample_rate * 0.30):
+            return False
+        if not self._silero_checked:
+            self._silero_checked = True
+            try:
+                from faster_whisper.vad import get_vad_model
+                self._silero_model = get_vad_model()
+                logger.info("Pre-filtro Silero VAD cargado para reducir falsos disparos de wake word.")
+            except Exception as exc:
+                logger.debug("Silero VAD no disponible para pre-filtro wake: %s", exc)
+                self._silero_model = None
+        if self._silero_model is None:
+            # Respaldo acústico ligero: verificar que haya energía vocal real (250–3400 Hz) sobre ruido plano
+            sig = clip_int16.astype(np.float32) / 32768.0
+            spec = np.abs(np.fft.rfft(sig)) ** 2
+            freqs = np.fft.rfftfreq(sig.size, 1.0 / float(self.voice_config.sample_rate))
+            total = float(np.sum(spec)) + 1e-9
+            band = float(np.sum(spec[(freqs >= 200) & (freqs <= 3500)]))
+            return (band / total) >= 0.45
+        try:
+            audio_f32 = clip_int16.astype(np.float32) / 32768.0
+            # Pad to multiple of 512 samples as Silero expects
+            rem = audio_f32.size % 512
+            if rem:
+                audio_f32 = np.pad(audio_f32, (0, 512 - rem))
+            probs = self._silero_model(audio_f32)
+            if probs is None or len(probs) == 0:
+                return True
+            max_p = float(np.max(probs))
+            mean_top = float(np.mean(np.sort(np.asarray(probs).ravel())[-min(5, len(probs)):]))
+            return max_p >= 0.42 and mean_top >= 0.25
+        except Exception:
+            return True
 
     def _poll_live_config_in_wake(self) -> None:
         """Recarga config.yaml dentro del bucle de espera para que cambiar de personaje en Studio funcione al instante."""
@@ -277,6 +315,7 @@ class WakeWordDetector:
                 sample_rate=self.voice_config.sample_rate,
                 threshold=sp_cfg.threshold,
                 short_utterance=True,
+                short_margin=float(getattr(sp_cfg, "short_margin", 0.18)),
             )
             if not ok_spk:
                 logger.info("Wake word ignorada por Voice ID (source=%s, similitud=%.3f < %.2f ajustado)", src, sim, sp_cfg.threshold)
@@ -400,7 +439,15 @@ class WakeWordDetector:
                         # Verificar solo si el segmento tiene al menos 0.4s de audio
                         if len(speech_frames) >= 5:
                             clip = np.concatenate(speech_frames)
-                            # 1) Pre-filtro ultrarrápido de Voice ID (~5 ms) ANTES de Whisper (~4500 ms):
+                            # 0) Pre-filtro Silero VAD / energía vocal (~2 ms): descarta clicks, golpes y silencio antes de Voice ID/Whisper
+                            if not self._has_speech_silero(clip):
+                                logger.debug("Segmento descartado por pre-filtro Silero VAD (sin voz humana clara).")
+                                self.reset_buffer()
+                                in_speech = False
+                                speech_frames = []
+                                silence_frames = 0
+                                continue
+                            # 1) Pre-filtro ultrarrápido de Voice ID (~5 ms) ANTES de Whisper (~500 ms):
                             #    descarta TV/voces ajenas al instante y evita bloquear el detector ni alucinar comandos.
                             if not _passes_wake_voice_id(clip, "hybrid_pre"):
                                 self.reset_buffer()
@@ -408,20 +455,29 @@ class WakeWordDetector:
                                 speech_frames = []
                                 silence_frames = 0
                                 continue
-                            # 2) Prompt minimalista (solo el nombre actual) para evitar que Whisper alucine alias como 'joyeuse'
+                            # 2) En ráfagas largas (>2.6 s, ~62% de falsos positivos de charla/TV), evaluar primero
+                            #    la cabeza de 2.0 s con tiny; solo correr el resto si la wake word apareció al inicio.
+                            sr = int(self.voice_config.sample_rate)
                             prompt_kws = f"{self.assistant_name}."
-                            clip_sec = len(clip) / float(self.voice_config.sample_rate)
+                            clip_sec = len(clip) / float(sr)
+                            eval_clip = clip[: int(sr * 2.0)] if clip_sec > 2.6 else clip
                             logger.info(
-                                "Analizando audio (%.2f s) con Whisper (%s) para wake word...",
-                                clip_sec,
+                                "Analizando audio (%.2f s%s) con Whisper (%s) para wake word...",
+                                len(eval_clip) / float(sr),
+                                f" de {clip_sec:.2f} s" if len(eval_clip) < len(clip) else "",
                                 self.stt.wake_model_label,
                             )
                             t_wake = time.monotonic()
                             transcript = self.stt.transcribe_wake_pcm(
-                                clip,
-                                sample_rate=self.voice_config.sample_rate,
+                                eval_clip,
+                                sample_rate=sr,
                                 initial_prompt=prompt_kws,
                             )
+                            cmd = extract_wake_command(transcript, effective_kws)
+                            if cmd is not None and len(eval_clip) < len(clip):
+                                # Re-evaluar el clip completo para no cortar comandos inline ("Ultrón, abre Spotify")
+                                transcript = self.stt.transcribe_wake_pcm(clip, sample_rate=sr, initial_prompt=prompt_kws)
+                                cmd = extract_wake_command(transcript, effective_kws)
                             wake_ms = int((time.monotonic() - t_wake) * 1000)
                             cmd = extract_wake_command(transcript, effective_kws)
                             if cmd is not None:

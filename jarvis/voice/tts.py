@@ -16,13 +16,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import queue
 import re
 import tempfile
 import threading
 import wave
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 import sounddevice as sd
@@ -42,6 +43,175 @@ from jarvis.voice.rvc_engine import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+_WARM_ESPEAK_BACKENDS: dict[str, Any] = {}
+_WARM_ESPEAK_LOCK = threading.Lock()
+
+
+def _attach_warm_espeak_cache(kokoro_obj: Any) -> Any:
+    """Reutiliza un EspeakBackend cálido por idioma en kokoro_onnx para eliminar el reinicio repetido de espeak-1.52.0."""
+    try:
+        tok = getattr(kokoro_obj, "tokenizer", None)
+        if tok is None or getattr(tok, "_jarvis_espeak_cached", False):
+            return kokoro_obj
+        from phonemizer.backend import EspeakBackend
+        from phonemizer.separator import Separator
+        from kokoro_onnx import tokenizer as kt
+
+        def _warm_phonemize(text: str, lang: str = "en-us", norm: bool = True) -> str:
+            if norm:
+                text = kt.Tokenizer.normalize_text(text)
+            with _WARM_ESPEAK_LOCK:
+                be = _WARM_ESPEAK_BACKENDS.get(lang)
+                if be is None:
+                    be = EspeakBackend(language=lang, preserve_punctuation=True, with_stress=True)
+                    _WARM_ESPEAK_BACKENDS[lang] = be
+                out = be.phonemize([text], separator=Separator(), strip=False)
+            raw_ph = out[0] if out else ""
+            filtered = "".join(ch for ch in raw_ph if ch in tok.vocab)
+            return filtered.strip()
+
+        tok.phonemize = _warm_phonemize
+        tok._jarvis_espeak_cached = True
+    except Exception as exc:
+        logger.debug("No se pudo activar caché cálida de EspeakBackend: %s", exc)
+    return kokoro_obj
+
+
+class StreamingSentenceSpeaker:
+    """Cola streaming frase-a-frase: habla la oración 1 mientras el LLM sigue generando las oraciones 2 y 3."""
+
+    _ABBREV_END_RE = re.compile(r"(?:\b(?:sr|sra|dr|dra|ing|ej|etc|aprox|prof|lic|pág|pag|fig|no|núm|num|vol|av|vs)\.)\s*$", re.IGNORECASE)
+    _SENT_END_RE = re.compile(r"([.!?;\n]+)\s+")
+
+    def __init__(
+        self,
+        tts: "LocalTTS",
+        *,
+        on_spoken_chunk: Optional[Any] = None,
+        on_speaking_start: Optional[Any] = None,
+        is_cancelled: Optional[Any] = None,
+        min_chars: int = 24,
+    ) -> None:
+        self.tts = tts
+        self.on_spoken_chunk = on_spoken_chunk
+        self.on_speaking_start = on_speaking_start
+        self.is_cancelled = is_cancelled
+        self.min_chars = max(12, int(min_chars))
+        self._buf = ""
+        self._q: "queue.Queue[Optional[str]]" = queue.Queue()
+        self._started_worker = False
+        self._worker: Optional[threading.Thread] = None
+        self._spoken_parts: list[str] = []
+        self._enqueued_count: int = 0
+        self._had_tool_in_turn = False
+        self._lock = threading.Lock()
+
+    def _ensure_worker(self) -> None:
+        if self._started_worker:
+            return
+        self._started_worker = True
+        self._worker = threading.Thread(target=self._run_worker, name="JarvisStreamTTS", daemon=True)
+        self._worker.start()
+
+    def _cancelled(self) -> bool:
+        try:
+            return bool(self.is_cancelled and self.is_cancelled())
+        except Exception:
+            return False
+
+    def _enqueue(self, sentence: str) -> None:
+        clean = (sentence or "").strip()
+        if not clean or self._cancelled():
+            return
+        self._ensure_worker()
+        self._enqueued_count += 1
+        self._q.put(clean)
+
+    def _run_worker(self) -> None:
+        first = True
+        while True:
+            item = self._q.get()
+            if item is None:
+                break
+            if self._cancelled():
+                continue
+            if first:
+                first = False
+                if self.on_speaking_start is not None:
+                    try:
+                        self.on_speaking_start()
+                    except Exception:
+                        pass
+            try:
+                if self.on_spoken_chunk is not None:
+                    self.on_spoken_chunk(item)
+                self._spoken_parts.append(item)
+                self.tts.speak(item)
+            except Exception as exc:
+                logger.warning("Error reproduciendo frase en streaming TTS: %s", exc)
+
+    def on_event(self, kind: str, payload: dict) -> None:
+        """Recibe eventos de `agent.run(..., on_event=...)`."""
+        if kind == "tool_call":
+            # Si el LLM invocó una herramienta, descartar prosa parcial previa al tool_call
+            with self._lock:
+                self._had_tool_in_turn = True
+                self._buf = ""
+            return
+        if kind == "stream_start":
+            with self._lock:
+                self._buf = ""
+            return
+        if kind != "token":
+            return
+        tok = str(payload.get("text") or "")
+        if not tok or self._cancelled():
+            return
+        with self._lock:
+            # En modelos pequeños, si ya narró una palabra clave de herramienta no la hablamos aún
+            self._buf += tok
+            while True:
+                m = self._SENT_END_RE.search(self._buf)
+                if not m:
+                    break
+                cut = m.end()
+                cand = self._buf[:cut].strip()
+                # No cortar en números decimales ("1.5") ni abreviaturas ("ej.", "Sr.") ni frases ultra-cortas
+                if len(cand) < self.min_chars or self._ABBREV_END_RE.search(cand) or cand.lower().startswith("{") or "tool_calls" in cand.lower():
+                    break
+                self._buf = self._buf[cut:]
+                self._enqueue(cand)
+
+    def finish(self, final_reply: str = "", timeout_sec: float = 45.0) -> bool:
+        """Encola cualquier resto pendiente y espera a que termine el audio. Retorna True si ya habló algo."""
+        if self._cancelled():
+            self.abort()
+            return self._enqueued_count > 0
+        with self._lock:
+            rem = self._buf.strip()
+            self._buf = ""
+            if self._enqueued_count == 0:
+                # Nada se envió aún a la cola -> dejar que app.py hable final_reply completo (evita doble voz o recorte)
+                return False
+            if rem and not rem.startswith("{") and "tool_calls" not in rem.lower():
+                self._enqueue(rem)
+        if self._worker is not None:
+            self._q.put(None)
+            self._worker.join(timeout=timeout_sec)
+        return self._enqueued_count > 0
+
+    def abort(self) -> None:
+        with self._lock:
+            self._buf = ""
+        while not self._q.empty():
+            try:
+                self._q.get_nowait()
+            except Exception:
+                break
+        if self._worker is not None:
+            self._q.put(None)
 
 
 def _ensure_ascii_espeak_dir(src_dir: str | Path, tag: str = "espeak-ng-data") -> str:
@@ -236,10 +406,12 @@ class LocalTTS:
                                 lib_path=str(espeakng_loader.get_library_path()),
                                 data_path=_ensure_ascii_espeak_dir(espeakng_loader.get_data_path(), "kokoro-espeak-ng-data"),
                             )
-                            self._kokoro = Kokoro(
-                                str(self.kokoro_model_path),
-                                str(self.kokoro_voices_path),
-                                espeak_config=espeak_cfg,
+                            self._kokoro = _attach_warm_espeak_cache(
+                                Kokoro(
+                                    str(self.kokoro_model_path),
+                                    str(self.kokoro_voices_path),
+                                    espeak_config=espeak_cfg,
+                                )
                             )
                         samples, sr = self._kokoro.create(cleaned_text, voice=k_voice, speed=speed, lang="es")
                         return np.asarray(samples, dtype=np.float32), int(sr)
@@ -288,10 +460,12 @@ class LocalTTS:
                     lib_path=str(espeakng_loader.get_library_path()),
                     data_path=_ensure_ascii_espeak_dir(espeakng_loader.get_data_path(), "kokoro-espeak-ng-data"),
                 )
-                self._kokoro = Kokoro(
-                    str(self.kokoro_model_path),
-                    str(self.kokoro_voices_path),
-                    espeak_config=espeak_cfg,
+                self._kokoro = _attach_warm_espeak_cache(
+                    Kokoro(
+                        str(self.kokoro_model_path),
+                        str(self.kokoro_voices_path),
+                        espeak_config=espeak_cfg,
+                    )
                 )
             fb_v = "ef_dora" if donor_gender == "female" else "em_alex"
             samples, sr = self._kokoro.create(cleaned_text, voice=fb_v, speed=speed, lang="es")
@@ -463,10 +637,12 @@ class LocalTTS:
                     lib_path=str(espeakng_loader.get_library_path()),
                     data_path=_ensure_ascii_espeak_dir(espeakng_loader.get_data_path(), "kokoro-espeak-ng-data"),
                 )
-                self._kokoro = Kokoro(
-                    str(self.kokoro_model_path),
-                    str(self.kokoro_voices_path),
-                    espeak_config=espeak_cfg,
+                self._kokoro = _attach_warm_espeak_cache(
+                    Kokoro(
+                        str(self.kokoro_model_path),
+                        str(self.kokoro_voices_path),
+                        espeak_config=espeak_cfg,
+                    )
                 )
                 self._active_engine = "kokoro"
                 return

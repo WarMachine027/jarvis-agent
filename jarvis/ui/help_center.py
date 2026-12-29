@@ -82,19 +82,14 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- MODELOS E INFERENCIA ---
     QAEntry(
         category="Modelos e Inferencia",
-        question="¿Qué ya tiene el asistente frente a OpenUltron y Stanford OpenJarvis, y qué sigue en la hoja de ruta?",
+        question="¿Qué ya tiene el asistente frente a OpenUltron y Stanford OpenJarvis?",
         answer=(
-            "**Ya integrado en nuestro asistente (100% local, 0% telemetría):**\n"
-            "• **Modo Piloto Visual** (`pilot_hud.py`): cápsula flotante *click-through*, curva suave del ratón y parada física (`Esc×2` o mover el ratón).\n"
-            "• **Wake word ultrarrápida (`tiny` ~500 ms)** + Voice ID local + respaldo automático CUDA→CPU (`OpenJarvis #1586`).\n"
-            "• **Omitir ventanas fantasma `DWMWA_CLOAKED`** de apps UWP/Store minimizadas (`OpenUltron #516`).\n"
-            "• **Recuperación segura de `tool_calls` JSON mixtos** para modelos compactos (`qwen3:1.7b`).\n"
-            "• RAG local FTS5 BM25, `LoopGuard`, enrutador híbrido, benchmark `Wh/tok`, recetas, cuidado del PC y redacción de secretos/OTP/tarjetas.\n\n"
-            "**Próximas mejoras recomendadas de OpenUltron / OpenJarvis:**\n"
-            "• **Caché de OCR + límite de reintentos** en pantallas que no cambian y clic en menús dibujados/juegos (`OpenUltron #494`).\n"
-            "• **Pre-filtro Silero VAD / margen Voice ID** para evitar que el ruido o TV disparen Whisper `tiny` innecesariamente.\n"
-            "• **TTS streaming frase a frase** mientras el modelo genera texto para hablar casi al instante.\n"
-            "• **Parámetros completos de muestreo** (`top_p`, `top_k`, `min_p`, `repeat_penalty`) hacia Ollama (`OpenJarvis #1588`)."
+            "**Todo ya integrado en nuestro asistente (100% local, 0% telemetría externa):**\n"
+            "• **Modo Piloto Visual avanzado (`OpenUltron #494 + #515 + #516`)**: cápsula flotante *click-through*, curva suave del ratón, parada física (`Esc×2` / mover ratón), **caché de OCR por hash perceptual**, **respaldo OCR BoundingRect para menús dibujados/juegos**, **límite de 3 reintentos en pantalla sin cambios**, omisión de ventanas fantasma `DWMWA_CLOAKED` y enrutamiento coherente con el chat.\n"
+            "• **Resiliencia (`OpenUltron #525, #526, #527` + `OpenJarvis #1469`)**: guardado JSON atómico, orden estable en empates de timestamp, validación y auto-pausa de tareas programadas inválidas, revalidación antes de despachar y `memory.flush()` al cerrar.\n"
+            "• **Inferencia y Aprendizaje (`OpenJarvis #1588 + learning/`)**: reenvío completo de `top_p`, `top_k`, `min_p`, `repeat_penalty` y `stop` a Ollama; fusión segura de `tool_calls` JSON mixtos; y módulo `learning.py` que aprende localmente qué herramientas aciertan mejor por consulta.\n"
+            "• **Voz ultrarrápida (`OpenJarvis #1586` + optimizaciones CPU)**: doble motor Whisper (`tiny` ~500 ms para wake words, `base`/`small` para comandos con `without_timestamps=True` y respaldo CUDA→CPU), pre-filtro **Silero VAD v6**, recorte de cabeza en ráfagas `>2.6 s`, **caché cálida de `EspeakBackend`** (elimina reinicios repetidos de `espeak-1.52.0`) y **TTS streaming frase a frase**.\n"
+            "• **Notificaciones del teléfono (`OpenUltron #447`)**: endpoints locales `/api/phone/notification` y `/api/phone/notification/reply` con filtro de contenido sensible de Android 15+ y confirmación obligatoria antes de responder."
         ),
         action_key="tab_model",
         action_label="Abrir pestaña Modelo →",

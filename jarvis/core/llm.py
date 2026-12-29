@@ -317,6 +317,34 @@ class LocalLLMClient:
             logger.warning("No se pudo precalentar %s: %s", self.config.model, exc)
             return False
 
+    def _build_ollama_options(
+        self,
+        num_ctx: Optional[int] = None,
+        temperature: Optional[float] = None,
+    ) -> dict[str, Any]:
+        """Construye opciones de muestreo completas para Ollama (OpenJarvis #1588)."""
+        opts: dict[str, Any] = {
+            "num_ctx": num_ctx or self.config.num_ctx,
+            "temperature": self.config.temperature if temperature is None else temperature,
+            "num_predict": self.config.num_predict,
+        }
+        top_p = getattr(self.config, "top_p", None)
+        if top_p is not None and 0.0 < float(top_p) <= 1.0:
+            opts["top_p"] = float(top_p)
+        top_k = getattr(self.config, "top_k", None)
+        if top_k is not None and int(top_k) > 0:
+            opts["top_k"] = int(top_k)
+        min_p = getattr(self.config, "min_p", None)
+        if min_p is not None and 0.0 <= float(min_p) <= 1.0:
+            opts["min_p"] = float(min_p)
+        rep_pen = getattr(self.config, "repeat_penalty", None)
+        if rep_pen is not None and float(rep_pen) > 0.0:
+            opts["repeat_penalty"] = float(rep_pen)
+        stop_seqs = getattr(self.config, "stop", None) or []
+        if stop_seqs:
+            opts["stop"] = [str(s) for s in stop_seqs if s]
+        return opts
+
     def unload_vram(self, model_name: Optional[str] = None) -> bool:
         """Descarga inmediatamente el modelo indicado (o el activo) de la VRAM (0 MB usados)."""
         target = (model_name or self.config.model).strip()
@@ -429,11 +457,7 @@ class LocalLLMClient:
 
         t0 = time.monotonic()
         caps = self.get_capabilities(self.config.model)
-        options = {
-            "num_ctx": num_ctx or self.config.num_ctx,
-            "temperature": self.config.temperature if temperature is None else temperature,
-            "num_predict": self.config.num_predict,
-        }
+        options = self._build_ollama_options(num_ctx=num_ctx, temperature=temperature)
 
         if caps.vision:
             safe_messages = messages
@@ -581,11 +605,7 @@ class LocalLLMClient:
 
         t0 = time.monotonic()
         caps = self.get_capabilities(self.config.model)
-        options = {
-            "num_ctx": num_ctx or self.config.num_ctx,
-            "temperature": self.config.temperature if temperature is None else temperature,
-            "num_predict": self.config.num_predict,
-        }
+        options = self._build_ollama_options(num_ctx=num_ctx, temperature=temperature)
         safe_messages = messages if caps.vision else [{k: v for k, v in m.items() if k != "images"} for m in messages]
         kwargs: dict[str, Any] = {
             "model": self.config.model,
