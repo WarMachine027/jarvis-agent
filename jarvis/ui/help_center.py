@@ -81,6 +81,25 @@ QA_CATALOG: tuple[QAEntry, ...] = (
 
     # --- MODELOS E INFERENCIA ---
     QAEntry(
+        category="Modelos e Inferencia",
+        question="¿Qué ya tiene el asistente frente a OpenUltron y Stanford OpenJarvis, y qué sigue en la hoja de ruta?",
+        answer=(
+            "**Ya integrado en nuestro asistente (100% local, 0% telemetría):**\n"
+            "• **Modo Piloto Visual** (`pilot_hud.py`): cápsula flotante *click-through*, curva suave del ratón y parada física (`Esc×2` o mover el ratón).\n"
+            "• **Wake word ultrarrápida (`tiny` ~500 ms)** + Voice ID local + respaldo automático CUDA→CPU (`OpenJarvis #1586`).\n"
+            "• **Omitir ventanas fantasma `DWMWA_CLOAKED`** de apps UWP/Store minimizadas (`OpenUltron #516`).\n"
+            "• **Recuperación segura de `tool_calls` JSON mixtos** para modelos compactos (`qwen3:1.7b`).\n"
+            "• RAG local FTS5 BM25, `LoopGuard`, enrutador híbrido, benchmark `Wh/tok`, recetas, cuidado del PC y redacción de secretos/OTP/tarjetas.\n\n"
+            "**Próximas mejoras recomendadas de OpenUltron / OpenJarvis:**\n"
+            "• **Caché de OCR + límite de reintentos** en pantallas que no cambian y clic en menús dibujados/juegos (`OpenUltron #494`).\n"
+            "• **Pre-filtro Silero VAD / margen Voice ID** para evitar que el ruido o TV disparen Whisper `tiny` innecesariamente.\n"
+            "• **TTS streaming frase a frase** mientras el modelo genera texto para hablar casi al instante.\n"
+            "• **Parámetros completos de muestreo** (`top_p`, `top_k`, `min_p`, `repeat_penalty`) hacia Ollama (`OpenJarvis #1588`)."
+        ),
+        action_key="tab_model",
+        action_label="Abrir pestaña Modelo →",
+    ),
+    QAEntry(
         category="Voz y Clonación",
         question="¿Cómo se acelera la transcripción de las wake words tras pasar Voice ID?",
         answer=(

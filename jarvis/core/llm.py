@@ -511,9 +511,9 @@ class LocalLLMClient:
         content = (getattr(msg, "content", None) or "").strip()
         thinking = (getattr(msg, "thinking", None) or "").strip()
 
-        # Respaldo defensivo: si el modelo emitió la llamada como texto (ej. "open_app(app_name='SolidWorks')")
-        # en lugar de tool_calls nativos, la recuperamos de forma segura usando AST sin eval().
-        if not parsed_calls and content and tools:
+        # Respaldo defensivo: si el modelo emitió llamadas como texto/JSON (solo o junto a tool_calls nativos),
+        # recuperarlas de forma segura (sin eval()) y fusionar sin duplicados.
+        if content and tools:
             valid_names = {
                 t.get("function", {}).get("name")
                 for t in tools
@@ -521,9 +521,17 @@ class LocalLLMClient:
             }
             recovered = self._recover_text_tool_calls(content, valid_names)
             if recovered:
-                logger.info("Recuperadas %d llamadas a herramientas desde texto del modelo.", len(recovered))
-                parsed_calls = recovered
-                content = ""
+                existing = {(tc.name, json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)) for tc in parsed_calls}
+                added = 0
+                for rc in recovered:
+                    sig = (rc.name, json.dumps(rc.arguments, sort_keys=True, ensure_ascii=False))
+                    if sig not in existing:
+                        existing.add(sig)
+                        parsed_calls.append(rc)
+                        added += 1
+                if added:
+                    logger.info("Recuperadas %d llamada(s) extra desde texto/JSON del modelo.", added)
+                    content = ""
 
         raw_dump = response.model_dump() if hasattr(response, "model_dump") else {}
         p_tok = int(getattr(response, "prompt_eval_count", None) or raw_dump.get("prompt_eval_count") or 0)
@@ -664,7 +672,7 @@ class LocalLLMClient:
 
         content = "".join(content_parts).strip()
         thinking = "".join(think_parts).strip()
-        if not parsed_calls and content and tools and not (cancel_event is not None and cancel_event.is_set()):
+        if content and tools and not (cancel_event is not None and cancel_event.is_set()):
             valid_names = {
                 t.get("function", {}).get("name")
                 for t in tools
@@ -672,8 +680,17 @@ class LocalLLMClient:
             }
             recovered = self._recover_text_tool_calls(content, valid_names)
             if recovered:
-                parsed_calls = recovered
-                content = ""
+                existing = {(tc.name, json.dumps(tc.arguments, sort_keys=True, ensure_ascii=False)) for tc in parsed_calls}
+                added = 0
+                for rc in recovered:
+                    sig = (rc.name, json.dumps(rc.arguments, sort_keys=True, ensure_ascii=False))
+                    if sig not in existing:
+                        existing.add(sig)
+                        parsed_calls.append(rc)
+                        added += 1
+                if added:
+                    logger.info("Recuperadas %d llamada(s) extra en streaming desde texto/JSON.", added)
+                    content = ""
 
         if p_tok == 0:
             p_tok = sum(len(str(m.get("content") or "")) for m in safe_messages) // 4
@@ -692,9 +709,38 @@ class LocalLLMClient:
 
     @staticmethod
     def _recover_text_tool_calls(content: str, valid_names: set[str]) -> list[ToolCallRequest]:
-        """Parsea de forma segura (solo literales AST) llamadas tipo `tool_name(arg='val')`."""
+        """Parsea de forma segura (sin eval) llamadas tipo `tool_name(arg='val')` o JSON `{"name": ..., "arguments": {...}}`."""
         cleaned = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", content.strip(), flags=re.MULTILINE).strip()
         results: list[ToolCallRequest] = []
+        # 1. Recuperar objetos JSON embebidos (ej. qwen3:1.7b mezclando tool_call nativo + bloque JSON)
+        dec = json.JSONDecoder()
+        pos = 0
+        while pos < len(cleaned):
+            brace = cleaned.find("{", pos)
+            if brace < 0:
+                break
+            try:
+                obj, end = dec.raw_decode(cleaned, brace)
+            except json.JSONDecodeError:
+                pos = brace + 1
+                continue
+            pos = max(end, brace + 1)
+            if isinstance(obj, dict) and isinstance(obj.get("name"), str) and obj["name"] in valid_names:
+                raw_args = obj.get("arguments")
+                if raw_args is None:
+                    raw_args = obj.get("parameters") or {}
+                if isinstance(raw_args, str):
+                    try:
+                        raw_args = json.loads(raw_args)
+                    except json.JSONDecodeError:
+                        raw_args = None
+                if isinstance(raw_args, dict):
+                    results.append(ToolCallRequest(id=f"recovered_json_{len(results)}", name=obj["name"], arguments=raw_args))
+
+        if results:
+            return results
+
+        # 2. Respaldo AST para sintaxis Python literal: `tool_name(arg='val')`
         for idx, line in enumerate(cleaned.splitlines()):
             line = line.strip().rstrip(";")
             if not line or "(" not in line or not line.endswith(")"):

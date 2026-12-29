@@ -306,11 +306,24 @@ def open_app(app_name: str) -> ToolResult:
     )
 
 
+def _is_window_cloaked(hwnd: int) -> bool:
+    """Detecta ventanas 'cloaked' (DWMWA_CLOAKED=14), como CoreWindow vacías de apps UWP/Store minimizadas (OpenUltron #516)."""
+    try:
+        import ctypes
+        cloaked = ctypes.c_int(0)
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+        return hr == 0 and cloaked.value != 0
+    except Exception:
+        return False
+
+
 def _enum_visible_windows() -> list[dict[str, Any]]:
     windows: list[dict[str, Any]] = []
 
     def _cb(hwnd, _):
         if not win32gui.IsWindowVisible(hwnd):
+            return True
+        if _is_window_cloaked(hwnd):
             return True
         title = win32gui.GetWindowText(hwnd).strip()
         if not title:

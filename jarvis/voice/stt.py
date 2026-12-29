@@ -138,24 +138,29 @@ class LocalSTT:
             self.config.compute_type,
         )
         cpu_threads = min(8, os.cpu_count() or 4)
+        def _init_model(dev: str, ctype: str, local_only: bool) -> Any:
+            return WhisperModel(
+                self.config.model_size,
+                device=dev,
+                compute_type=ctype,
+                cpu_threads=cpu_threads,
+                download_root=self.download_root,
+                local_files_only=local_only,
+            )
         try:
-            self._model = WhisperModel(
-                self.config.model_size,
-                device=self.config.device,
-                compute_type=self.config.compute_type,
-                cpu_threads=cpu_threads,
-                download_root=self.download_root,
-                local_files_only=True,
-            )
-        except Exception:
-            self._model = WhisperModel(
-                self.config.model_size,
-                device=self.config.device,
-                compute_type=self.config.compute_type,
-                cpu_threads=cpu_threads,
-                download_root=self.download_root,
-                local_files_only=False,
-            )
+            self._model = _init_model(self.config.device, self.config.compute_type, True)
+        except Exception as exc_local:
+            # OpenJarvis #1586: si falta DLL de CUDA/cuDNN en un PC con GPU, caer a CPU automáticamente
+            if self.config.device.lower() != "cpu" and any(k in str(exc_local).lower() for k in ("cuda", "cudnn", "cublas", "library")):
+                logger.warning("CUDA no disponible para faster-whisper (%s); usando CPU int8 automáticamente.", exc_local)
+                self.config.device = "cpu"
+                self.config.compute_type = "int8"
+                try:
+                    self._model = _init_model("cpu", "int8", True)
+                except Exception:
+                    self._model = _init_model("cpu", "int8", False)
+            else:
+                self._model = _init_model(self.config.device, self.config.compute_type, False)
         logger.info("faster-whisper cargado en %.2fs", time.monotonic() - t0)
 
     def transcribe_pcm(
@@ -182,16 +187,35 @@ class LocalSTT:
         # porque Silero recorta o borra por completo palabras aisladas de ~1.0 s.
         duration_sec = audio_int16.size / float(max(1, sample_rate))
         use_vad = bool(fast and duration_sec > 3.8)
-        segments, _info = self._model.transcribe(
-            audio_f32,
-            language=self.language,
-            beam_size=1 if fast else self.config.beam_size,
-            vad_filter=use_vad,
-            vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 400} if use_vad else None,
-            initial_prompt=prompt,
-            condition_on_previous_text=False,
-        )
-        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        eff_beam = 1 if fast else self.config.beam_size
+        fast_decode = bool(fast or eff_beam == 1)
+        def _run_transcribe(mdl: Any) -> str:
+            segments, _info = mdl.transcribe(
+                audio_f32,
+                language=self.language,
+                beam_size=eff_beam,
+                best_of=1 if fast_decode else 5,
+                temperature=0.0 if fast_decode else (0.0, 0.2, 0.4, 0.6),
+                without_timestamps=fast_decode,
+                vad_filter=use_vad,
+                vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 400} if use_vad else None,
+                initial_prompt=prompt,
+                condition_on_previous_text=False,
+            )
+            return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        try:
+            text = _run_transcribe(self._model)
+        except Exception as exc:
+            # OpenJarvis #1586: si CUDA falla durante la iteración de segmentos (DLL faltante), reintentar en CPU
+            if self.config.device.lower() != "cpu" and any(k in str(exc).lower() for k in ("cuda", "cudnn", "cublas", "library")):
+                logger.warning("Fallo CUDA al transcribir (%s); reintentando en CPU int8.", exc)
+                self.config.device = "cpu"
+                self.config.compute_type = "int8"
+                self._model = None
+                self.load()
+                text = _run_transcribe(self._model)
+            else:
+                raise
         # Filtrar alucinaciones típicas de Whisper cuando solo hubo silencio o ruido leve
         low = text.lower().strip(" .!¡¿?,")
         hallucinations = (
