@@ -22,10 +22,12 @@ ProgressCB = Callable[[str, Optional[int]], None]
 RVC_MANIFEST_FILE = PROJECT_ROOT / "models" / "rvc" / ".manifest.json"
 RVC_RELEASE_MANIFEST: dict[str, dict[str, object]] = {
     "added_circ_v2.index": {"size": 205195899, "updated_at": "2026-12-28T03:10:41Z"},
+    "added_edith_v2.index": {"size": 15936059, "updated_at": "2026-12-29T17:23:24Z"},
     "added_jarvis_v2.index": {"size": 50607619, "updated_at": "2026-12-28T17:19:34Z"},
     "added_ultron_v2.index": {"size": 23072419, "updated_at": "2026-12-28T03:10:19Z"},
     "added_viernes_v2.index": {"size": 25625739, "updated_at": "2026-12-28T17:20:09Z"},
     "circ.pth": {"size": 55173364, "updated_at": "2026-12-28T03:10:13Z"},
+    "edith.pth": {"size": 55173364, "updated_at": "2026-12-29T17:23:27Z"},
     "jarvis.pth": {"size": 55175216, "updated_at": "2026-12-28T17:19:42Z"},
     "ultron.pth": {"size": 55173827, "updated_at": "2026-12-28T03:10:22Z"},
     "viernes.pth": {"size": 55175679, "updated_at": "2026-12-28T17:19:50Z"},
@@ -83,7 +85,7 @@ def prune_obsolete_rvc_files() -> list[Path]:
             removed.append(old_c2)
         except OSError:
             pass
-    for char_name in ("circ", "cortana", "jarvis", "ultron", "viernes"):
+    for char_name in ("circ", "cortana", "edith", "jarvis", "ultron", "viernes"):
         char_dir = rvc_dir / char_name
         if not char_dir.exists():
             continue
@@ -308,6 +310,27 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
             ),
         ],
         voice_key="char_circ",
+        region="Personajes",
+        quality="Actriz GAN (40 kHz)",
+    ),
+    VoiceCatalogItem(
+        id="rvc_actor_edith",
+        engine="rvc",
+        label="★ RVC v2 · E.D.I.T.H. (Claudia Beck · VisionQuest GAN 280 ep 40 kHz Español Latino)",
+        lang="es_MX",
+        size_mb="68 MB",
+        offline=True,
+        files=[
+            (
+                "https://github.com/WarMachine027/jarvis-agent/releases/download/voices-rvc-v2/edith.pth",
+                "models/rvc/edith/edith.pth",
+            ),
+            (
+                "https://github.com/WarMachine027/jarvis-agent/releases/download/voices-rvc-v2/added_edith_v2.index",
+                "models/rvc/edith/added_edith_v2.index",
+            ),
+        ],
+        voice_key="char_edith",
         region="Personajes",
         quality="Actriz GAN (40 kHz)",
     ),

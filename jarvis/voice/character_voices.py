@@ -6,6 +6,7 @@ Personajes incluidos de fábrica (`jarvis/voice/presets/character_packs.npz`, 10
 - `char_viernes` : Viernes / Friday (MCU · Español Latino)
 - `char_cortana` : Cortana / Joyeuse (Erica Edwards · Halo 4 + Halo Infinite Español Latino)
 - `char_circ`    : CIRC (Halo Infinite · Español Latino)
+- `char_edith`   : E.D.I.T.H. (Claudia Beck · VisionQuest Español Latino)
 
 Además incluye:
 - Masterización acústica sutil de estudio por personaje (`apply_character_mastering`, activable/desactivable).
@@ -121,6 +122,19 @@ CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
         mandala_mode="sacred_kaleidoscope",
         sample_quote="¡Sistemas listos, Spartan! ¡Qué emoción trabajar contigo en la misión de hoy!",
     ),
+    "char_edith": CharacterVoicePreset(
+        key="char_edith",
+        display_name="★ E.D.I.T.H. (Claudia Beck · RVC v2 VisionQuest Español Latino)",
+        character_name="Edith",
+        actor_credit="Modelo RVC v2 de Claudia Beck (voz oficial E.D.I.T.H. VisionQuest Español Latino)",
+        wake_words=("edith", "e.d.i.t.h", "oye edith", "hey edith", "edif"),
+        default_speed=1.03,
+        edge_voice="es-MX-DaliaNeural",
+        piper_model="models/piper/es_MX-claude-high.onnx",
+        theme_accent="#38bdf8",
+        mandala_mode="arc_reactor",
+        sample_quote="Hola Peter. Todos los protocolos tácticos de Edith están en línea.",
+    ),
 }
 
 STOCK_SPANISH_FAVORITES: list[str] = [
@@ -129,6 +143,7 @@ STOCK_SPANISH_FAVORITES: list[str] = [
     "char_viernes",
     "char_cortana",
     "char_circ",
+    "char_edith",
     "em_alex",
     "ef_dora",
     "em_santa",
@@ -225,6 +240,8 @@ def infer_active_character_key(voice_key: str, assistant_name: str = "") -> Opti
         return "char_viernes"
     if "circ" in vk:
         return "char_circ"
+    if "edith" in vk or "e.d.i.t.h" in vk:
+        return "char_edith"
     nm = (assistant_name or "").strip().lower()
     if nm in ("ultron", "ultrón"):
         return "char_ultron"
@@ -234,6 +251,8 @@ def infer_active_character_key(voice_key: str, assistant_name: str = "") -> Opti
         return "char_viernes"
     if nm == "circ":
         return "char_circ"
+    if nm in ("edith", "e.d.i.t.h", "e.d.i.t.h."):
+        return "char_edith"
     if nm == "jarvis":
         return "char_jarvis"
     return None

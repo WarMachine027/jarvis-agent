@@ -7,6 +7,7 @@ en español latino nativo hacia el tracto vocal real de los actores de doblaje:
 - `char_viernes` : Viernes / Friday (Cony Madera · MCU Latino)     -> `models/rvc/viernes/`
 - `char_cortana` : Cortana / Joyeuse (Erica Edwards)               -> `models/rvc/cortana/`
 - `char_circ`    : CIRC (Claudia Garzón · Halo Infinite Latino)    -> `models/rvc/circ/`
+- `char_edith`   : E.D.I.T.H. (Claudia Beck · VisionQuest Latino)  -> `models/rvc/edith/`
 - `rvc_<slug>`   : Cualquier paquete RVC v2 (.zip / .pth + .index) importado por el usuario en `models/rvc/custom/<slug>/`.
 
 Arquitectura del motor (basada en RVC v2 / Applio MIT, sin fairseq, sin librosa, sin torchaudio):
@@ -144,6 +145,22 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         index_rate=0.85,
         protect=0.33,
         rms_mix_rate=0.25,
+    ),
+    "char_edith": CharacterRVCProfile(
+        character_key="char_edith",
+        folder_name="edith",
+        actor_name="Claudia Beck (E.D.I.T.H. · VisionQuest Español Latino)",
+        donor_gender="female",
+        donor_piper_models=(
+            "kokoro:ef_dora",
+            "models/piper/es_MX-claude-high.onnx",
+            "models/piper/es_MX-cortana-19669-epoch-high.onnx",
+        ),
+        donor_edge_voice="es-MX-DaliaNeural",
+        pitch_shift=4,
+        index_rate=0.55,
+        protect=0.45,
+        rms_mix_rate=0.75,
     ),
 }
 
@@ -305,6 +322,11 @@ def resolve_rvc_voice_files(voice_key: str) -> tuple[Optional[Path], Optional[Pa
         "char_circ": "char_circ",
         "rvc_circ": "char_circ",
         "circ": "char_circ",
+        "char_edith": "char_edith",
+        "rvc_edith": "char_edith",
+        "edith": "char_edith",
+        "e.d.i.t.h": "char_edith",
+        "e.d.i.t.h.": "char_edith",
     }
     if vk_low in alias_map:
         ckey = alias_map[vk_low]
