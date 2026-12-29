@@ -563,6 +563,10 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
         old_tauri_dir = PROJECT_ROOT / "ui_tauri"
         if old_tauri_dir.is_dir():
             shutil.rmtree(old_tauri_dir, ignore_errors=True)
+        # Si el usuario eligió explícitamente Rust nativo (`ui.engine: native`), mantener su binario actualizado
+        cur_engine = str(((user_cfg_data.get("ui") or {}).get("engine")) or "tkinter").strip().lower()
+        if cur_engine == "native":
+            sync_native_ui_binary(report_cb=_report)
     except OSError:
         pass
 

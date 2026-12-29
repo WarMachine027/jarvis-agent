@@ -733,6 +733,12 @@ class StudioController:
             threading.Thread(target=_upd, daemon=True).start()
             return {"ok": True}
 
+        if action == "switch_to_tkinter":
+            self.app.config.ui.engine = "tkinter"
+            save_config(self.app.config, self.config_path)
+            threading.Timer(0.25, restart_updated_application).start()
+            return {"ok": True, "engine": "tkinter"}
+
         if action == "restart_app":
             threading.Timer(0.2, restart_updated_application).start()
             return {"ok": True}

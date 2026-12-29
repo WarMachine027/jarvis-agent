@@ -654,7 +654,10 @@ impl StudioApp {
                     }
                     ui.label(RichText::new(format!("{} · {}", if tools_ok { "Tools: OK" } else { "Sin Tools" }, if vis_ok { "Visión: OK" } else { "Sin Visión" })).color(Color32::from_rgb(96, 165, 250)).size(11.0));
                     ui.label(RichText::new(&self.vram_label).color(Color32::from_rgb(154, 166, 186)).size(11.0));
-                    ui.label(RichText::new("Rust Nativo (0 Chromium)").color(Color32::from_rgb(16, 185, 129)).size(11.0));
+                    if ui.small_button(RichText::new("UI: Rust -> Tkinter").color(Color32::from_rgb(16, 185, 129)).size(11.0)).on_hover_text("Cambiar a Tkinter estable (100% paridad) y reiniciar.").clicked() {
+                        self.client.action("switch_to_tkinter", json!({}), "switch_tk", self.tx.clone());
+                        ctx.send_viewport_cmd(ViewportCommand::Close);
+                    }
                 });
             });
     }
@@ -977,6 +980,14 @@ impl StudioApp {
     }
 
     fn ui_tab_system(&mut self, ui: &mut egui::Ui, bg: Color32, bdr: Color32, _acc: Color32) {
+        Self::card(ui, bg, bdr, "INTERFAZ GRÁFICA (MOTOR UI)", "Cambia entre Tkinter estable (100% paridad) y Rust nativo (GPU 60 fps).", |ui| {
+            ui.label(RichText::new("Activo ahora: Rust nativo (GPU 60 fps · 0 Chromium)").size(11.0).color(Color32::from_rgb(16, 185, 129)));
+            if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Cambiar a Tkinter estable y reiniciar")).clicked() {
+                self.client.action("switch_to_tkinter", json!({}), "switch_tk", self.tx.clone());
+                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+            }
+        });
+
         Self::card(ui, bg, bdr, "TELEMETRÍA LOCAL (0% EXTERNA)", "Estado del sistema y ventanas nativas.", |ui| {
             ui.label(RichText::new(format!("Versión: {} | Modelo: {} | Skills: {} | Tools: {}",
                 self.boot["version"].as_str().unwrap_or("?"), self.f_model,
@@ -1006,14 +1017,6 @@ impl StudioApp {
                 }}), self.tx.clone());
                 self.register_hotkeys();
                 self.push_log("ok", "4 atajos globales registrados en Rust ✓".into());
-            }
-        });
-
-        Self::card(ui, bg, bdr, "INTERFAZ GRÁFICA (MOTOR UI)", "Cambia entre Tkinter estable (100% paridad) y Rust nativo (GPU 60 fps).", |ui| {
-            ui.label(RichText::new("Activo ahora: Rust nativo (GPU 60 fps · 0 Chromium)").size(11.0).color(Color32::from_rgb(16, 185, 129)));
-            if ui.add_sized([ui.available_width(), 26.0], egui::Button::new("Cambiar a Tkinter estable y reiniciar")).clicked() {
-                self.client.save_config(json!({ "ui": { "engine": "tkinter" } }), self.tx.clone());
-                self.client.action("restart_app", json!({}), "restart", self.tx.clone());
             }
         });
 
