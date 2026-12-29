@@ -82,6 +82,37 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- MODELOS E INFERENCIA ---
     QAEntry(
         category="Modelos e Inferencia",
+        question="¿Cuál es la diferencia entre Ollama y LM Studio y cuál me conviene más?",
+        answer=(
+            "Ambos ejecutan modelos de IA locales (como Gemma 4, Qwen 3, Llama, DeepSeek) en tu PC usando el mismo motor base (`llama.cpp`), pero están pensados para usos distintos:\n"
+            "• **Ollama (Recomendado para este asistente 24/7):** ligero (~13 MB en reposo), corre en segundo plano sin ventana, se gestiona automático por API, permite descargar/desinstalar modelos desde Studio y **libera VRAM/RAM solo con `keep_alive` o «Modo juego»**.\n"
+            "• **LM Studio:** trae una interfaz gráfica muy bonita para chatear, comparar cuantizaciones exactas (`Q4_K_M`, `Q8_0`), ajustar capas GPU a mano y activar un servidor local OpenAI-compatible en `http://127.0.0.1:1234/v1`.\n"
+            "• **Veredicto:** sigue usando **Ollama** para el asistente 24/7. Si algún día quieres probar LM Studio (o tienes otro PC más potente con LM Studio abierto), puedes conectarlo sin dejar Ollama usando el modo **`hybrid`**."
+        ),
+        action_key="tab_model",
+        action_label="Abrir Motor de Inferencia →",
+    ),
+    QAEntry(
+        category="Modelos e Inferencia",
+        question="¿Cómo configuro la conexión `hybrid` paso a paso (API gratuita, LM Studio o mi otro PC RTX 5070)?",
+        answer=(
+            "El modo **`hybrid`** usa primero un servidor OpenAI-compatible y, si falla el internet o se acaba la cuota, cae **automáticamente** a tu Ollama local.\n"
+            "En **Studio → pestaña `Modelo` → Motor de Inferencia**:\n"
+            "1. Pon **Modo:** `hybrid`.\n"
+            "2. Rellena **URL OAI** y **Modelo** según lo que quieras conectar:\n"
+            "   • **Groq (rápido, tier gratis):** URL `https://api.groq.com/openai/v1` · Modelo ej. `llama-3.3-70b-versatile` · Var. clave `GROQ_API_KEY`.\n"
+            "   • **OpenRouter (modelos `:free`):** URL `https://openrouter.ai/api/v1` · Modelo ej. `google/gemma-3-27b-it:free` · Var. clave `OPENROUTER_API_KEY`.\n"
+            "   • **LM Studio en este PC:** URL `http://127.0.0.1:1234/v1` · Modelo exacto que cargaste en LM Studio · Sin clave.\n"
+            "   • **Tu otro PC con RTX 5070 (Ollama en red/Tailscale):** URL `http://<IP_RTX5070>:11434/v1` · Modelo ej. `gemma4:12b` · Sin clave.\n"
+            "3. Si usas API en la nube, guarda la clave en Windows (nunca en `config.yaml`) en PowerShell:\n"
+            "   `setx GROQ_API_KEY \"gsk_tu_clave\"` (y reinicia el asistente).\n"
+            "4. Pulsa **«Guardar modo y enrutador»**."
+        ),
+        action_key="tab_model",
+        action_label="Configurar Modo Híbrido →",
+    ),
+    QAEntry(
+        category="Modelos e Inferencia",
         question="¿Para qué sirve el Motor de Inferencia y qué hace cada ajuste (num_ctx, temperature, num_predict, keep_alive)?",
         answer=(
             "El Motor de Inferencia es el «cerebro» que ejecuta el modelo de lenguaje (LLM) para entenderte, razonar y decidir qué herramientas usar (abrir apps, leer archivos, buscar en web, etc.).\n"
