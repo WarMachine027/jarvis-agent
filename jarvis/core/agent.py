@@ -113,9 +113,10 @@ def _select_relevant_tool_schemas(
     if not all_schemas:
         return []
     q = (user_text or "").lower()
-    # Conjunto base compacto (siempre útil para abrir apps/archivos y ejecutar tareas simples)
+    # Conjunto base compacto (siempre útil para abrir/cerrar apps/archivos y ejecutar tareas simples)
     selected: set[str] = {
         "open_app",
+        "close_app",
         "open_file",
         "focus_window",
         "run_powershell",
@@ -174,7 +175,7 @@ def _select_relevant_tool_schemas(
             "clipboard_set",
         })
 
-    if any(k in q for k in ("app", "programa", "abre", "abrir", "cierra", "cerrar", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
+    if any(k in q for k in ("app", "programa", "abre", "abrir", "cierra", "cerrar", "ciérr", "cierre", "apaga", "quita", "mata", "termina", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
         selected.update({"open_app", "close_app", "list_apps", "list_recent_files", "focus_window", "desktop_list_windows"})
 
     if any(k in q for k in ("recuerda", "recuerdame", "olvida", "olvidar", "aprende", "guarda", "siempre", "cuando te pida", "regla", "preferencia", "playbook", "skill", "gem", "mcp", "memoria")):

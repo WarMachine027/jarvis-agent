@@ -355,42 +355,106 @@ def focus_window(title_or_app: str) -> ToolResult:
     return ToolResult(ok=False, output=f"No encontré ninguna ventana abierta que coincida con '{title_or_app}'.")
 
 
+_CLOSE_APP_ALIASES: dict[str, tuple[str, ...]] = {
+    "edge": ("msedge", "edge"),
+    "navegador": ("msedge", "chrome", "brave", "firefox", "opera", "edge"),
+    "microsoft edge": ("msedge", "edge"),
+    "chrome": ("chrome",),
+    "google chrome": ("chrome",),
+    "solidworks": ("sldworks", "solidworks"),
+    "solid works": ("sldworks", "solidworks"),
+    "solid": ("sldworks", "solidworks"),
+    "word": ("winword", "word"),
+    "excel": ("excel",),
+    "powerpoint": ("powerpnt", "powerpoint"),
+    "calculadora": ("calculator", "calculatorapp", "calc"),
+    "bloc de notas": ("notepad", "bloc de notas"),
+    "notepad": ("notepad",),
+    "paint": ("mspaint", "paint"),
+    "vs code": ("code.exe", "visual studio code", "vscode"),
+    "vscode": ("code.exe", "visual studio code", "vscode"),
+    "visual studio code": ("code.exe", "visual studio code"),
+    "spotify": ("spotify",),
+    "whatsapp": ("whatsapp",),
+    "discord": ("discord",),
+    "steam": ("steam",),
+    "telegram": ("telegram",),
+    "youtube music": ("youtube music",),
+    "configuracion": ("systemsettings", "configuración", "settings"),
+    "configuración": ("systemsettings", "configuración", "settings"),
+    "ajustes": ("systemsettings", "configuración", "settings"),
+    "administrador de tareas": ("taskmgr", "administrador de tareas"),
+    "terminal": ("windowsterminal", "terminal"),
+    "cmd": ("cmd.exe", "símbolo del sistema"),
+    "vlc": ("vlc",),
+}
+
+
+def _expand_close_terms(raw_query: str) -> list[str]:
+    q = (raw_query or "").strip().lower()
+    terms: list[str] = [q] if q else []
+    for k, vals in _CLOSE_APP_ALIASES.items():
+        if q == k or k in q:
+            for v in vals:
+                if v not in terms:
+                    terms.append(v)
+    return terms
+
+
 def close_app(title_or_app: str, force: bool = False) -> ToolResult:
-    """Cierra una ventana o aplicación abierta."""
+    """Cierra una ventana o aplicación abierta (soporta alias en español, ventanas en bandeja y UWP)."""
     q = title_or_app.strip().lower()
     if not q:
         return ToolResult(ok=False, output="Especifica el nombre de la aplicación a cerrar.")
 
-    protected = {"explorer.exe", "svchost.exe", "csrss.exe", "wininit.exe", "dwm.exe", "ollama.exe"}
-    closed = []
+    terms = _expand_close_terms(q)
+    protected = {"explorer.exe", "svchost.exe", "csrss.exe", "wininit.exe", "dwm.exe", "ollama.exe", "pythonw.exe", "python.exe"}
+    closed: list[str] = []
+    matched_hwnds: set[int] = set()
 
+    # 1. Cierre limpio por ventana visible (WM_CLOSE)
     for w in _enum_visible_windows():
-        if q in w["title"].lower() or q in w["process"].lower():
-            if w["process"].lower() in protected:
-                continue
+        t_low = w["title"].lower()
+        p_low = w["process"].lower()
+        if p_low in protected:
+            continue
+        if any(term in t_low or term in p_low for term in terms):
             try:
                 win32gui.PostMessage(w["hwnd"], win32con.WM_CLOSE, 0, 0)
+                matched_hwnds.add(w["hwnd"])
                 closed.append(f"{w['title']} ({w['process']})")
             except Exception:
                 pass
 
     if closed:
-        time.sleep(0.5)
+        time.sleep(0.55)
+        if not force:
+            return ToolResult(ok=True, output=f"Se envió cierre a: {', '.join(closed[:5])}.")
+
+    # 2. Buscar procesos en segundo plano / bandeja del sistema / apps UWP que no tuvieron ventana visible
+    #    (o finalizar procesos si force=True y siguen vivos tras WM_CLOSE)
+    procs_closed: list[str] = []
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if not name or name in protected:
+                continue
+            if any(term in name for term in terms):
+                proc.terminate()
+                procs_closed.append(proc.info.get("name") or name)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+
+    if procs_closed:
+        uniq = sorted(set(procs_closed))
+        return ToolResult(ok=True, output=f"Procesos cerrados: {', '.join(uniq[:6])}.")
+    if closed:
         return ToolResult(ok=True, output=f"Se cerró: {', '.join(closed[:5])}.")
 
-    if force:
-        for proc in psutil.process_iter(["pid", "name"]):
-            name = (proc.info.get("name") or "").lower()
-            if q in name and name not in protected:
-                try:
-                    proc.terminate()
-                    closed.append(name)
-                except Exception:
-                    pass
-        if closed:
-            return ToolResult(ok=True, output=f"Procesos terminados: {', '.join(set(closed))}.")
-
-    return ToolResult(ok=False, output=f"No encontré una ventana o proceso abierto para '{title_or_app}'.")
+    # Dar pistas útiles de qué ventanas sí están abiertas ahora mismo
+    open_now = sorted({f"{w['title'][:36]} ({w['process']})" for w in _enum_visible_windows() if w["process"].lower() not in protected})
+    hint = f" Ventanas abiertas ahora: {', '.join(open_now[:6])}." if open_now else ""
+    return ToolResult(ok=False, output=f"No encontré una ventana o proceso abierto para '{title_or_app}'.{hint}")
 
 
 def register_windows_tools(registry: ToolRegistry) -> None:
