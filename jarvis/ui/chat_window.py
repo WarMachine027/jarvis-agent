@@ -8532,13 +8532,29 @@ class JarvisChatWindow:
         ckey = self._char_label_to_key.get(lbl, "char_jarvis")
         preset = CHARACTER_PRESETS[ckey]
         v = self.app.config.voice
-        use_rvc = is_character_rvc_ready(preset.key)
-        target_eng = "rvc" if use_rvc else "kokoro"
-        v.tts.engine = target_eng
-        v.tts.rvc_voice = preset.key
-        v.tts.kokoro_voice = preset.key
-        v.tts.kokoro_speed = preset.default_speed
-        v.tts.edge_voice = preset.edge_voice
+        use_piper_cortana = False
+        piper_rel = str(getattr(preset, "piper_model", "") or "").strip()
+        if preset.key == "char_cortana" and piper_rel and (PROJECT_ROOT / piper_rel).exists():
+            use_piper_cortana = True
+
+        use_rvc = (not use_piper_cortana) and is_character_rvc_ready(preset.key)
+        if use_piper_cortana:
+            target_eng = "piper"
+            v.tts.engine = "piper"
+            v.tts.voice_model = piper_rel
+            v.tts.voice_config = f"{piper_rel}.json"
+            v.tts.kokoro_voice = preset.key
+            v.tts.rvc_voice = preset.key
+            v.tts.kokoro_speed = preset.default_speed
+            v.tts.edge_voice = preset.edge_voice
+            self.voice_key_var.set(piper_rel)
+        else:
+            target_eng = "rvc" if use_rvc else "kokoro"
+            v.tts.engine = target_eng
+            v.tts.rvc_voice = preset.key
+            v.tts.kokoro_voice = preset.key
+            v.tts.kokoro_speed = preset.default_speed
+            v.tts.edge_voice = preset.edge_voice
         self.tts_engine_var.set(target_eng)
         self.kokoro_speed_var.set(preset.default_speed)
         self._refresh_voice_key_options()
@@ -8552,9 +8568,14 @@ class JarvisChatWindow:
             self.app.tts.config = v.tts
             self.app.tts.reset_engine()
         save_config(self.app.config, self.config_path)
-        mode_tag = "RVC v2 Actor Real 40/48 kHz · 100% local" if use_rvc else "Kokoro ONNX 24 kHz"
-        self._log_console(f"★ Voz de personaje activada: {preset.display_name} ({mode_tag}).", "ok" if use_rvc else "warn")
-        if not use_rvc:
+        if use_piper_cortana:
+            mode_tag = "Piper Cortana 19,669 épocas · 100% local"
+        elif use_rvc:
+            mode_tag = "RVC v2 Actor Real 40/48 kHz · 100% local"
+        else:
+            mode_tag = "Kokoro ONNX 24 kHz"
+        self._log_console(f"★ Voz de personaje activada: {preset.display_name} ({mode_tag}).", "ok" if (use_rvc or use_piper_cortana) else "warn")
+        if (not use_rvc) and (not use_piper_cortana):
             try:
                 from jarvis.voice.rvc_engine import explain_rvc_missing
 

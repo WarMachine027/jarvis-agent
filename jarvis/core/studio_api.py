@@ -835,7 +835,13 @@ class StudioController:
             p = CHARACTER_PRESETS.get(ckey)
             if p is None:
                 return {"ok": False, "error": f"Personaje inválido: {ckey}"}
-            self.app.config.voice.tts.engine = "rvc"
+            piper_rel = str(getattr(p, "piper_model", "") or "").strip()
+            if ckey == "char_cortana" and piper_rel and (PROJECT_ROOT / piper_rel).exists():
+                self.app.config.voice.tts.engine = "piper"
+                self.app.config.voice.tts.voice_model = piper_rel
+                self.app.config.voice.tts.voice_config = f"{piper_rel}.json"
+            else:
+                self.app.config.voice.tts.engine = "rvc"
             self.app.config.voice.tts.rvc_voice = ckey
             self.app.config.voice.tts.kokoro_voice = ckey
             self.app.config.voice.tts.kokoro_speed = p.default_speed
