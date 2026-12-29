@@ -423,6 +423,10 @@ def open_file(query: str, app: str = "") -> ToolResult:
                         dirnames[:] = []
                     for fn in filenames:
                         fp = Path(dirpath) / fn
+                        # Nunca abrir accesos directos (.lnk/.url) desde open_file: eso corresponde a open_app
+                        # (evita lanzar scripts auxiliares tipo 'Activar Guardián Prioridad SOLIDWORKS.lnk').
+                        if fp.suffix.lower() in (".lnk", ".url", ".exe", ".bat", ".cmd"):
+                            continue
                         if str(fp).lower() in seen:
                             continue
                         sc = _fuzzy_score_file(q, fn, str(fp))
@@ -433,9 +437,18 @@ def open_file(query: str, app: str = "") -> ToolResult:
                 continue
 
     if not candidates:
+        # Si el LLM llamó por error open_file con el nombre de un programa (ej. 'SolidWorks'),
+        # delegar de forma segura a open_app (que sí rankea la app principal sobre scripts auxiliares).
+        try:
+            from jarvis.tools.windows_apps import open_app as _open_app, resolve_app_match
+            matches = resolve_app_match(q)
+            if matches and float(matches[0].get("score", 0)) >= 75.0:
+                return _open_app(q)
+        except Exception:
+            pass
         return ToolResult(
             ok=False,
-            output=f"No encontré ningún archivo reciente o local que coincida con '{q}'.",
+            output=f"No encontré ningún archivo reciente o local que coincida con '{q}'. Si querías abrir un programa, usa open_app.",
         )
 
     candidates.sort(key=lambda x: x[0], reverse=True)
@@ -525,7 +538,7 @@ def register_file_tools(registry: ToolRegistry) -> None:
     registry.register(
         ToolSpec(
             name="open_file",
-            description="Busca y abre directamente un archivo reciente de SolidWorks u otra app (Word, Excel, PDF, etc.) por nombre aproximado o ruta, sin tener que navegar por menús visuales.",
+            description="Abre un DOCUMENTO o archivo reciente (.SLDPRT, .SLDASM, .PDF, .DOCX, .XLSX, .TXT). NO uses open_file para abrir programas/apps (para apps como SolidWorks, Spotify o WhatsApp usa SIEMPRE open_app).",
             parameters={
                 "type": "object",
                 "properties": {

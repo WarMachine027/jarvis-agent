@@ -73,7 +73,8 @@ COMPACT_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal 100% local 
 {user_profile_block}{active_gem_block}{playbooks_block}
 Reglas críticas:
 - Cuando el usuario pida hacer CUALQUIER acción en su PC (abrir, cerrar, enfocar apps o el Explorador de archivos/carpetas, escribir/leer WhatsApp, controlar música, buscar en web, leer pantalla o ejecutar comandos), NO respondas solo con texto ni digas que ya lo hiciste: SIEMPRE llama primero a las herramientas mediante `tool_calls`.
-- Si pide varias acciones en una frase (ej. cerrar una app y abrir otra), llama a TODAS las herramientas necesarias en el mismo turno (o encadénalas).
+- Para abrir programas o apps (SolidWorks, WhatsApp, Edge, Spotify, Calculadora, etc.) usa SIEMPRE `open_app`, NUNCA `open_file` (eso es solo para documentos).
+- Si pide varias tareas en un mismo mensaje (ej. cerrar apps, abrir SolidWorks y escribirle a alguien en WhatsApp), ejecuta TODAS las herramientas necesarias hasta terminarlas antes de responder.
 - Nunca inventes resultados ni placeholders: afirma que completaste una tarea solo cuando la herramienta haya devuelto `ok: true` en ESTE turno.
 - Responde en 1 o 2 frases cortas, naturales, en español y sin markdown."""
 
@@ -116,28 +117,33 @@ def _select_relevant_tool_schemas(
     user_text: str,
     all_schemas: list[dict[str, Any]],
     has_attachments: bool = False,
+    max_tools: int = 16,
 ) -> list[dict[str, Any]]:
     """Selecciona únicamente las herramientas relevantes para evitar desbordar num_ctx=4096 y acelerar CPU 5x–10x."""
     if not all_schemas:
         return []
     q = (user_text or "").lower()
-    # Conjunto base compacto (siempre útil para abrir/cerrar apps/archivos y ejecutar tareas simples)
-    selected: set[str] = {
-        "open_app",
-        "close_app",
-        "open_file",
-        "focus_window",
-        "run_powershell",
-    }
+    # Conjunto base ultra-compacto (apps y ventanas); open_file/run_powershell se añaden bajo demanda
+    core: list[str] = ["open_app", "close_app", "focus_window"]
+    selected: set[str] = set(core)
+    priority: list[str] = list(core)
+
+    def _add(names: list[str]) -> None:
+        for nm in names:
+            if nm not in selected:
+                selected.add(nm)
+                priority.append(nm)
 
     if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escrib", "escríb", "mand", "mánd", "envi", "enví", "reenv", "respond", "dile", "digas", "avis", "avís", "chate", "contacto")):
-        selected.update({"whatsapp_open_chat", "whatsapp_read_chat", "whatsapp_write_message", "desktop_read_screen_ocr"})
+        _add(["whatsapp_open_chat", "whatsapp_write_message", "whatsapp_read_chat"])
 
     if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ", "youtube music", "sonando", "qué suena", "que suena")):
-        selected.update({"spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"})
+        _add(["spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"])
 
-    if any(k in q for k in ("edge", "navegador", "chrome", "web", "página", "pagina", "url", "http", "www", "google", "youtube", "correo", "gmail", "outlook", "email", "precio", "compra", "carrito", "amazon", "mercado libre", "busca", "buscar", "internet")):
-        selected.update({
+    q_no_remote = q.replace("escritorio remoto de chrome", "escritorio remoto").replace("chrome remote desktop", "escritorio remoto")
+    wants_web_nav = any(k in q_no_remote for k in ("web", "página", "pagina", "url", "http", "www", "google", "youtube", "correo", "gmail", "outlook", "email", "precio", "compra", "carrito", "amazon", "mercado libre", "busca", "buscar", "internet", "navega"))
+    if wants_web_nav:
+        _add([
             "open_in_my_edge",
             "web_search",
             "fetch_url",
@@ -149,12 +155,12 @@ def _select_relevant_tool_schemas(
             "browser_press_key",
             "browser_scroll",
             "browser_send_email",
-            "browser_screenshot",
-        })
+        ])
+    elif any(k in q_no_remote for k in ("edge", "navegador", "chrome")):
+        _add(["open_in_my_edge"])
 
-    if has_attachments or any(k in q for k in ("pantalla", "monitor", "segundo monitor", "lee", "leer", "mira", "ve ", "ver ", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "escribe en", "tecla", "atajo", "escríb", "scroll", "baja", "sube")):
-        selected.update({
-            "desktop_list_monitors",
+    if has_attachments or any(k in q_no_remote for k in ("pantalla", "monitor", "segundo monitor", "lee", "leer", "mira", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "tecla", "atajo", "scroll")):
+        _add([
             "desktop_read_screen_ocr",
             "desktop_screenshot",
             "desktop_click",
@@ -165,12 +171,13 @@ def _select_relevant_tool_schemas(
             "desktop_list_windows",
             "desktop_inspect_window",
             "desktop_drag",
-            "desktop_wait",
-        })
+            "desktop_list_monitors",
+        ])
 
     q_no_explorer = q.replace("explorador de archivos", "explorador").replace("file explorer", "explorador")
     if any(k in q_no_explorer for k in ("archivo", "carpeta", "documento", "txt", "pdf", "word", "excel", "código", "codigo", "parche", "patch", "copia", "mueve", "borra", "elimina", "busca archivo", "reciente", "portapapeles", "clipboard", "crea", "edita")):
-        selected.update({
+        _add([
+            "open_file",
             "list_recent_files",
             "search_files",
             "list_directory",
@@ -182,10 +189,13 @@ def _select_relevant_tool_schemas(
             "delete_file",
             "clipboard_get",
             "clipboard_set",
-        })
+        ])
 
     if any(k in q for k in ("app", "programa", "abre", "abrir", "cierra", "cerrar", "ciérr", "cierre", "apaga", "quita", "mata", "termina", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
-        selected.update({"open_app", "close_app", "list_apps", "list_recent_files", "focus_window", "desktop_list_windows"})
+        _add(["open_app", "close_app", "list_apps", "focus_window"])
+
+    if any(k in q for k in ("powershell", "comando", "script", "terminal", "cmd", "consola", "servicio", "proceso", "ping")):
+        _add(["run_powershell"])
 
     if any(k in q for k in ("recuerda", "recuerdame", "olvida", "olvidar", "aprende", "guarda", "siempre", "cuando te pida", "regla", "preferencia", "playbook", "skill", "gem", "mcp", "memoria")):
         selected.update({
@@ -232,18 +242,28 @@ def _select_relevant_tool_schemas(
     if len(selected) <= 4:
         selected.update({"web_search", "list_recent_files", "close_app", "desktop_read_screen_ocr", "remember_fact", "save_app_playbook"})
 
-    # Aprendizaje local desde trazas (OpenJarvis learning/): añadir hasta 3 herramientas con éxito histórico probado
+    # Aprendizaje local desde trazas (OpenJarvis learning/): añadir hasta 2 herramientas con éxito histórico probado
     try:
         from jarvis.core.learning import suggest_tools_for_query
 
         avail = {s.get("function", {}).get("name") for s in all_schemas if s.get("function", {}).get("name")}
-        for t_learned in suggest_tools_for_query(user_text, avail, max_extra=3):
-            selected.add(t_learned)
+        for t_learned in suggest_tools_for_query(user_text, avail, max_extra=2):
+            # Nunca dejar que una sugerencia histórica meta open_file en una orden de solo apps/mensajes
+            if t_learned == "open_file" and "archivo" not in q_no_explorer and "documento" not in q_no_explorer and "pdf" not in q_no_explorer:
+                continue
+            _add([t_learned])
     except Exception:
         pass
 
-    filtered = [s for s in all_schemas if s.get("function", {}).get("name") in selected]
-    return filtered or all_schemas[:10]
+    by_name = {s.get("function", {}).get("name"): s for s in all_schemas if s.get("function", {}).get("name")}
+    ordered = [by_name[n] for n in priority if n in by_name]
+    for s in all_schemas:
+        nm = s.get("function", {}).get("name")
+        if nm in selected and nm not in priority:
+            ordered.append(s)
+    if max_tools > 0 and len(ordered) > max_tools:
+        ordered = ordered[:max_tools]
+    return ordered or all_schemas[:10]
 
 
 _FAST_SPOTIFY_URL_RE = re.compile(

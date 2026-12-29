@@ -56,6 +56,19 @@ _AUXILIARY_WORDS = {
     "help",
     "rx",
     "fast start",
+    "guardian",
+    "optimizar",
+    "optimizacion",
+    "activar",
+    "desactivar",
+    "prioridad",
+    "script",
+    "server",
+    "install",
+    "remove",
+    "patch",
+    "repair",
+    "fix",
 }
 
 
