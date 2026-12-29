@@ -159,11 +159,6 @@ def main() -> int:
     sfx = _instance_mutex_suffix(args.config)
 
     if args.chat:
-        if not _acquire_single_instance_mutex(f"Local\\JarvisChatWindowSingleton{sfx}"):
-            print("La ventana de chat de esta instancia ya está abierta.")
-            return 0
-        # La ventana textual es apoyo: asegurar que el servicio de voz 24/7 siga activo en segundo plano
-        _ensure_background_voice_running(args.config)
         # Selector de interfaz gráfica: CLI --ui tiene prioridad; en --ui auto se respeta config.yaml -> ui.engine
         # ("tkinter" por defecto con 100% paridad y bandeja 24/7 con aro de colores; "native" = Rust egui GPU 60 fps).
         ui_mode = args.ui
@@ -175,6 +170,10 @@ def main() -> int:
         ]
         native_exe = next((p for p in native_candidates if p.exists()), None)
         if ui_mode in ("native", "tauri") and native_exe is not None:
+            if not _acquire_single_instance_mutex(f"Local\\JarvisChatWindowSingleton{sfx}"):
+                print("La ventana de chat de esta instancia ya está abierta.")
+                return 0
+            _ensure_background_voice_running(args.config)
             import secrets
             import socket
 
@@ -207,7 +206,19 @@ def main() -> int:
                     srv.stop()
                 return 0
             print(f"No se pudo iniciar servidor Studio ({msg}); usando fallback Tkinter.")
-        app.run_chat_gui(config_path=args.config)
+
+        # MODO UNIFICADO (1 SOLO proceso Python): Voz 24/7 + Bandeja con aro de colores + Panel Studio comparten memoria
+        if not _acquire_single_instance_mutex(f"Local\\JarvisLocalAssistantSingleton{sfx}"):
+            # Si ya está ejecutándose en la bandeja del sistema, señalarle que muestre la ventana al instante (<50 ms)
+            try:
+                sig = PROJECT_ROOT / "data" / ".show_panel_signal"
+                sig.parent.mkdir(parents=True, exist_ok=True)
+                sig.write_text(str(os.getpid()), encoding="utf-8")
+            except Exception:
+                pass
+            print("La instancia unificada ya está activa; abriendo panel de control.")
+            return 0
+        app.run_unified_gui(config_path=args.config)
         return 0
 
     if args.cli:

@@ -133,6 +133,7 @@ class JarvisTray:
         assistant_name: str = "Jarvis",
         on_cancel: Optional[Callable[[], None]] = None,
         mandala_mode: Optional[str] = None,
+        on_open_chat: Optional[Callable[[], None]] = None,
     ) -> None:
         self.state = state
         self.log_file = log_file
@@ -141,6 +142,7 @@ class JarvisTray:
         self.on_release_vram = on_release_vram
         self.on_exit = on_exit
         self.on_cancel = on_cancel
+        self.on_open_chat = on_open_chat
         self.theme = theme
         self.mandala_mode = mandala_mode
         self.assistant_name = (assistant_name or "Jarvis").strip()
@@ -239,6 +241,12 @@ class JarvisTray:
         subprocess.Popen(["explorer.exe", str(PROJECT_ROOT)])
 
     def _open_chat_window(self, icon, item) -> None:
+        if self.on_open_chat is not None:
+            try:
+                self.on_open_chat()
+                return
+            except Exception:
+                pass
         vbs = PROJECT_ROOT / "start_jarvis_chat.vbs"
         if vbs.exists():
             subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT))

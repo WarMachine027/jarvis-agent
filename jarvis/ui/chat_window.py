@@ -1256,9 +1256,23 @@ class _DarkModal(tk.Toplevel):
 class JarvisChatWindow:
     """Interfaz Studio moderna de chat, consola inferior y centro de control local."""
 
-    def __init__(self, app: JarvisApplication, config_path: Optional[str | Path] = None) -> None:
+    def __init__(
+        self,
+        app: JarvisApplication,
+        config_path: Optional[str | Path] = None,
+        unified_mode: bool = False,
+    ) -> None:
         self.app = app
         self.config_path = config_path
+        self.unified_mode = bool(unified_mode)
+        self._force_quitting = False
+        self._show_sig_file = PROJECT_ROOT / "data" / ".show_panel_signal"
+        self._last_show_sig_mtime: float = 0.0
+        try:
+            if self._show_sig_file.exists():
+                self._last_show_sig_mtime = self._show_sig_file.stat().st_mtime
+        except Exception:
+            pass
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._is_busy = False
         self._panel_visible = True
@@ -5509,6 +5523,14 @@ class JarvisChatWindow:
 
     def _drain_queue(self) -> None:
         try:
+            if self._show_sig_file.exists():
+                mt_s = self._show_sig_file.stat().st_mtime
+                if mt_s > self._last_show_sig_mtime:
+                    self._last_show_sig_mtime = mt_s
+                    self.show_window()
+        except Exception:
+            pass
+        try:
             if CANCEL_SIGNAL_FILE.exists():
                 mt = CANCEL_SIGNAL_FILE.stat().st_mtime
                 if mt > self._last_cancel_sig_mtime:
@@ -7727,9 +7749,9 @@ class JarvisChatWindow:
         if not self.root.winfo_exists():
             return
         t0 = time.perf_counter()
-        delay_ms = 160
+        delay_ms = 220
         try:
-            # Pausar renderizado a 0% CPU cuando la ventana está minimizada/oculta o el modo es 'off'
+            # Pausar renderizado a 0.0% CPU cuando la ventana está minimizada/oculta en bandeja o modo 'off'
             st = self.root.state()
             if (
                 st not in ("iconic", "withdrawn")
@@ -7737,13 +7759,33 @@ class JarvisChatWindow:
                 and self._mandala is not None
                 and self._mandala.mode != "off"
             ):
-                self._render_mandala_once()
+                vw = self.chat_canvas.winfo_width()
+                vh = self.chat_canvas.winfo_height()
+                top_y = float(self.chat_canvas.canvasy(0))
+                rms, bands, src = AUDIO_BUS.sample_now()
+                cur_state = "thinking" if self._is_busy else self.app.state.state.value
+                self._mandala.agent_state = cur_state
+                self._mandala.render_frame(
+                    viewport_w=vw,
+                    viewport_h=vh,
+                    scroll_top_y=top_y,
+                    audio_rms=rms,
+                    audio_bands=bands,
+                    audio_source=src,
+                )
+                # Ritmo adaptativo: 16 FPS suaves en reposo (~4x menos CPU que 60 FPS), 30 FPS al hablar/pensar/tocar
+                is_active = (
+                    rms > 0.025
+                    or cur_state in ("thinking", "executing", "speaking", "recording")
+                    or bool(self._mandala._ripples)
+                    or self._mandala._ptr_boost > 0.08
+                )
                 smooth = bool(getattr(self.app.config.ui, "smooth_animations", True))
-                target_ms = 16.6 if smooth else 40.0
+                target_ms = (33.3 if is_active else 62.5) if smooth else 75.0
                 elapsed_ms = (time.perf_counter() - t0) * 1000.0
-                delay_ms = max(4, int(round(target_ms - elapsed_ms)))
+                delay_ms = max(12, int(round(target_ms - elapsed_ms)))
         except Exception:
-            delay_ms = 34
+            delay_ms = 65
         self._mandala_job = self.root.after(delay_ms, self._tick_mandala)
 
     def _on_mandala_settings_changed(self, _e: Any = None) -> None:
@@ -9130,18 +9172,64 @@ class JarvisChatWindow:
     def _restart_jarvis(self) -> None:
         self._log_console(f"Reiniciando Asistente de IA Local ({self.assistant_name})...", "warn")
         try:
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
+            my_pid = os.getpid()
             py = sys.executable
             script = str(PROJECT_ROOT / "run_jarvis.py")
-            args = [py, script, "--chat"]
-            if self.config_path:
-                args.extend(["--config", str(self.config_path)])
-            subprocess.Popen(args, cwd=str(PROJECT_ROOT))
+            cfg_arg = f' --config "{self.config_path}"' if self.config_path else ""
+            ps_relaunch = (
+                f"Wait-Process -Id {my_pid} -Timeout 5 -ErrorAction SilentlyContinue; "
+                f"Start-Sleep -Milliseconds 350; "
+                f"Start-Process -FilePath '{py}' -ArgumentList '\"{script}\" --chat{cfg_arg}' -WorkingDirectory '{PROJECT_ROOT}'"
+            )
+            subprocess.Popen(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_relaunch],
+                cwd=str(PROJECT_ROOT),
+                **hidden_subprocess_kwargs(),
+            )
         except Exception as exc:
             messagebox.showerror("Error al reiniciar", str(exc), parent=self.root)
             return
+        self._force_quitting = True
         self._on_close()
 
+    def show_window(self) -> None:
+        """Trae al frente la ventana unificada en <50 ms desde la bandeja o atajo global."""
+        if not self.root.winfo_exists():
+            return
+        try:
+            self.root.after(0, lambda: (self.root.deiconify(), self.root.lift(), self.root.focus_force(), self._render_mandala_once()))
+        except Exception:
+            pass
+
+    def request_cancel(self) -> None:
+        """Propaga cancelación al hilo UI desde atajos/bandeja del mismo proceso."""
+        if self.root.winfo_exists():
+            try:
+                self.root.after(0, self._cancel_operation)
+            except Exception:
+                pass
+
+    def force_quit(self) -> None:
+        """Cierra definitivamente la instancia unificada (panel + voz 24/7 + bandeja)."""
+        self._force_quitting = True
+        try:
+            self.root.after(0, self._on_close)
+        except Exception:
+            self._on_close()
+
     def _on_close(self) -> None:
+        # En modo unificado, pulsar 'X' oculta el panel a la bandeja (0.0% CPU gráfico) sin apagar la voz 24/7.
+        if self.unified_mode and not self._force_quitting:
+            try:
+                self.root.withdraw()
+                if self._mandala is not None:
+                    self._mandala.clear()
+                self._log_console("Panel minimizado a la bandeja 24/7 (0% CPU gráfico).", "info")
+                return
+            except Exception:
+                pass
         if self._mandala_job is not None:
             try:
                 self.root.after_cancel(self._mandala_job)

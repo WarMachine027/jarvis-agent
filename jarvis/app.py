@@ -769,6 +769,54 @@ class JarvisApplication:
         win = JarvisChatWindow(app=self, config_path=config_path)
         win.run()
 
+    def run_unified_gui(self, config_path: str | Path | None = None) -> None:
+        """Ejecuta Voz 24/7 + Bandeja con aro de colores + Panel Studio en UN SOLO proceso Python (ahorra ~700-1,000 MB RAM)."""
+        log_path = setup_logging(self.config, verbose_console=False)
+        from jarvis.ui.chat_window import JarvisChatWindow
+
+        win = JarvisChatWindow(app=self, config_path=config_path, unified_mode=True)
+
+        self.pilot_monitor.start()
+        self.scheduler.extra_tick = self._check_due_reminders  # type: ignore[attr-defined]
+        if getattr(self.config, "scheduler", None) and self.config.scheduler.enabled:
+            self.scheduler.start()
+        if getattr(self.config, "api_server", None) and self.config.api_server.enabled:
+            self.start_api_server()
+        if getattr(self.config, "connectors", None) and self.config.connectors.telegram_enabled:
+            self.start_telegram_bridge()
+
+        self._voice_thread = threading.Thread(target=self._voice_loop, name="JarvisVoiceLoop", daemon=True)
+        self._voice_thread.start()
+
+        self.hotkeys = GlobalHotkeyManager(
+            invoke_combo=self.config.ui.hotkey_invoke,
+            cancel_combo=self.config.ui.hotkey_cancel,
+            pause_combo=getattr(self.config.ui, "hotkey_pause", "ctrl+alt+p"),
+            panel_combo=getattr(self.config.ui, "hotkey_panel", "ctrl+alt+j"),
+            on_invoke=lambda: (self.state.resume() if self.state.is_paused else None, self.state.trigger_manual_listen()),
+            on_cancel=lambda: (self.cancel_current_operation(), win.request_cancel()),
+            on_pause=self.toggle_pause_listening,
+            on_panel=win.show_window,
+        )
+        self.hotkeys.start()
+
+        if self.config.ui.tray_enabled:
+            self.tray = JarvisTray(
+                state=self.state,
+                log_file=log_path,
+                on_open_browser=self._open_browser_for_login,
+                on_reset_memory=self.agent.reset_memory,
+                on_release_vram=self._release_vram_now,
+                on_exit=win.force_quit,
+                theme=self.config.theme,
+                assistant_name=self.config.identity.name,
+                on_cancel=lambda: (self.cancel_current_operation(), win.request_cancel()),
+                on_open_chat=win.show_window,
+            )
+            threading.Thread(target=self.tray.run, name="JarvisTrayUnified", daemon=True).start()
+
+        win.run()
+
     def run_setup_browser(self) -> None:
         setup_logging(self.config, verbose_console=True)
         print("Abriendo Microsoft Edge con el perfil persistente de Jarvis...")
