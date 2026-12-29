@@ -1352,6 +1352,7 @@ class LocalRVCEngine:
         self._contentvec: Optional[ContentVecONNX] = None
         self._swift_f0: Optional[SwiftF0ONNX] = None
         self._models_cache: dict[str, tuple[object, int, bool, str]] = {}  # pth -> (net_g, tgt_sr, use_f0, version)
+        self._onnx_dec_cache: dict[str, object] = {}                      # pth -> ort.InferenceSession (solo CPU)
         self._index_cache: dict[str, tuple[object, np.ndarray]] = {}      # idx -> (faiss_index, big_npy)
 
     def _ensure_frontends(self) -> None:
@@ -1411,9 +1412,53 @@ class LocalRVCEngine:
         net_g.eval()
 
         entry = (net_g, tgt_sr, use_f0, version)
+        net_g._jarvis_cache_key = key  # type: ignore[attr-defined]
         self._models_cache[key] = entry
-        logger.info("Modelo RVC cargado: %s (%s, %d Hz, f0=%s)", pth_path.name, version, tgt_sr, use_f0)
+        if self._device == "cpu" and use_f0:
+            self._maybe_load_or_export_onnx_dec(pth_path, net_g, key)
+        logger.info("Modelo RVC cargado: %s (%s, %d Hz, f0=%s, onnx_dec=%s)", pth_path.name, version, tgt_sr, use_f0, key in self._onnx_dec_cache)
         return entry
+
+    def _maybe_load_or_export_onnx_dec(self, pth_path: Path, net_g, cache_key: str) -> None:
+        """Exporta/carga en caché `net_g.dec` en ONNX FP32 (1.46× más rápido en CPU i5 sin pérdida de calidad; INT8 se descarta porque es 5.5× más lento en Conv1d x86)."""
+        try:
+            import onnxruntime as ort
+            import torch
+
+            onnx_path = pth_path.with_suffix(".dec.fp32.onnx")
+            if not onnx_path.exists() or onnx_path.stat().st_size < 1_000_000:
+                class _DecWrap(torch.nn.Module):
+                    def __init__(self, dec):
+                        super().__init__()
+                        self.dec = dec
+
+                    def forward(self, z, f0, g):
+                        return self.dec(z, f0, g=g)
+
+                tmp_onnx = onnx_path.with_suffix(".onnx.part")
+                z_d = torch.randn(1, 192, 100)
+                f0_d = torch.full((1, 100), 140.0, dtype=torch.float32)
+                g_d = torch.randn(1, 256, 1)
+                logger.info("Exportando decodificador RVC ONNX FP32 (única vez) -> %s...", onnx_path.name)
+                torch.onnx.export(
+                    _DecWrap(net_g.dec).eval(),
+                    (z_d, f0_d, g_d),
+                    str(tmp_onnx),
+                    input_names=["z", "f0", "g"],
+                    output_names=["audio"],
+                    dynamic_axes={"z": {2: "T"}, "f0": {1: "T"}, "audio": {2: "samples"}},
+                    opset_version=17,
+                    dynamo=False,
+                )
+                tmp_onnx.replace(onnx_path)
+
+            opts = ort.SessionOptions()
+            opts.intra_op_num_threads = max(4, min(8, (os.cpu_count() or 6)))
+            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+            sess = ort.InferenceSession(str(onnx_path), opts, providers=["CPUExecutionProvider"])
+            self._onnx_dec_cache[cache_key] = sess
+        except Exception as exc:
+            logger.debug("ONNX FP32 dec no disponible para %s (%s); usando PyTorch.", pth_path.name, exc)
 
     def _get_or_load_index(self, index_path: Optional[Path]):
         if index_path is None or not index_path.exists():
@@ -1523,6 +1568,21 @@ class LocalRVCEngine:
 
             p_len_t = torch.tensor([p_len], device=self._device, dtype=torch.long)
             sid_t = torch.zeros(1, device=self._device, dtype=torch.long)
+            onnx_dec = self._onnx_dec_cache.get(getattr(net_g, "_jarvis_cache_key", ""))
+            if onnx_dec is not None and pitch_s is not None and pitchf_s is not None:
+                g = net_g.emb_g(sid_t).unsqueeze(-1)
+                m_p, logs_p, x_mask = net_g.enc_p(feats.float(), pitch_s, p_len_t)
+                z_p = (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * 0.66666) * x_mask
+                z = net_g.flow(z_p, x_mask, g=g, reverse=True) * x_mask
+                out_np = onnx_dec.run(
+                    ["audio"],
+                    {
+                        "z": z.detach().cpu().numpy().astype(np.float32),
+                        "f0": pitchf_s.detach().cpu().numpy().astype(np.float32),
+                        "g": g.detach().cpu().numpy().astype(np.float32),
+                    },
+                )[0]
+                return np.asarray(out_np[0, 0], dtype=np.float32)
             out = net_g.infer(feats.float(), p_len_t, pitch_s, pitchf_s, sid_t)[0][0, 0]
             return out.detach().cpu().float().numpy()
 

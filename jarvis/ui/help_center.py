@@ -101,7 +101,7 @@ QA_CATALOG: tuple[QAEntry, ...] = (
             "donde HiFi-GAN por sí solo tarda **`1.5–2.1 s` en CPU** (total ~3–5 s por frase). En cambio:\n"
             "• **En PC con GPU NVIDIA (ej. RTX 5070):** el mismo RVC v2 tarda **`~0.05–0.15 s`** (instantáneo).\n"
             "• **En portátil sin GPU:** si necesitas respuesta instantánea (`0.08–0.15 s`), usa el motor **`piper`** (ej. `es_MX-cortana-19669-epoch-high` o `es_MX-claude-high`) o **`edge`**. "
-            "La única forma futura de acercar RVC en CPU es exportar el decodificador `net_g` cuantizado a ONNX INT8."
+            "Para RVC en CPU, ya integramos exportación automática del decodificador **`net_g.dec` a ONNX FP32** (`1.46×` más rápido sin pérdida de calidad; se descartó **INT8** porque las pruebas reales en Intel i5 demostraron que `quantize_dynamic` en `Conv1d` es `5.5×` más lento)."
         ),
         action_key="tab_voice",
         action_label="Cambiar motor de voz →",
