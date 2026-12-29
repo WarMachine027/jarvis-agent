@@ -387,6 +387,9 @@ _CLOSE_APP_ALIASES: dict[str, tuple[str, ...]] = {
     "terminal": ("windowsterminal", "terminal"),
     "cmd": ("cmd.exe", "símbolo del sistema"),
     "vlc": ("vlc",),
+    "explorador de archivos": ("cabinetwclass", "explorador de archivos", "file explorer", "explorador"),
+    "explorador": ("cabinetwclass", "explorador de archivos", "file explorer", "explorador"),
+    "file explorer": ("cabinetwclass", "explorador de archivos", "file explorer"),
 }
 
 
@@ -412,7 +415,29 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
     closed: list[str] = []
     matched_hwnds: set[int] = set()
 
-    # 1. Cierre limpio por ventana visible (WM_CLOSE)
+    # 1. Caso especial seguro: Explorador de archivos (ventanas CabinetWClass de explorer.exe)
+    #    Cierra SOLO las ventanas/pestañas abiertas del Explorador con WM_CLOSE sin matar el escritorio/barra de tareas.
+    if any(k in q for k in ("explorador", "file explorer", "carpeta", "descargas", "escritorio")):
+        exp_closed: list[str] = []
+        for w in _enum_visible_windows():
+            try:
+                cls_name = win32gui.GetClassName(w["hwnd"])
+            except Exception:
+                cls_name = ""
+            if cls_name in ("CabinetWClass", "ExploreWClass"):
+                try:
+                    win32gui.PostMessage(w["hwnd"], win32con.WM_CLOSE, 0, 0)
+                    matched_hwnds.add(w["hwnd"])
+                    exp_closed.append(w["title"] or "Explorador de archivos")
+                except Exception:
+                    pass
+        if exp_closed:
+            time.sleep(0.45)
+            return ToolResult(ok=True, output=f"Cerré ventana(s) del Explorador de archivos: {', '.join(exp_closed[:5])}.")
+        if "explorador" in q or "file explorer" in q:
+            return ToolResult(ok=False, output="No hay ventanas abiertas del Explorador de archivos en este momento.")
+
+    # 2. Cierre limpio por ventana visible (WM_CLOSE)
     for w in _enum_visible_windows():
         t_low = w["title"].lower()
         p_low = w["process"].lower()

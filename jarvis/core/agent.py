@@ -232,16 +232,22 @@ _FAST_SPOTIFY_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _FAST_PLAIN_URL_RE = re.compile(r"^\s*(https?://\S+)\s*$", re.IGNORECASE)
+_FAST_PREFIX_RE = (
+    r"^(?:(?:ok|okay|vale|bueno|listo|perfecto|genial|gracias|muchas\s+gracias|entonces|ahora|pues|oye|hey|"
+    r"por\s+el\s+momento\s+solo|por\s+ahora|solo|solamente)[\s,.;:!¡]*)*"
+    r"(?:(?:necesito|quiero)\s+que\s+(?:por\s+favor\s+)?)?(?:(?:puedes|podr[ií]as|por\s+favor)\s+)*"
+)
 _FAST_OPEN_APP_RE = re.compile(
-    r"^(?:por\s+favor\s+)?(?:abre|abrir|inicia|iniciar|lanza|lanzar|ejecuta|ejecutar)\s+"
+    _FAST_PREFIX_RE
+    + r"(?:abre|abres|abras|abrir|inicia|iniciar|lanza|lanzar|ejecuta|ejecutar)\s+"
     r"(?:la\s+app\s+(?:de\s+)?|el\s+programa\s+(?:de\s+)?|la\s+aplicaci[oó]n\s+(?:de\s+)?)?"
     r"([a-záéíóúñ0-9][a-záéíóúñ0-9 .+\-]{1,35}?)"
     r"(?:\s+(?:en\s+mi\s+pc|de\s+mi\s+pc|por\s+favor|ahora|ya))?[\s.!]*$",
     re.IGNORECASE,
 )
 _FAST_CLOSE_APP_RE = re.compile(
-    r"^(?:(?:necesito|quiero)\s+que\s+(?:por\s+favor\s+)?)?(?:(?:puedes|podr[ií]as|por\s+favor)\s+)*"
-    r"(?:cierra|ci[eé]rrame|cierres|cerrar|finaliza|finalices|termina|termines|mata|mates|apaga|apagues|quita|quites)\s+"
+    _FAST_PREFIX_RE
+    + r"(?:cierra|ci[eé]rrame|cierres|cerrar|finaliza|finalices|termina|termines|mata|mates|apaga|apagues|quita|quites)\s+"
     r"(?:la\s+app\s+(?:de\s+)?|el\s+programa\s+(?:de\s+)?|la\s+aplicaci[oó]n\s+(?:de\s+)?|la\s+ventana\s+(?:de\s+)?)?"
     r"([a-záéíóúñ0-9][a-záéíóúñ0-9 .+\-]{1,35}?)"
     r"(?:\s+(?:en\s+mi\s+pc|de\s+mi\s+pc|por\s+favor|ahora|ya))?[\s.!]*$",
@@ -431,6 +437,55 @@ def _try_fast_direct_action(
         if res.ok:
             return f"Listo, abrí {url} en Edge."
         return None
+
+    # 3.9. Comandos compuestos simples de abrir/cerrar apps (ej. "Cierra el explorador de archivos y abre WhatsApp")
+    if re.search(r"\s+(?:y|luego|despu[eé]s)\s+", raw, re.IGNORECASE) and not any(
+        bad in low for bad in ("http", "playlist", "canción", "cancion", "escribe", "escribas", "mensaje")
+    ):
+        parts = [p.strip(" ,.") for p in re.split(r"\s+(?:y\s+luego|y\s+despu[eé]s|y|luego|despu[eé]s)\s+", raw, flags=re.IGNORECASE) if p.strip(" ,.")]
+        if 2 <= len(parts) <= 4:
+            parsed: list[tuple[str, str]] = []
+            all_ok = True
+            for p in parts:
+                mc = _FAST_CLOSE_APP_RE.match(p)
+                mo = _FAST_OPEN_APP_RE.match(p)
+                if mc and len(mc.group(1).split()) <= 4 and mc.group(1).lower() not in ("el pc", "el equipo", "la computadora", "windows", "sesión", "sesion"):
+                    parsed.append(("close", mc.group(1).strip()))
+                elif mo and len(mo.group(1).split()) <= 4:
+                    parsed.append(("open", mo.group(1).strip()))
+                else:
+                    all_ok = False
+                    break
+            if all_ok:
+                replies: list[str] = []
+                for kind, app_name in parsed:
+                    if kind == "close":
+                        state.set_state(AgentState.EXECUTING, f"Cerrando {app_name}")
+                        emit("tool_call", {"name": "close_app", "arguments": {"title_or_app": app_name, "force": False}})
+                        res = tools.execute("close_app", {"title_or_app": app_name, "force": False})
+                        if not res.ok:
+                            res = tools.execute("close_app", {"title_or_app": app_name, "force": True})
+                        emit("tool_result", {"name": "close_app", "ok": res.ok, "preview": str(res.output)[:200]})
+                        replies.append(f"cerré {app_name}" if res.ok else f"no encontré {app_name} abierto")
+                    else:
+                        app_low = app_name.lower()
+                        state.set_state(AgentState.EXECUTING, f"Abriendo {app_name}")
+                        if app_low in ("edge", "microsoft edge", "el navegador", "navegador"):
+                            emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": "https://www.bing.com"}})
+                            res = tools.execute("open_in_my_edge", {"url": "https://www.bing.com"})
+                            if not res.ok:
+                                res = tools.execute("open_app", {"app_name": "Microsoft Edge"})
+                            emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": str(res.output)[:200]})
+                        elif app_low == "spotify":
+                            emit("tool_call", {"name": "spotify_open", "arguments": {}})
+                            res = tools.execute("spotify_open", {})
+                            emit("tool_result", {"name": "spotify_open", "ok": res.ok, "preview": str(res.output)[:200]})
+                        else:
+                            emit("tool_call", {"name": "open_app", "arguments": {"app_name": app_name}})
+                            res = tools.execute("open_app", {"app_name": app_name})
+                            emit("tool_result", {"name": "open_app", "ok": res.ok, "preview": str(res.output)[:200]})
+                        replies.append(f"abrí {app_name}" if res.ok else f"no pude abrir {app_name}")
+                return "Listo: " + "; ".join(replies) + "."
 
     # 4. "Cierra <app>" simple de 1 solo paso (evita alucinaciones/rechazos de modelos pequeños como qwen3:1.7b)
     if not any(sep in low for sep in (" y ", " luego ", " después ", " despues ", "http", "el pc", "el equipo", "la computadora", "windows", "sesión", "sesion")):
