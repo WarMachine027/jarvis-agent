@@ -237,25 +237,17 @@ class NeuralMandalaVisualizer:
         self._target_showcase = 1.0 if showcase else 0.0
 
     def on_pointer_move(self, nx: float, ny: float, is_drag: bool = False) -> None:
-        """Registra movimiento de dedo o puntero normalizado (-1..1) para paralaje y estela suave."""
+        """Registra movimiento de dedo o puntero normalizado (-1..1) para paralaje y brillo suave (sin ondas repetidas al arrastrar)."""
         self._ptr_tx = max(-1.0, min(1.0, float(nx)))
         self._ptr_ty = max(-1.0, min(1.0, float(ny)))
-        self._ptr_target_boost = 1.0 if is_drag else 0.55
-        if is_drag:
-            now = time.monotonic()
-            if not self._ripples or (now - self._ripples[-1][2]) >= 0.14:
-                self._ripples.append((self._ptr_tx, self._ptr_ty, now))
-                if len(self._ripples) > 6:
-                    self._ripples.pop(0)
+        self._ptr_target_boost = 0.95 if is_drag else 0.50
 
     def on_pointer_tap(self, nx: float, ny: float) -> None:
-        """Emite una onda armónica expansiva donde tocó el usuario."""
+        """Emite una única onda armónica expansiva donde tocó el usuario."""
         self._ptr_tx = max(-1.0, min(1.0, float(nx)))
         self._ptr_ty = max(-1.0, min(1.0, float(ny)))
         self._ptr_target_boost = 1.0
-        self._ripples.append((self._ptr_tx, self._ptr_ty, time.monotonic()))
-        if len(self._ripples) > 6:
-            self._ripples.pop(0)
+        self._ripples = [(self._ptr_tx, self._ptr_ty, time.monotonic())]
 
     def on_pointer_leave(self) -> None:
         self._ptr_tx = 0.0
