@@ -490,183 +490,268 @@ class JarvisApplication:
         self.tts.speak("No recibí confirmación clara, así que cancelé la acción por seguridad.")
         return False
 
-    def _voice_loop(self) -> None:
-        """Bucle continuo 24/7: espera 'Jarvis' -> graba comando -> ejecuta agente -> responde por voz."""
+    def _recover_audio_subsystem(self, err: Exception) -> None:
+        """Reinicializa PortAudio/sounddevice y limpia buffers tras un error de micrófono/altavoz o Bluetooth."""
+        err_txt = str(err).lower()
+        audio_like = any(
+            tok in err_txt
+            for tok in ("portaudio", "sounddevice", "invalid device", "host error", "stream", "audio", "mic", "device unavailable")
+        )
         try:
-            self.state.set_state(AgentState.STARTING, "Verificando Ollama...")
-            retry_n = 0
-            while not self.llm.ensure_server_running(wait_seconds=12.0):
-                if self.state.should_stop:
-                    return
-                retry_n += 1
-                self.state.set_state(
-                    AgentState.ERROR,
-                    f"Esperando Ollama (reintento {retry_n})...",
-                )
-                logger.warning("Ollama aún no responde (reintento %d); reintentando en 4s...", retry_n)
-                time.sleep(4.0)
-
-            # Precalentar solo si warmup_on_start está activo (false por defecto para dejar 0 MB VRAM en juegos)
-            warmup_thread = None
-            if self.config.llm.warmup_on_start:
-                warmup_thread = threading.Thread(target=self.llm.warmup, name="JarvisLLMWarmup", daemon=True)
-                warmup_thread.start()
-
-            self._init_voice_stack()
-            if warmup_thread is not None:
-                warmup_thread.join(timeout=20.0)
-            assert self.wake is not None and self.stt is not None and self.tts is not None
-
-            chime_vol = self.config.voice.wake_word.chime_volume
-            assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
-            self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
-            logger.info("%s listo y escuchando 24/7 (modelo: %s).", assistant_name, self.config.llm.model)
-            if not getattr(self.config.ui, "silent_mode", False):
-                self.tts.speak(f"{assistant_name} listo. Di mi nombre cuando me necesites.")
-
-            while not self.state.should_stop:
-                self._maybe_reload_live_config()
-                assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
-                if not self.state.is_paused:
-                    self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
-
-                event = self.wake.wait_for_wake()
-                self._maybe_reload_live_config()
-                assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
-                if self.state.should_stop or not event.triggered:
-                    break
-
-                command_text = event.inline_command.strip()
-
-                if not command_text:
-                    # El usuario dijo solo "Jarvis" (o activó desde la bandeja):
-                    # Cambiar ícono a azul y reproducir tono claro de INICIO DE ESCUCHA
-                    self.state.set_state(AgentState.RECORDING, "Escuchando tu instrucción...")
-                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
-                        play_chime("wake", output_device=self.config.voice.output_device, volume=chime_vol)
-                        time.sleep(0.08)  # Evitar capturar el eco del tono en el micrófono
-
-                    audio = record_command(
-                        sample_rate=self.config.voice.sample_rate,
-                        input_device=self.config.voice.input_device,
-                        rms_threshold=self.wake.current_rms_threshold,
-                        silence_duration_sec=self.config.voice.wake_word.silence_duration_sec,
-                        max_duration_sec=self.config.voice.wake_word.max_command_sec,
-                        initial_wait_sec=6.0,
-                    )
-                    # Tono claro de FIN DE ESCUCHA antes de transcribir/pensar
-                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
-                        play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
-
-                    if audio.size == 0 or self.state.is_paused:
-                        if self.state.is_paused:
-                            logger.info("Escucha pausada: comando descartado.")
-                        else:
-                            logger.info("No se detectó comando tras wake word.")
-                        continue
-
-                    # Verificación opcional de identidad vocal (solo en activación manos libres; si el usuario pulsó 'Hablar ahora' o Ctrl+Espacio es manual)
-                    sp_cfg = getattr(self.config.voice, "speaker_id", None)
-                    if sp_cfg and sp_cfg.enabled and event.source != "manual":
-                        ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
-                        if not ok_spk:
-                            logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f)", sim, sp_cfg.threshold)
-                            if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
-                                play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
-                            continue
-                        logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f)", sim, sp_cfg.threshold)
-
-                    self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
-                    command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
-                else:
-                    # Comando en una sola frase ("Jarvis, abre SolidWorks"): tono de fin de escucha recibido
-                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
-                        play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
-
-                if not command_text or len(command_text.strip()) < 2 or self.state.is_paused:
-                    if not self.state.is_paused:
-                        logger.info("Transcripción vacía tras activación.")
-                    continue
-                if self.echo_filter.is_own_echo(command_text):
-                    logger.info("Ignorado eco de la propia voz del asistente: '%s'", command_text)
-                    continue
-
-                logger.info("Usuario dijo: %s", command_text)
-                self._emit_voice_transcript("user", command_text)
-                try:
-                    reply = self.agent.run(command_text)
-                finally:
-                    self.pilot_monitor.end_desktop_run()
-                if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
-                    logger.info("Respuesta descartada porque el usuario canceló o pausó la escucha.")
-                    continue
-                logger.info("%s responde: %s", assistant_name, reply)
-                if reply:
-                    self._emit_voice_transcript("bot", reply)
-
-                if reply:
-                    self.echo_filter.remember_said(reply)
-                    self._maybe_reload_live_config()
-                    if (
-                        not getattr(self.config.ui, "silent_mode", False)
-                        and not self.agent.cancel_event.is_set()
-                        and not self.state.is_paused
-                    ):
-                        self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
-                        self.tts.speak(reply)
-
-                if self._pending_vram_unload:
-                    self._pending_vram_unload = False
-                    self.llm.unload_vram()
-
-                # Modo conversación continua / repregunta (OpenJarvis/OpenUltron): si terminó con '?' y está activo, escuchar respuesta directa sin repetir wake word
-                if (
-                    reply
-                    and "?" in reply[-90:]
-                    and getattr(self.config.voice.wake_word, "continuous_followup", True)
-                    and not getattr(self.config.ui, "silent_mode", False)
-                    and not self.state.should_stop
-                    and not self.state.is_paused
-                ):
-                    fw_sec = max(2.5, min(10.0, float(getattr(self.config.voice.wake_word, "followup_window_sec", 5.0))))
-                    self.state.set_state(AgentState.RECORDING, "Escuchando tu respuesta (conversación continua)...")
-                    time.sleep(0.14)
-                    follow_audio = record_command(
-                        sample_rate=self.config.voice.sample_rate,
-                        input_device=self.config.voice.input_device,
-                        rms_threshold=self.wake.current_rms_threshold,
-                        silence_duration_sec=min(1.4, self.config.voice.wake_word.silence_duration_sec),
-                        max_duration_sec=self.config.voice.wake_word.max_command_sec,
-                        initial_wait_sec=fw_sec,
-                    )
-                    if follow_audio.size > 0 and not self.state.is_paused:
-                        sp_cfg_fw = getattr(self.config.voice, "speaker_id", None)
-                        if sp_cfg_fw and sp_cfg_fw.enabled:
-                            ok_fw, sim_fw = verify_speaker(follow_audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg_fw.threshold)
-                            if not ok_fw:
-                                logger.info("Seguimiento ignorado por Voice ID (TV/tercero, sim=%.3f < %.2f)", sim_fw, sp_cfg_fw.threshold)
-                                continue
-                        follow_txt = self.stt.transcribe_pcm(follow_audio, sample_rate=self.config.voice.sample_rate)
-                        if follow_txt and len(follow_txt.strip()) >= 2 and not self.echo_filter.is_own_echo(follow_txt):
-                            logger.info("Seguimiento conversacional escuchado: %s", follow_txt)
-                            self._emit_voice_transcript("user", follow_txt)
-                            try:
-                                follow_reply = self.agent.run(follow_txt)
-                            finally:
-                                self.pilot_monitor.end_desktop_run()
-                            if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
-                                logger.info("Respuesta de seguimiento descartada por cancelación/pausa.")
-                                continue
-                            if follow_reply:
-                                self._emit_voice_transcript("bot", follow_reply)
-                                self.echo_filter.remember_said(follow_reply)
-                                if not getattr(self.config.ui, "silent_mode", False):
-                                    self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
-                                    self.tts.speak(follow_reply)
-
+            self._heartbeat.stop()
         except Exception:
-            logger.exception("Error fatal en el bucle de voz de Jarvis")
-            self.state.set_state(AgentState.ERROR, "Error en el bucle de voz (ver logs)")
+            pass
+        try:
+            if self.tts is not None:
+                self.tts.stop()
+                if audio_like:
+                    self.tts.reset_engine()
+        except Exception:
+            pass
+        try:
+            if self.wake is not None:
+                self.wake.reset_buffer()
+        except Exception:
+            pass
+        if audio_like:
+            logger.warning("Detectado fallo de dispositivo de audio (%s); reinicializando PortAudio automáticamente...", err)
+            try:
+                import sounddevice as sd
+
+                sd._terminate()
+                sd._initialize()
+            except Exception as exc_sd:
+                logger.warning("No se pudo reinicializar PortAudio: %s", exc_sd)
+            # Verificar si el dispositivo configurado desapareció (ej. audífonos Bluetooth desconectados)
+            try:
+                import sounddevice as sd
+
+                devs = sd.query_devices()
+                n_devs = len(devs)
+                if self.config.voice.input_device is not None and (
+                    self.config.voice.input_device < 0 or self.config.voice.input_device >= n_devs
+                ):
+                    logger.warning("Micrófono [%s] desconectado; usando predeterminado del sistema.", self.config.voice.input_device)
+                    self.config.voice.input_device = None
+                if self.config.voice.output_device is not None and (
+                    self.config.voice.output_device < 0 or self.config.voice.output_device >= n_devs
+                ):
+                    logger.warning("Salida [%s] desconectada; usando predeterminada del sistema.", self.config.voice.output_device)
+                    self.config.voice.output_device = None
+            except Exception:
+                pass
+
+    def _voice_loop(self) -> None:
+        """Bucle continuo 24/7 autorreparable: se recupera solo ante errores de audio, STT, TTS o red."""
+        outer_err_count = 0
+        while not self.state.should_stop:
+            try:
+                self.state.set_state(AgentState.STARTING, "Verificando Ollama...")
+                retry_n = 0
+                while not self.llm.ensure_server_running(wait_seconds=12.0):
+                    if self.state.should_stop:
+                        return
+                    retry_n += 1
+                    self.state.set_state(
+                        AgentState.ERROR,
+                        f"Esperando Ollama (reintento {retry_n})...",
+                    )
+                    logger.warning("Ollama aún no responde (reintento %d); reintentando en 4s...", retry_n)
+                    time.sleep(4.0)
+
+                # Precalentar solo si warmup_on_start está activo (false por defecto para dejar 0 MB VRAM en juegos)
+                warmup_thread = None
+                if self.config.llm.warmup_on_start:
+                    warmup_thread = threading.Thread(target=self.llm.warmup, name="JarvisLLMWarmup", daemon=True)
+                    warmup_thread.start()
+
+                self._init_voice_stack()
+                if warmup_thread is not None:
+                    warmup_thread.join(timeout=20.0)
+                assert self.wake is not None and self.stt is not None and self.tts is not None
+
+                outer_err_count = 0
+                chime_vol = self.config.voice.wake_word.chime_volume
+                assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
+                self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
+                logger.info("%s listo y escuchando 24/7 (modelo: %s).", assistant_name, self.config.llm.model)
+                if not getattr(self.config.ui, "silent_mode", False):
+                    self.tts.speak(f"{assistant_name} listo. Di mi nombre cuando me necesites.")
+
+                consec_errs = 0
+                while not self.state.should_stop:
+                    try:
+                        self._maybe_reload_live_config()
+                        chime_vol = self.config.voice.wake_word.chime_volume
+                        assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
+                        if not self.state.is_paused:
+                            self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
+
+                        event = self.wake.wait_for_wake()
+                        self._maybe_reload_live_config()
+                        assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
+                        if self.state.should_stop or not event.triggered:
+                            break
+
+                        command_text = event.inline_command.strip()
+
+                        if not command_text:
+                            self.state.set_state(AgentState.RECORDING, "Escuchando tu instrucción...")
+                            if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                play_chime("wake", output_device=self.config.voice.output_device, volume=chime_vol)
+                                time.sleep(0.08)
+
+                            audio = record_command(
+                                sample_rate=self.config.voice.sample_rate,
+                                input_device=self.config.voice.input_device,
+                                rms_threshold=self.wake.current_rms_threshold,
+                                silence_duration_sec=self.config.voice.wake_word.silence_duration_sec,
+                                max_duration_sec=self.config.voice.wake_word.max_command_sec,
+                                initial_wait_sec=6.0,
+                            )
+                            if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
+
+                            if audio.size == 0 or self.state.is_paused:
+                                if self.state.is_paused:
+                                    logger.info("Escucha pausada: comando descartado.")
+                                else:
+                                    logger.info("No se detectó comando tras wake word.")
+                                consec_errs = 0
+                                continue
+
+                            sp_cfg = getattr(self.config.voice, "speaker_id", None)
+                            if sp_cfg and sp_cfg.enabled and event.source != "manual":
+                                ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
+                                if not ok_spk:
+                                    logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f)", sim, sp_cfg.threshold)
+                                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                        play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
+                                    consec_errs = 0
+                                    continue
+                                logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f)", sim, sp_cfg.threshold)
+
+                            self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
+                            command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
+                        else:
+                            if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
+
+                        if not command_text or len(command_text.strip()) < 2 or self.state.is_paused:
+                            if not self.state.is_paused:
+                                logger.info("Transcripción vacía tras activación.")
+                            consec_errs = 0
+                            continue
+                        if self.echo_filter.is_own_echo(command_text):
+                            logger.info("Ignorado eco de la propia voz del asistente: '%s'", command_text)
+                            consec_errs = 0
+                            continue
+
+                        logger.info("Usuario dijo: %s", command_text)
+                        self._emit_voice_transcript("user", command_text)
+                        try:
+                            reply = self.agent.run(command_text)
+                        finally:
+                            self.pilot_monitor.end_desktop_run()
+                        if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
+                            logger.info("Respuesta descartada porque el usuario canceló o pausó la escucha.")
+                            consec_errs = 0
+                            continue
+                        logger.info("%s responde: %s", assistant_name, reply)
+                        if reply:
+                            self._emit_voice_transcript("bot", reply)
+                            self.echo_filter.remember_said(reply)
+                            self._maybe_reload_live_config()
+                            if (
+                                not getattr(self.config.ui, "silent_mode", False)
+                                and not self.agent.cancel_event.is_set()
+                                and not self.state.is_paused
+                            ):
+                                self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
+                                self.tts.speak(reply)
+
+                        if self._pending_vram_unload:
+                            self._pending_vram_unload = False
+                            self.llm.unload_vram()
+
+                        if (
+                            reply
+                            and "?" in reply[-90:]
+                            and getattr(self.config.voice.wake_word, "continuous_followup", True)
+                            and not getattr(self.config.ui, "silent_mode", False)
+                            and not self.state.should_stop
+                            and not self.state.is_paused
+                        ):
+                            fw_sec = max(2.5, min(10.0, float(getattr(self.config.voice.wake_word, "followup_window_sec", 5.0))))
+                            self.state.set_state(AgentState.RECORDING, "Escuchando tu respuesta (conversación continua)...")
+                            time.sleep(0.14)
+                            follow_audio = record_command(
+                                sample_rate=self.config.voice.sample_rate,
+                                input_device=self.config.voice.input_device,
+                                rms_threshold=self.wake.current_rms_threshold,
+                                silence_duration_sec=min(1.4, self.config.voice.wake_word.silence_duration_sec),
+                                max_duration_sec=self.config.voice.wake_word.max_command_sec,
+                                initial_wait_sec=fw_sec,
+                            )
+                            if follow_audio.size > 0 and not self.state.is_paused:
+                                sp_cfg_fw = getattr(self.config.voice, "speaker_id", None)
+                                if sp_cfg_fw and sp_cfg_fw.enabled:
+                                    ok_fw, sim_fw = verify_speaker(follow_audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg_fw.threshold)
+                                    if not ok_fw:
+                                        logger.info("Seguimiento ignorado por Voice ID (TV/tercero, sim=%.3f < %.2f)", sim_fw, sp_cfg_fw.threshold)
+                                        consec_errs = 0
+                                        continue
+                                follow_txt = self.stt.transcribe_pcm(follow_audio, sample_rate=self.config.voice.sample_rate)
+                                if follow_txt and len(follow_txt.strip()) >= 2 and not self.echo_filter.is_own_echo(follow_txt):
+                                    logger.info("Seguimiento conversacional escuchado: %s", follow_txt)
+                                    self._emit_voice_transcript("user", follow_txt)
+                                    try:
+                                        follow_reply = self.agent.run(follow_txt)
+                                    finally:
+                                        self.pilot_monitor.end_desktop_run()
+                                    if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
+                                        logger.info("Respuesta de seguimiento descartada por cancelación/pausa.")
+                                        consec_errs = 0
+                                        continue
+                                    if follow_reply:
+                                        self._emit_voice_transcript("bot", follow_reply)
+                                        self.echo_filter.remember_said(follow_reply)
+                                        if not getattr(self.config.ui, "silent_mode", False):
+                                            self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
+                                            self.tts.speak(follow_reply)
+
+                        consec_errs = 0
+                    except Exception as turn_exc:
+                        consec_errs += 1
+                        wait_s = min(8.0, 1.2 * consec_errs)
+                        logger.warning(
+                            "Auto-recuperación en loop de voz (error #%d): %s — reanudando en %.1f s...",
+                            consec_errs,
+                            turn_exc,
+                            wait_s,
+                        )
+                        self._recover_audio_subsystem(turn_exc)
+                        self.state.set_state(AgentState.LISTENING, "Recuperado tras error de voz...")
+                        time.sleep(wait_s)
+                        if consec_errs >= 4:
+                            logger.warning("Varios errores seguidos de voz; reinicializando pila STT/TTS/WakeWord...")
+                            self._init_voice_stack()
+                            consec_errs = 0
+
+            except Exception as outer_exc:
+                if self.state.should_stop:
+                    break
+                outer_err_count += 1
+                backoff = min(10.0, 2.5 * outer_err_count)
+                logger.warning(
+                    "Auto-recuperación global del servicio de voz (intento #%d): %s — reintentando en %.1f s...",
+                    outer_err_count,
+                    outer_exc,
+                    backoff,
+                )
+                self._recover_audio_subsystem(outer_exc)
+                self.state.set_state(AgentState.ERROR, f"Recuperando voz (#{outer_err_count})...")
+                time.sleep(backoff)
 
     def _open_browser_for_login(self) -> None:
         threading.Thread(
