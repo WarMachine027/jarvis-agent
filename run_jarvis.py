@@ -209,15 +209,23 @@ def main() -> int:
 
         # MODO UNIFICADO (1 SOLO proceso Python): Voz 24/7 + Bandeja con aro de colores + Panel Studio comparten memoria
         if not _acquire_single_instance_mutex(f"Local\\JarvisLocalAssistantSingleton{sfx}"):
-            # Si ya está ejecutándose en la bandeja del sistema, señalarle que muestre la ventana al instante (<50 ms)
-            try:
-                sig = PROJECT_ROOT / "data" / ".show_panel_signal"
-                sig.parent.mkdir(parents=True, exist_ok=True)
-                sig.write_text(str(os.getpid()), encoding="utf-8")
-            except Exception:
-                pass
-            print("La instancia unificada ya está activa; abriendo panel de control.")
+            # Si ya hay una instancia UNIFICADA con GUI en la bandeja, mostrar su ventana al instante (<50 ms).
+            if _is_mutex_held(f"Local\\JarvisUnifiedGUISingleton{sfx}"):
+                try:
+                    sig = PROJECT_ROOT / "data" / ".show_panel_signal"
+                    sig.parent.mkdir(parents=True, exist_ok=True)
+                    sig.write_text(str(os.getpid()), encoding="utf-8")
+                except Exception:
+                    pass
+                print("La instancia unificada ya está activa; abriendo panel de control.")
+                return 0
+            # Si solo está corriendo el daemon headless (ej. autoinicio start_jarvis.vbs), abrir el panel igualmente.
+            if not _acquire_single_instance_mutex(f"Local\\JarvisChatWindowSingleton{sfx}"):
+                print("La ventana de chat de esta instancia ya está abierta.")
+                return 0
+            app.run_chat_gui(config_path=args.config)
             return 0
+        _acquire_single_instance_mutex(f"Local\\JarvisUnifiedGUISingleton{sfx}")
         app.run_unified_gui(config_path=args.config)
         return 0
 
