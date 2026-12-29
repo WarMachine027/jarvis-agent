@@ -9122,7 +9122,7 @@ class JarvisChatWindow:
         w = event.widget
         p = w.master if w is not None else None
         while p is not None:
-            if isinstance(p, tk.Canvas):
+            if isinstance(p, tk.Canvas) and not isinstance(p, _RoundedCard) and p.cget("yscrollcommand"):
                 try:
                     steps = int(-1 * (event.delta / 120)) if getattr(event, "delta", 0) else 0
                     if steps:
