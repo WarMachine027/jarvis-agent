@@ -6,6 +6,31 @@ Agente de voz y panel **Asistente de IA Local** completamente local para Windows
 
 ---
 
+## 🟢 ¿Nunca has usado GitHub ni comandos? Empieza aquí (100% Sin CMD, Sin PowerShell, Sin Git)
+
+Si **no tienes GitHub Desktop**, **no sabes programar** o **no quieres tocar la consola negra**, sigue solo estos **4 pasos con el ratón**:
+
+### 1. Instalarlo por primera vez (solo doble clic)
+1. Arriba a la derecha en esta misma página de GitHub, pulsa el botón verde **`<> Code`**.
+2. En el menú que aparece, pulsa **`Download ZIP`**.
+3. Ve a tu carpeta **Descargas**, haz **clic derecho** sobre el archivo **`jarvis-agent-main.zip`** → **`Extraer todo...`** → elige **`Documentos`** (o el Escritorio) → pulsa **`Extraer`**.
+4. Abre la carpeta **`jarvis-agent-main`** y haz **doble clic en `INSTALAR_FACIL`** (o `INSTALAR_FACIL.bat`).
+   - *Si Windows muestra un aviso azul («Windows protegió tu PC»):* pulsa **`Más información`** → **`Ejecutar de todas formas`**.
+   - *Si no tienes Python u Ollama:* el instalador los descarga e instala por ti automáticamente (si Windows pide permiso, pulsa **Sí**).
+   - *Cuando te pregunte qué opción prefieres:* pulsa **`ENTER`** para usar la recomendada para tu computador (`[1]` portátil rápido, `[2]` PC potente con tarjeta NVIDIA, `[3]` portátil equilibrado).
+5. ¡Listo! Se creará el ícono **`Asistente de IA Local`** en tu Escritorio y se abrirá solo. De ahí en adelante, **solo dale doble clic a ese ícono**.
+
+### 2. Actualizarlo más adelante (sin perder tus datos)
+- **Opción más fácil:** dentro del asistente, pulsa el botón **`⟳ Actualizar`** arriba → **`⬇ Actualizar y reiniciar ahora`**.
+- **O sin abrir el asistente:** dentro de tu carpeta `jarvis-agent-main`, haz **doble clic en `ACTUALIZAR_SIN_GIT`** (o `update_jarvis`, que también funciona sin Git). Tus recuerdos, voces, sesiones y `config.yaml` se conservan intactos.
+
+### 3. Desinstalarlo (sin comandos)
+- Dentro de la carpeta `jarvis-agent-main`, haz **doble clic en `uninstall_jarvis`** y responde `s` (sí) o `N` (no) a las 3 preguntas.
+
+> ¿Ya usas **Git / GitHub Desktop / PowerShell**? Más abajo tienes toda la guía técnica avanzada y la lista completa de funciones.
+
+---
+
 ## Tabla de contenidos
 
 1. [Requisitos previos](#1-requisitos-previos)

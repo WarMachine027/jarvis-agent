@@ -24,6 +24,18 @@ if errorlevel 1 (
     )
 )
 
+where git >nul 2>nul
+if errorlevel 1 (
+    echo [AVISO] No tienes Git ni GitHub Desktop instalado. Usando modo descarga directa ZIP...
+    call "%~dp0ACTUALIZAR_SIN_GIT.bat"
+    exit /b %errorlevel%
+)
+if not exist ".git" (
+    echo [AVISO] Esta carpeta se descargo como ZIP ^(sin Git^). Usando modo descarga directa ZIP...
+    call "%~dp0ACTUALIZAR_SIN_GIT.bat"
+    exit /b %errorlevel%
+)
+
 echo [3/5] Descargando cambios desde GitHub (git pull)...
 git stash push -m "jarvis-auto-backup" >nul 2>&1
 git pull --ff-only origin main
