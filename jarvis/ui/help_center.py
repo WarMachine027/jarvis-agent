@@ -70,6 +70,19 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Primeros pasos",
+        question="¿Cómo puedo instalar el asistente en otro PC (o compartirlo con alguien que no sabe usar comandos ni Git)?",
+        answer=(
+            "Solo tiene que descargar **`Asistente_IA_Local_Setup.exe`** desde la sección **Releases** de GitHub "
+            "(`releases/latest/download/Asistente_IA_Local_Setup.exe`), hacer **doble clic** y pulsar **`Instalar en 1 Clic`**.\n"
+            "El instalador gráfico detecta automáticamente si el PC tiene GPU NVIDIA o es portátil CPU, instala **Python 3.13**, "
+            "**Ollama**, las librerías, las voces locales en español y el modelo inicial, crea el acceso directo **`Asistente de IA Local`** "
+            "en el Escritorio y Menú Inicio y lo registra en *Aplicaciones instaladas* de Windows (0% consola, 0% Git)."
+        ),
+        action_key="open_updater",
+        action_label="Abrir actualizador →",
+    ),
+    QAEntry(
+        category="Primeros pasos",
         question="¿Cómo actualizo el asistente cuando sale una nueva mejora en GitHub?",
         answer=(
             "Pulsa el botón «⟳ Actualizar» arriba en la barra superior → «⬇ Actualizar y reiniciar ahora».\n"

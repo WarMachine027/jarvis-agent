@@ -35,3 +35,4 @@ bin/
 config.yaml.gpu_bak
 data/knowledge.db
 data/schedules.json
+dist/

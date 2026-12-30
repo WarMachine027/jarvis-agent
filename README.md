@@ -8,24 +8,27 @@ Agente de voz y panel **Asistente de IA Local** completamente local para Windows
 
 ## 🟢 ¿Nunca has usado GitHub ni comandos? Empieza aquí (100% Sin CMD, Sin PowerShell, Sin Git)
 
-Si **no tienes GitHub Desktop**, **no sabes programar** o **no quieres tocar la consola negra**, sigue solo estos **4 pasos con el ratón**:
+Si **no tienes GitHub Desktop**, **no sabes programar** o **no quieres tocar la consola negra**, tienes el **Instalador en 1 Clic (`.exe`)**:
 
-### 1. Instalarlo por primera vez (solo doble clic)
-1. Arriba a la derecha en esta misma página de GitHub, pulsa el botón verde **`<> Code`**.
-2. En el menú que aparece, pulsa **`Download ZIP`**.
-3. Ve a tu carpeta **Descargas**, haz **clic derecho** sobre el archivo **`jarvis-agent-main.zip`** → **`Extraer todo...`** → elige **`Documentos`** (o el Escritorio) → pulsa **`Extraer`**.
-4. Abre la carpeta **`jarvis-agent-main`** y haz **doble clic en `INSTALAR_FACIL`** (o `INSTALAR_FACIL.bat`).
-   - *Si Windows muestra un aviso azul («Windows protegió tu PC»):* pulsa **`Más información`** → **`Ejecutar de todas formas`**.
-   - *Si no tienes Python u Ollama:* el instalador los descarga e instala por ti automáticamente (si Windows pide permiso, pulsa **Sí**).
-   - *Cuando te pregunte qué opción prefieres:* pulsa **`ENTER`** para usar la recomendada para tu computador (`[1]` portátil rápido, `[2]` PC potente con tarjeta NVIDIA, `[3]` portátil equilibrado).
-5. ¡Listo! Se creará el ícono **`Asistente de IA Local`** en tu Escritorio y se abrirá solo. De ahí en adelante, **solo dale doble clic a ese ícono**.
+### Opción más fácil — Instalador oficial en 1 clic (`.exe`, Recomendado)
+1. **Descarga el instalador directo aquí:**  
+   👉 **[⬇ Descargar Asistente_IA_Local_Setup.exe (Última versión)](https://github.com/WarMachine027/jarvis-agent/releases/latest/download/Asistente_IA_Local_Setup.exe)**  
+   *(O entra a la sección **[Releases](https://github.com/WarMachine027/jarvis-agent/releases)** a la derecha de GitHub y haz clic en `Asistente_IA_Local_Setup.exe`.)*
+2. Haz **doble clic** en **`Asistente_IA_Local_Setup.exe`**.
+   - *Si Windows muestra un aviso azul («Windows protegió tu PC»):* pulsa **`Más información`** → **`Ejecutar de todas formas`** *(el código del instalador es 100% abierto en `installer/AsistenteIALocalSetup.cs` y compilado en GitHub Actions)*.
+3. Se abrirá una ventana gráfica: ya detecta solo si tu PC tiene tarjeta **NVIDIA** o es un **portátil normal** y marca la opción recomendada. Solo pulsa el botón azul **`Instalar en 1 Clic`** y espera.
+   - Instala **Python 3.13**, **Ollama**, las librerías, las voces locales en español y el modelo de IA automáticamente.
+   - Al terminar crea el ícono **`Asistente de IA Local`** en tu **Escritorio** y **Menú Inicio**, lo registra en *Aplicaciones instaladas* de Windows y abre el asistente solo.
 
-### 2. Actualizarlo más adelante (sin perder tus datos)
-- **Opción más fácil:** dentro del asistente, pulsa el botón **`⟳ Actualizar`** arriba → **`⬇ Actualizar y reiniciar ahora`**.
-- **O sin abrir el asistente:** dentro de tu carpeta `jarvis-agent-main`, haz **doble clic en `ACTUALIZAR_SIN_GIT`** (o `update_jarvis`, que también funciona sin Git). Tus recuerdos, voces, sesiones y `config.yaml` se conservan intactos.
+### Opción alternativa — Sin `.exe` (Descarga ZIP + doble clic)
+1. Arriba a la derecha en esta misma página de GitHub, pulsa el botón verde **`<> Code`** → **`Download ZIP`**.
+2. En **Descargas**, clic derecho sobre **`jarvis-agent-main.zip`** → **`Extraer todo...`** → elige **`Documentos`** → **`Extraer`**.
+3. Abre la carpeta **`jarvis-agent-main`** y haz **doble clic en `INSTALAR_FACIL`** (`INSTALAR_FACIL.bat`).
 
-### 3. Desinstalarlo (sin comandos)
-- Dentro de la carpeta `jarvis-agent-main`, haz **doble clic en `uninstall_jarvis`** y responde `s` (sí) o `N` (no) a las 3 preguntas.
+### Actualizar o desinstalar más adelante (sin comandos)
+- **Actualizar desde el asistente:** pulsa el botón **`⟳ Actualizar`** arriba → **`⬇ Actualizar y reiniciar ahora`**.
+- **Actualizar sin abrirlo (o sin Git):** vuelve a ejecutar **`Asistente_IA_Local_Setup.exe`** (o **`ACTUALIZAR_SIN_GIT.bat`**). Tus recuerdos (`data\`), voces (`models\`) y `config.yaml` se conservan intactos.
+- **Desinstalar:** desde *Configuración de Windows → Aplicaciones instaladas → Asistente de IA Local → Desinstalar* (o doble clic en **`uninstall_jarvis.bat`**).
 
 > ¿Ya usas **Git / GitHub Desktop / PowerShell**? Más abajo tienes toda la guía técnica avanzada y la lista completa de funciones.
 

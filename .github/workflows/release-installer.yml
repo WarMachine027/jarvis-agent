@@ -1,0 +1,51 @@
+name: Build & Publish 1-Click Windows Installer
+
+on:
+  push:
+    tags:
+      - 'installer-*'
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag del Release (ej. installer-v1.0)'
+        required: false
+        default: 'installer-v1.0'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-setup:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compile native 1-click Windows Setup EXE
+        shell: pwsh
+        run: |
+          .\installer\build_installer.ps1 -OutExe "dist\Asistente_IA_Local_Setup.exe"
+          .\dist\Asistente_IA_Local_Setup.exe --self-test
+
+      - name: Publish Release with 1-Click Installer EXE
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          name: "Asistente de IA Local — Instalador en 1 Clic (Windows 11)"
+          make_latest: true
+          body: |
+            ## Instalador en 1 Clic para Windows 11 (Sin Git, Sin CMD, Sin PowerShell)
+
+            1. Descarga **`Asistente_IA_Local_Setup.exe`** aquí abajo.
+            2. Haz **doble clic** sobre el archivo descargado *(si Windows muestra un aviso azul de SmartScreen, pulsa «Más información» → «Ejecutar de todas formas»)*.
+            3. Pulsa **`Instalar en 1 Clic`** y espera a que termine.
+
+            ### Qué hace automáticamente por ti:
+            - Detecta tu equipo (portátil CPU vs PC con tarjeta NVIDIA) y recomienda el modelo ideal (`qwen3:1.7b`, `gemma4:e4b` o `gemma4:e2b`).
+            - Instala **Python 3.13** y **Ollama** automáticamente si aún no los tienes.
+            - Descarga el proyecto, las librerías y las voces locales en español.
+            - Crea el acceso directo **`Asistente de IA Local`** en tu Escritorio y Menú Inicio, y lo registra en *Aplicaciones instaladas* de Windows.
+            - Si ya lo tenías instalado en esa carpeta, **conserva intactos** tu `config.yaml`, tus recuerdos (`data\`) y tus voces (`models\`).
+          files: |
+            dist/Asistente_IA_Local_Setup.exe
