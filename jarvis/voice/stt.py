@@ -85,9 +85,11 @@ class LocalSTT:
 
     @staticmethod
     def _is_repetitive_hallucination(text: str) -> bool:
-        """Detecta bucles clásicos de Whisper en ruido/TV (ej. 'Si, si, si, si...' o 'no no no no')."""
+        """Detecta bucles clásicos de Whisper en ruido/TV (ej. 'Si, si, si...', '¿Qué? ¿Qué? ¿Qué?', 'no no no')."""
         import re
         words = re.findall(r"[a-záéíóúñ0-9]+", (text or "").lower())
+        if len(words) >= 3 and len(set(words)) == 1:
+            return True
         if len(words) >= 4:
             unique_ratio = len(set(words)) / float(len(words))
             if unique_ratio <= 0.34:

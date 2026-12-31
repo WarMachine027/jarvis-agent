@@ -47,7 +47,7 @@ def _normalize_text(text: str) -> str:
 
 # Variantes fonéticas reales que Whisper produce en español para los 5 personajes en clips cortos (~1 s)
 CHARACTER_PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "ultron": ("ultron", "ultran", "ultrano", "ultramus", "ultramo", "ultro", "utron", "oltron", "el tron", "un tron", "hey ultron", "oye ultron"),
+    "ultron": ("ultron", "ultran", "ultrano", "ultramus", "ultramo", "utron", "oltron", "el tron", "un tron", "hey ultron", "oye ultron"),
     "jarvis": ("jarvis", "yarvis", "harvis", "charvis", "garvis", "darvis", "hey jarvis", "oye jarvis"),
     "viernes": ("viernes", "biernes", "friday", "fraidey", "fraiday", "superviernes", "hey viernes", "oye viernes"),
     "friday": ("friday", "viernes", "fraidey", "fraiday", "hey friday", "oye viernes"),
@@ -87,33 +87,47 @@ def expand_character_keywords(keywords: list[str], assistant_name: str = "", act
     return out
 
 
-def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
-    """Si la transcripción contiene la palabra de activación (exacta o fonética cercana), devuelve el comando posterior (o '').
+_WAKE_ALLOWED_PREFIXES = frozenset(
+    {"oye", "hey", "ey", "eh", "hola", "ok", "okay", "bueno", "disculpa", "perdona", "por", "favor", "oiga", "eyy", "ay", "poie"}
+)
+_WAKE_FUZZY_BLOCKLIST = frozenset(
+    {"otro", "otra", "otros", "otras", "entre", "sobre", "hasta", "ahora", "antes", "cuatro", "dentro", "centro", "pronto", "cuanto", "cierto", "corto", "corta", "carta", "parte", "tarde", "nuestro", "vuestro", "video", "videos"}
+)
 
-    Retorna None si no se detectó la palabra de activación.
+
+def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
+    """Si la transcripción contiene la palabra de activación al inicio, devuelve el comando posterior (o '').
+
+    Evita falsos positivos de TV:
+    - Solo acepta prefijos breves de saludo/llamada ('oye', 'hey', 'hola', etc.), nunca frases ajenas ('ansito el otro...').
+    - La coincidencia difusa solo compara palabras >=5 letras contra keywords >=5 letras, bloqueando palabras comunes ('otro').
     """
     norm = _normalize_text(transcript)
     if not norm:
         return None
 
-    # 1. Coincidencia exacta por palabra/frase SOLO al inicio (máximo 2 palabras previas como 'oye'/'hey'/'hola'),
-    #    para que frases aleatorias de TV con la palabra en medio ('¿Qué te andará a Ultrón?') jamás disparen.
+    # 1. Coincidencia exacta por palabra/frase SOLO al inicio (prefijos válidos de llamada, máximo 2 palabras)
     sorted_kw = sorted({_normalize_text(k) for k in keywords if k.strip()}, key=len, reverse=True)
     for kw in sorted_kw:
         m = re.search(rf"\b{re.escape(kw)}\b", norm)
         if m:
             prefix_words = norm[: m.start()].strip().split()
-            if len(prefix_words) <= 2:
+            if len(prefix_words) == 0 or (
+                len(prefix_words) <= 2 and all(pw in _WAKE_ALLOWED_PREFIXES for pw in prefix_words)
+            ):
                 return norm[m.end() :].strip()
 
-    # 2. Coincidencia difusa tolerante a leves cambios ortográficos de Whisper (ej. 'cortanna', 'ultran', 'yarbis')
+    # 2. Coincidencia difusa estricta (solo palabras >=5 letras y fuera de palabras comunes como 'otro')
     words = norm.split()
-    single_kws = [k for k in sorted_kw if " " not in k and len(k) >= 4]
-    for idx, w in enumerate(words[:3]):  # La wake word siempre va al principio (ej. 'oye cortana abre...')
-        if len(w) < 3:
+    single_kws = [k for k in sorted_kw if " " not in k and len(k) >= 5]
+    for idx, w in enumerate(words[:3]):
+        if len(w) < 5 or w in _WAKE_FUZZY_BLOCKLIST:
+            continue
+        prefix_words = words[:idx]
+        if prefix_words and not all(pw in _WAKE_ALLOWED_PREFIXES for pw in prefix_words):
             continue
         for kw in single_kws:
-            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.78:
+            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.82:
                 return " ".join(words[idx + 1 :]).strip()
     return None
 

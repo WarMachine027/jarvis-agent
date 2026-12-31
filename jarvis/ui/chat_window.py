@@ -2249,13 +2249,13 @@ class JarvisChatWindow:
         )
         hw_row = tk.Frame(c_hw, bg=BG_SURFACE)
         hw_row.pack(fill=tk.X)
-        self._make_btn(hw_row, "🪶 Gama Baja", lambda: self._apply_hw_profile("low_end"), padx=6, pady=4).pack(
+        self._make_btn(hw_row, "🪶 Gama Baja", lambda: self._apply_hw_profile("low_end"), padx=5, pady=4).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2)
         )
-        self._make_btn(hw_row, "💻 Portátil CPU", lambda: self._apply_hw_profile("laptop"), padx=6, pady=4).pack(
+        self._make_btn(hw_row, "💻 Portátil", lambda: self._apply_hw_profile("laptop"), padx=5, pady=4).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 2)
         )
-        self._make_btn(hw_row, "🖥 Escritorio GPU", lambda: self._apply_hw_profile("desktop"), padx=6, pady=4).pack(
+        self._make_btn(hw_row, "🖥 GPU", lambda: self._apply_hw_profile("desktop"), padx=5, pady=4).pack(
             side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0)
         )
         self._make_soft_btn(c_hw, "⚡ Auto-calibrar según este PC", self._auto_calibrate_hw).pack(fill=tk.X, pady=(4, 0))
