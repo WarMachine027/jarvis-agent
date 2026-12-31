@@ -98,9 +98,11 @@ class LocalSTT:
     def _filter_segments(segments: Any, *, strict_wake: bool = False) -> str:
         """Descarta segmentos con alta probabilidad de silencio/alucinación según métricas nativas de Whisper."""
         kept: list[str] = []
-        max_no_speech = 0.58 if strict_wake else 0.70
-        min_logprob = -1.05 if strict_wake else -1.25
-        max_comp = 2.1 if strict_wake else 2.35
+        # En wake words de 1 palabra (ej. 'Ultrón' en tiny sin initial_prompt) avg_logprob suele estar entre -0.8 y -1.35;
+        # filtramos solo ruido/silencio real y bucles de compresión sin comernos la palabra de activación.
+        max_no_speech = 0.72 if strict_wake else 0.75
+        min_logprob = -1.55 if strict_wake else -1.45
+        max_comp = 2.15 if strict_wake else 2.35
         for seg in segments:
             txt = (getattr(seg, "text", "") or "").strip()
             if not txt:
@@ -142,9 +144,9 @@ class LocalSTT:
             vad_filter=False,
             without_timestamps=True,
             condition_on_previous_text=False,
-            no_speech_threshold=0.58,
-            log_prob_threshold=-1.05,
-            compression_ratio_threshold=2.1,
+            no_speech_threshold=0.72,
+            log_prob_threshold=-1.55,
+            compression_ratio_threshold=2.15,
             initial_prompt=initial_prompt,
             max_new_tokens=24,
         )

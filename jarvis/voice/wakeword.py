@@ -47,7 +47,7 @@ def _normalize_text(text: str) -> str:
 
 # Variantes fonéticas reales que Whisper produce en español para los 5 personajes en clips cortos (~1 s)
 CHARACTER_PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "ultron": ("ultron", "utron", "oltron", "el tron", "un tron", "hey ultron", "oye ultron"),
+    "ultron": ("ultron", "ultran", "ultrano", "ultramus", "ultramo", "ultro", "utron", "oltron", "el tron", "un tron", "hey ultron", "oye ultron"),
     "jarvis": ("jarvis", "yarvis", "harvis", "charvis", "garvis", "darvis", "hey jarvis", "oye jarvis"),
     "viernes": ("viernes", "biernes", "friday", "fraidey", "fraiday", "superviernes", "hey viernes", "oye viernes"),
     "friday": ("friday", "viernes", "fraidey", "fraiday", "hey friday", "oye viernes"),
@@ -113,7 +113,7 @@ def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
         if len(w) < 3:
             continue
         for kw in single_kws:
-            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.82:
+            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.78:
                 return " ".join(words[idx + 1 :]).strip()
     return None
 

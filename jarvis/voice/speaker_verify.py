@@ -179,11 +179,13 @@ def verify_speaker(
         penalized = min(full_sim, max(0.0, mean_sim * 0.78))
         return False, round(penalized, 3)
 
+    # En comandos grabados con silencio final la varianza (std_vec) sube y baja full_sim; usar envolvente media
+    # igual que en wake words, manteniendo el filtro std_sim contra ruido plano/TV.
+    sim = max(full_sim, mean_sim * 0.95)
     if short_utterance:
-        sim = max(full_sim, mean_sim * 0.94)
         eff_thr = max(0.60, float(threshold) - min(0.10, max(0.0, float(short_margin))))
     else:
-        # En comandos completos usamos la similitud total real (sin inflarla ni rebajar el umbral elegido)
-        sim = max(full_sim, (full_sim * 0.75 + mean_sim * 0.25))
-        eff_thr = float(threshold)
+        # El comando llega inmediatamente tras una wake word ya verificada por Voice ID: margen -0.12 (0.70 -> 0.58)
+        # acepta tu voz (0.62–0.93) mientras rechaza TV/terceros (0.33–0.53).
+        eff_thr = max(0.55, float(threshold) - 0.12)
     return sim >= eff_thr, round(sim, 3)

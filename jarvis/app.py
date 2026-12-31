@@ -636,14 +636,15 @@ class JarvisApplication:
 
                             sp_cfg = getattr(self.config.voice, "speaker_id", None)
                             if sp_cfg and sp_cfg.enabled and event.source != "manual":
+                                cmd_eff = max(0.55, float(sp_cfg.threshold) - 0.12)
                                 ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
                                 if not ok_spk:
-                                    logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f)", sim, sp_cfg.threshold)
+                                    logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
                                     if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                                         play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
                                     consec_errs = 0
                                     continue
-                                logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f)", sim, sp_cfg.threshold)
+                                logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
 
                             self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
                             command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
