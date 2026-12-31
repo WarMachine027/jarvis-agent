@@ -8597,11 +8597,19 @@ class JarvisChatWindow:
     def _apply_identity_settings(self) -> None:
         new_name = self.name_var.get().strip() or "Jarvis"
         raw_kw = self.wake_words_var.get()
-        kws = [k.strip().lower() for k in raw_kw.split(",") if k.strip()]
+        # Preservar el orden y eliminar duplicados exactos (soportando cualquier wake word que el usuario escriba)
+        kws = list(dict.fromkeys(k.strip().lower() for k in raw_kw.split(",") if k.strip()))
         if not kws:
             kws = [new_name.lower(), f"hey {new_name.lower()}", f"oye {new_name.lower()}"]
         self.app.config.identity.name = new_name
         self.app.config.voice.wake_word.keywords = kws
+        # Sincronizar al instante en memoria con WakeWordDetector y STT (sin esperar el poll de disco)
+        if getattr(self.app, "wake", None) is not None:
+            self.app.wake.assistant_name = new_name
+            self.app.wake.cfg.keywords = list(kws)
+            self.app.wake.voice_config = self.app.config.voice
+        if getattr(self.app, "stt", None) is not None:
+            self.app.stt.assistant_name = new_name
         save_config(self.app.config, self.config_path)
         if getattr(self.app, "tray", None) is not None:
             self.app.tray.reload_theme(self.app.config.theme, assistant_name=new_name)
@@ -8609,8 +8617,8 @@ class JarvisChatWindow:
         self.header_title_lbl.config(text=f"Asistente de IA Local · {new_name}")
         self.wake_words_var.set(", ".join(kws))
         self._log_console(
-            f"Identidad actualizada: ahora me llamo '{new_name}' (wake_words={kws}). "
-            "Mi prompt, título, bandeja y detección de voz ya usan este nombre.",
+            f"Identidad actualizada: ahora me llamo '{new_name}' ({len(kws)} wake words: {', '.join(kws)}). "
+            "Mi prompt, título, bandeja y detección de voz ya usan exactamente estas wake words.",
             "ok",
         )
 
@@ -8776,8 +8784,18 @@ class JarvisChatWindow:
         self._refresh_voice_key_options()
 
         if self.char_sync_id_var.get():
+            # Conservar las wake words personalizadas del usuario (ej. 'emerge', 'enciende', 'actívate')
+            # reemplazando solo las wake words propias del personaje anterior por las del nuevo personaje.
+            all_preset_kws = {
+                w.strip().lower()
+                for pr in CHARACTER_PROFILES.values()
+                for w in (pr.wake_words or ())
+            }
+            cur_kws = [k.strip().lower() for k in self.wake_words_var.get().split(",") if k.strip()]
+            custom_extra = [k for k in cur_kws if k not in all_preset_kws]
+            merged_kws = list(dict.fromkeys([w.strip().lower() for w in preset.wake_words] + custom_extra))
             self.name_var.set(preset.character_name)
-            self.wake_words_var.set(", ".join(preset.wake_words))
+            self.wake_words_var.set(", ".join(merged_kws))
             self._apply_identity_settings()
 
         if self.app.tts is not None:

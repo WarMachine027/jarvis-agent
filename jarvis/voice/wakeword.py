@@ -59,7 +59,7 @@ CHARACTER_PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
 
 
 def expand_character_keywords(keywords: list[str], assistant_name: str = "", active_voice_key: str = "") -> list[str]:
-    """Combina las wake words del usuario con el nombre actual del asistente y sus variantes fonéticas de personaje."""
+    """Combina TODAS las wake words del usuario + nombre actual del asistente + variantes fonéticas aplicables."""
     out: list[str] = []
     seen: set[str] = set()
 
@@ -77,9 +77,12 @@ def expand_character_keywords(keywords: list[str], assistant_name: str = "", act
         _add(f"oye {nm}")
         _add(f"hey {nm}")
 
-    # Si el nombre, alguna keyword o la voz activa coincide con uno de los 5 personajes, añadir variantes fonéticas
-    vk = _normalize_text(active_voice_key).replace("char_", "")
-    seeds = set(seen) | ({vk} if vk else set())
+    # Añadir variantes fonéticas SOLO si el nombre del asistente o alguna keyword del usuario corresponde a un personaje
+    # (nunca por el nombre de archivo de un donante Piper ni forzando un personaje distinto al elegido por el usuario).
+    vk = ""
+    if active_voice_key and "/" not in active_voice_key and "\\" not in active_voice_key and ".onnx" not in active_voice_key.lower():
+        vk = _normalize_text(active_voice_key).replace("char_", "")
+    seeds = set(seen) | ({vk} if vk and not assistant_name else set())
     for char_key, aliases in CHARACTER_PHONETIC_ALIASES.items():
         if any(char_key == s or f" {char_key}" in f" {s}" for s in seeds):
             for al in aliases:
@@ -213,7 +216,7 @@ class WakeWordDetector:
             logger.info(
                 "WakeWordDetector sincronizado en vivo: personaje='%s', keywords=%s, motor=%s",
                 self.assistant_name,
-                self.cfg.keywords[:5],
+                self.cfg.keywords,
                 fresh.voice.tts.engine,
             )
         except Exception as exc:
@@ -396,11 +399,13 @@ class WakeWordDetector:
                     oww_ring.pop(0)
 
                 # 1. Evaluación ultraligera con openWakeWord ONNX (solo cuando 'jarvis' está entre las wake words efectivas)
-                active_vkey = (
-                    self.voice_config.tts.kokoro_voice
-                    if self.voice_config.tts.engine == "kokoro"
-                    else self.voice_config.tts.voice_model
-                )
+                tts_eng = (self.voice_config.tts.engine or "").strip().lower()
+                if tts_eng == "rvc":
+                    active_vkey = getattr(self.voice_config.tts, "rvc_voice", "")
+                elif tts_eng == "kokoro":
+                    active_vkey = self.voice_config.tts.kokoro_voice
+                else:
+                    active_vkey = ""
                 effective_kws = expand_character_keywords(self.cfg.keywords, self.assistant_name, active_vkey)
                 jarvis_kw_active = any("jarvis" in k for k in effective_kws)
                 if self._oww_model is not None and jarvis_kw_active:
@@ -525,11 +530,17 @@ class WakeWordDetector:
                                     confidence=0.9,
                                 )
                             else:
+                                user_kws_norm = [_normalize_text(k) for k in (self.cfg.keywords or []) if k.strip()]
+                                user_kws_uniq = list(dict.fromkeys(user_kws_norm))
+                                extra_cnt = max(0, len(effective_kws) - len(user_kws_uniq))
+                                shown = ", ".join(user_kws_uniq) if user_kws_uniq else ", ".join(effective_kws)
+                                extra_txt = f" (+{extra_cnt} variantes)" if extra_cnt > 0 else ""
                                 logger.info(
-                                    "Wake word no coincidió en %d ms: escuché '%s' (esperadas: %s)",
+                                    "Wake word no coincidió en %d ms: escuché '%s' (esperadas: %s%s)",
                                     wake_ms,
                                     (transcript or "").strip() or "(silencio/ruido)",
-                                    ", ".join(effective_kws[:5]),
+                                    shown,
+                                    extra_txt,
                                 )
                         in_speech = False
                         speech_frames = []
