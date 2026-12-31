@@ -134,6 +134,8 @@ class JarvisTray:
         on_cancel: Optional[Callable[[], None]] = None,
         mandala_mode: Optional[str] = None,
         on_open_chat: Optional[Callable[[], None]] = None,
+        config_path: Optional[Path] = None,
+        on_config_changed: Optional[Callable[[], None]] = None,
     ) -> None:
         self.state = state
         self.log_file = log_file
@@ -143,6 +145,8 @@ class JarvisTray:
         self.on_exit = on_exit
         self.on_cancel = on_cancel
         self.on_open_chat = on_open_chat
+        self.config_path = config_path
+        self.on_config_changed = on_config_changed
         self.theme = theme
         self.mandala_mode = mandala_mode
         self.assistant_name = (assistant_name or "Jarvis").strip()
@@ -199,9 +203,14 @@ class JarvisTray:
         try:
             from jarvis.config import load_config, save_config
 
-            cfg = load_config()
+            cfg = load_config(self.config_path)
             cfg.ui.silent_mode = not bool(getattr(cfg.ui, "silent_mode", False))
-            save_config(cfg)
+            save_config(cfg, self.config_path)
+            if self.on_config_changed is not None:
+                try:
+                    self.on_config_changed()
+                except Exception:
+                    pass
             if self._icon:
                 self._icon.update_menu()
         except Exception:
@@ -211,7 +220,7 @@ class JarvisTray:
         try:
             from jarvis.config import load_config
 
-            return bool(getattr(load_config().ui, "silent_mode", False))
+            return bool(getattr(load_config(self.config_path).ui, "silent_mode", False))
         except Exception:
             return False
 

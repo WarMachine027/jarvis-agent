@@ -177,6 +177,7 @@ class StudioController:
         self._busy = False
         self._cancel_ev = threading.Event()
         self._tts = None
+        self._stt = None
         self._audio_thread: Optional[threading.Thread] = None
         self._audio_stop = threading.Event()
         self._last_state_key = ""
@@ -226,7 +227,7 @@ class StudioController:
                 if now - last_vram > 4.0:
                     last_vram = now
                     try:
-                        running = self.app.llm.list_running_models()
+                        running = self.app.llm.get_running_models()
                         self.hub.publish(
                             "vram",
                             {
@@ -279,10 +280,26 @@ class StudioController:
             self._tts.config = self.app.config.voice.tts
         return self._tts
 
+    def _ensure_stt(self):
+        if getattr(self.app, "stt", None) is not None:
+            return self.app.stt
+        if self._stt is None:
+            from jarvis.voice.stt import LocalSTT
+
+            cfg = self.app.config
+            self._stt = LocalSTT(
+                cfg.voice.stt,
+                language=cfg.voice.language,
+                download_root=cfg.resolve_path("models/whisper"),
+                assistant_name=cfg.identity.name,
+            )
+            self._stt.load()
+        return self._stt
+
     def _model_caps_dict(self, model_name: Optional[str] = None) -> dict[str, Any]:
         target = model_name or self.app.config.llm.model
         try:
-            caps = self.app.llm.get_model_capabilities(target)
+            caps = self.app.llm.get_capabilities(target)
             return {
                 "model": target,
                 "tools": bool(caps.tools),
@@ -365,7 +382,7 @@ class StudioController:
             pass
         running_models = []
         try:
-            running_models = self.app.llm.list_running_models()
+            running_models = self.app.llm.get_running_models()
         except Exception:
             pass
         hw = {}
@@ -584,11 +601,12 @@ class StudioController:
             CANCEL_SIGNAL_FILE.write_text(str(time.time()), encoding="utf-8")
         except Exception:
             pass
-        try:
-            if self._tts is not None:
-                self._tts.stop()
-        except Exception:
-            pass
+        for tts_obj in (getattr(self.app, "tts", None), self._tts):
+            if tts_obj is not None:
+                try:
+                    tts_obj.stop()
+                except Exception:
+                    pass
         try:
             if hasattr(self.app, "agent") and hasattr(self.app.agent, "cancel"):
                 self.app.agent.cancel()
@@ -599,6 +617,20 @@ class StudioController:
         self.hub.publish("state", {"state": "listening", "detail": "Cancelado"})
         return {"ok": True}
 
+    @staticmethod
+    def _apply_nested_config(target: Any, vals: dict[str, Any]) -> None:
+        for k, v in vals.items():
+            if not hasattr(target, k):
+                continue
+            cur = getattr(target, k)
+            if isinstance(v, dict) and hasattr(type(cur), "model_fields"):
+                StudioController._apply_nested_config(cur, v)
+            else:
+                try:
+                    setattr(target, k, v)
+                except Exception:
+                    pass
+
     def update_config_section(self, payload: dict[str, Any]) -> dict[str, Any]:
         cfg = self.app.config
         for section, vals in payload.items():
@@ -607,24 +639,26 @@ class StudioController:
             target = getattr(cfg, section, None)
             if target is None:
                 continue
-            for k, v in vals.items():
-                if hasattr(target, k):
-                    try:
-                        setattr(target, k, v)
-                    except Exception:
-                        pass
+            self._apply_nested_config(target, vals)
         save_config(cfg, self.config_path)
         if "theme" in payload or ("ui" in payload and "mandala_mode" in payload["ui"]):
             try:
                 ensure_themed_icon_file(cfg.theme.accent, cfg.ui.mandala_mode)
             except Exception:
                 pass
-        if "voice" in payload:
+        if "voice" in payload or "identity" in payload:
             tts_obj = getattr(self.app, "tts", None) or self._tts
             if tts_obj is not None:
                 tts_obj.config = cfg.voice.tts
+                tts_obj.output_device = cfg.voice.output_device
                 if hasattr(tts_obj, "reset_engine"):
                     tts_obj.reset_engine()
+            if getattr(self.app, "wake", None) is not None:
+                self.app.wake.voice_config = cfg.voice
+                self.app.wake.cfg = cfg.voice.wake_word
+            if getattr(self.app, "stt", None) is not None:
+                self.app.stt.config = cfg.voice.stt
+                self.app.stt.assistant_name = cfg.identity.name
         self.hub.publish("config_updated", {"config": cfg.model_dump(mode="python")})
         self.log_console("Configuración guardada en config.yaml.", "ok")
         return {"ok": True, "config": cfg.model_dump(mode="python"), "capabilities": self._model_caps_dict()}
@@ -641,7 +675,7 @@ class StudioController:
         if action == "release_vram":
             def _w() -> None:
                 self.log_console("Liberando VRAM (Modo Juego)...", "info")
-                ok = self.app.llm.unload() if hasattr(self.app.llm, "unload") else False
+                ok = self.app.llm.unload_vram()
                 self.log_console("VRAM liberada (0 MB) ✓" if ok else "Intento de liberación completado.", "ok")
                 self.hub.publish("vram", {"running": [], "vram_mb": self._query_vram_mb()})
             threading.Thread(target=_w, daemon=True).start()
@@ -671,11 +705,12 @@ class StudioController:
             return {"ok": True}
 
         if action == "stop_tts":
-            try:
-                if self._tts is not None:
-                    self._tts.stop()
-            except Exception:
-                pass
+            for tts_obj in (getattr(self.app, "tts", None), self._tts):
+                if tts_obj is not None:
+                    try:
+                        tts_obj.stop()
+                    except Exception:
+                        pass
             return {"ok": True}
 
         if action == "install_voice":
@@ -709,10 +744,21 @@ class StudioController:
         if action == "dictate":
             def _dict() -> None:
                 try:
+                    v = self.app.config.voice
                     self.hub.publish("state", {"state": "recording", "detail": "Escuchando dictado..."})
-                    audio = record_command(self.app.config.voice)
+                    audio = record_command(
+                        sample_rate=v.sample_rate,
+                        input_device=v.input_device,
+                        rms_threshold=float(v.wake_word.min_rms_threshold),
+                        silence_duration_sec=v.wake_word.silence_duration_sec,
+                        max_duration_sec=v.wake_word.max_command_sec,
+                    )
                     self.hub.publish("state", {"state": "thinking", "detail": "Transcribiendo..."})
-                    txt = self.app.stt.transcribe(audio) if audio is not None and len(audio) > 0 else ""
+                    txt = (
+                        self._ensure_stt().transcribe_pcm(audio, sample_rate=v.sample_rate)
+                        if audio is not None and len(audio) > 0
+                        else ""
+                    )
                     self.hub.publish("dictation", {"text": (txt or "").strip()})
                 except Exception as exc:
                     self.log_console(f"Error en dictado: {exc}", "err")
@@ -796,9 +842,9 @@ class StudioController:
 
         if action == "clear_chat":
             self._chat_history.clear()
-            if hasattr(self.app, "agent") and hasattr(self.app.agent, "reset_history"):
+            if hasattr(self.app, "agent") and hasattr(self.app.agent, "reset_memory"):
                 try:
-                    self.app.agent.reset_history()
+                    self.app.agent.reset_memory()
                 except Exception:
                     pass
             return {"ok": True}
@@ -841,15 +887,29 @@ class StudioController:
             p = CHARACTER_PRESETS.get(ckey)
             if p is None:
                 return {"ok": False, "error": f"Personaje inválido: {ckey}"}
-            self.app.config.voice.tts.engine = "rvc"
+            use_rvc = is_character_rvc_ready(ckey)
+            self.app.config.voice.tts.engine = "rvc" if use_rvc else "kokoro"
             self.app.config.voice.tts.rvc_voice = ckey
             self.app.config.voice.tts.kokoro_voice = ckey
             self.app.config.voice.tts.kokoro_speed = p.default_speed
             self.app.config.voice.tts.edge_voice = p.edge_voice
             self.app.config.voice.tts.rvc_pitch_shift = 0
             if sync_id:
+                all_preset_kws = {
+                    w.strip().lower()
+                    for pr in CHARACTER_PRESETS.values()
+                    for w in (pr.wake_words or ())
+                }
+                cur_kws = [str(k).strip().lower() for k in (self.app.config.voice.wake_word.keywords or []) if str(k).strip()]
+                custom_extra = [k for k in cur_kws if k not in all_preset_kws]
+                merged_kws = list(dict.fromkeys([w.strip().lower() for w in p.wake_words] + custom_extra))
                 self.app.config.identity.name = p.character_name
-                self.app.config.voice.wake_word.keywords = list(p.wake_words)
+                self.app.config.voice.wake_word.keywords = merged_kws
+                if getattr(self.app, "wake", None) is not None:
+                    self.app.wake.voice_config = self.app.config.voice
+                    self.app.wake.cfg = self.app.config.voice.wake_word
+                if getattr(self.app, "stt", None) is not None:
+                    self.app.stt.assistant_name = p.character_name
             save_config(self.app.config, self.config_path)
             tts_obj = getattr(self.app, "tts", None) or self._tts
             if tts_obj is not None:
@@ -860,8 +920,8 @@ class StudioController:
 
         if action == "recommend_vram":
             vram_gb = float(params.get("vram_gb", 8.0))
-            recs = recommend_for_vram(vram_gb)
-            return {"ok": True, "tags": [m.tag for m in recs]}
+            pick, reason = recommend_for_vram(vram_gb)
+            return {"ok": True, "tags": [pick.tag] if pick is not None else [], "reason": reason}
 
         if action == "pull_model":
             tag = str(params.get("tag") or "").strip()

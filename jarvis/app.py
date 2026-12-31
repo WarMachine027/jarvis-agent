@@ -204,6 +204,7 @@ class JarvisApplication:
             self.llm.config = fresh.llm
             self.llm.engine_config = fresh.engine
             if self.stt is not None:
+                self.stt.config = fresh.voice.stt
                 self.stt.assistant_name = fresh.identity.name
             if self.tts is not None:
                 self.tts.config = fresh.voice.tts
@@ -232,6 +233,21 @@ class JarvisApplication:
             )
         except Exception as exc:
             logger.debug("No se pudo recargar config.yaml en vivo: %s", exc)
+
+    def _play_cue(self, cue: str) -> None:
+        """Reproduce un aviso sonoro breve (start/end) respetando modo silencio y configuración de chimes."""
+        if getattr(self.config.ui, "silent_mode", False) or not self.config.voice.wake_word.play_chimes:
+            return
+        kind = "wake" if cue in ("start", "wake") else ("done" if cue in ("end", "done") else cue)
+        vol = self.config.voice.wake_word.chime_volume
+        out_dev = self.config.voice.output_device
+        threading.Thread(
+            target=play_chime,
+            args=(kind,),
+            kwargs={"output_device": out_dev, "volume": vol},
+            name="JarvisCueChime",
+            daemon=True,
+        ).start()
 
     def toggle_pause_listening(self) -> None:
         """Pausa o reanuda la escucha por micrófono 24/7 desde el atajo global."""
@@ -882,6 +898,9 @@ class JarvisApplication:
                 theme=self.config.theme,
                 assistant_name=self.config.identity.name,
                 on_cancel=self.cancel_current_operation,
+                mandala_mode=self.config.ui.mandala_mode,
+                config_path=self.config_path,
+                on_config_changed=self._maybe_reload_live_config,
             )
             try:
                 self.tray.run()
@@ -969,7 +988,10 @@ class JarvisApplication:
                 theme=self.config.theme,
                 assistant_name=self.config.identity.name,
                 on_cancel=lambda: (self.cancel_current_operation(), win.request_cancel()),
+                mandala_mode=self.config.ui.mandala_mode,
                 on_open_chat=win.show_window,
+                config_path=self.config_path,
+                on_config_changed=self._maybe_reload_live_config,
             )
             threading.Thread(target=self.tray.run, name="JarvisTrayUnified", daemon=True).start()
 

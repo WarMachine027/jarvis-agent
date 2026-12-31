@@ -11,13 +11,13 @@ echo.
 echo [1/4] Deteniendo procesos activos de Asistente de IA Local...
 powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 
-echo [2/4] Quitando inicio automatico con Windows...
+echo [2/4] Quitando inicio automatico y registro de Windows...
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "JarvisLocalAssistant" /f >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AsistenteIALocal" /f >nul 2>&1
 
-echo [3/4] Eliminando accesos directos del Escritorio...
-if exist "%USERPROFILE%\Desktop\Asistente de IA Local.lnk" del /F /Q "%USERPROFILE%\Desktop\Asistente de IA Local.lnk"
-if exist "%USERPROFILE%\Desktop\Jarvis.lnk" del /F /Q "%USERPROFILE%\Desktop\Jarvis.lnk"
-if exist "%USERPROFILE%\Desktop\Jarvis Chat.lnk" del /F /Q "%USERPROFILE%\Desktop\Jarvis Chat.lnk"
+echo [3/4] Eliminando accesos directos del Escritorio y Menu Inicio...
+powershell -NoProfile -Command "$d = [Environment]::GetFolderPath('Desktop'); foreach ($n in @('Asistente de IA Local.lnk','Jarvis.lnk','Jarvis Chat.lnk','Jarvis Studio.lnk','Jarvis Local Agent.lnk')) { $p = Join-Path $d $n; if (Test-Path $p) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } }"
+if exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Asistente de IA Local.lnk" del /F /Q "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Asistente de IA Local.lnk"
 
 echo [4/4] Opciones adicionales de limpieza:
 set /p DEL_ENV="¿Eliminar entorno virtual (.venv) y modelos de voz (models\)? [s/N]: "

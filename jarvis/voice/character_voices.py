@@ -106,7 +106,7 @@ CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
         edge_voice="es-MX-DaliaNeural",
         piper_model="models/rvc/cortana/es_MX-cortana-19669-epoch-high.onnx",
         theme_accent="#38bdf8",
-        mandala_mode="quantum_orbital",
+        mandala_mode="quantum_orbitals",
         sample_quote="Jefe, todos los sistemas de la armadura están operativos. Yo cubro tu espalda.",
     ),
     "char_circ": CharacterVoicePreset(
@@ -119,7 +119,7 @@ CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
         edge_voice="es-MX-DaliaNeural",
         piper_model="models/piper/es_MX-claude-high.onnx",
         theme_accent="#a855f7",
-        mandala_mode="sacred_kaleidoscope",
+        mandala_mode="kaleidoscope",
         sample_quote="¡Sistemas listos, Spartan! ¡Qué emoción trabajar contigo en la misión de hoy!",
     ),
     "char_edith": CharacterVoicePreset(

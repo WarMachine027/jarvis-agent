@@ -115,14 +115,17 @@ def _stamp_shortcut_aumid(lnk_path: Path, app_id: str) -> bool:
 def _create_shortcut(lnk_path: Path, vbs_path: Path, description: str, app_id: str) -> None:
     themed_ico = _resolve_themed_icon()
     ico = str(themed_ico) if themed_ico.exists() else ""
+    def _esc(val: object) -> str:
+        return str(val).replace("'", "''")
+
     ps_cmd = (
         f"$ws = New-Object -ComObject WScript.Shell; "
-        f"$s = $ws.CreateShortcut('{lnk_path}'); "
+        f"$s = $ws.CreateShortcut('{_esc(lnk_path)}'); "
         f"$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'; "
-        f"$s.Arguments = '\"{vbs_path}\"'; "
-        f"$s.WorkingDirectory = '{PROJECT_ROOT}'; "
-        f"$s.IconLocation = '{ico},0'; "
-        f"$s.Description = '{description}'; "
+        f"$s.Arguments = '\"{_esc(vbs_path)}\"'; "
+        f"$s.WorkingDirectory = '{_esc(PROJECT_ROOT)}'; "
+        f"$s.IconLocation = '{_esc(ico)},0'; "
+        f"$s.Description = '{_esc(description)}'; "
         f"$s.Save()"
     )
     subprocess.run(

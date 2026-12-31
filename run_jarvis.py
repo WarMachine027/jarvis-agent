@@ -35,12 +35,11 @@ from jarvis.app import JarvisApplication
 from jarvis.config import PROJECT_ROOT, load_config
 from jarvis.voice.audio import list_audio_devices
 
-_MUTEX_HANDLE = None
+_MUTEX_HANDLES: list[int] = []
 
 
 def _acquire_single_instance_mutex(name: str = "Local\\JarvisLocalAssistantSingleton") -> bool:
     """Evita abrir múltiples instancias simultáneas de Jarvis en segundo plano."""
-    global _MUTEX_HANDLE
     ERROR_ALREADY_EXISTS = 183
     kernel32 = ctypes.windll.kernel32
     handle = kernel32.CreateMutexW(None, False, name)
@@ -49,7 +48,7 @@ def _acquire_single_instance_mutex(name: str = "Local\\JarvisLocalAssistantSingl
     if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
         kernel32.CloseHandle(handle)
         return False
-    _MUTEX_HANDLE = handle
+    _MUTEX_HANDLES.append(handle)
     return True
 
 
