@@ -198,6 +198,7 @@ class JarvisApplication:
             if mtime <= self._config_mtime:
                 return
             self._config_mtime = mtime
+            old = self.config
             fresh = load_config(self.config_path)
             self.config = fresh
             self.agent.config = fresh
@@ -206,31 +207,56 @@ class JarvisApplication:
             if self.stt is not None:
                 self.stt.config = fresh.voice.stt
                 self.stt.assistant_name = fresh.identity.name
+            tts_changed = (
+                fresh.voice.tts != old.voice.tts
+                or fresh.voice.output_device != old.voice.output_device
+            )
             if self.tts is not None:
                 self.tts.config = fresh.voice.tts
                 self.tts.output_device = fresh.voice.output_device
-                self.tts.reset_engine()
+                if tts_changed:
+                    self.tts.reset_engine()
             if self.wake is not None:
                 self.wake.voice_config = fresh.voice
                 self.wake.cfg = fresh.voice.wake_word
             if self._heartbeat is not None:
                 self._heartbeat.volume = fresh.voice.wake_word.heartbeat_volume
                 self._heartbeat.output_device = fresh.voice.output_device
-            if self.tray is not None:
-                self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name, mandala_mode=fresh.ui.mandala_mode)
-            if self.hotkeys is not None:
-                self.hotkeys.reload(
-                    fresh.ui.hotkey_invoke,
-                    fresh.ui.hotkey_cancel,
-                    getattr(fresh.ui, "hotkey_pause", "ctrl+alt+p"),
-                    getattr(fresh.ui, "hotkey_panel", "ctrl+alt+j"),
-                )
-            logger.info(
-                "Configuración recargada en vivo: nombre=%s, motor_tts=%s, modelo=%s",
-                fresh.identity.name,
-                fresh.voice.tts.engine,
-                fresh.llm.model,
+            tray_changed = (
+                fresh.theme != old.theme
+                or fresh.identity.name != old.identity.name
+                or fresh.ui.mandala_mode != old.ui.mandala_mode
             )
+            if self.tray is not None and tray_changed:
+                self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name, mandala_mode=fresh.ui.mandala_mode)
+            old_hks = (
+                old.ui.hotkey_invoke,
+                old.ui.hotkey_cancel,
+                getattr(old.ui, "hotkey_pause", "ctrl+alt+p"),
+                getattr(old.ui, "hotkey_panel", "ctrl+alt+j"),
+            )
+            new_hks = (
+                fresh.ui.hotkey_invoke,
+                fresh.ui.hotkey_cancel,
+                getattr(fresh.ui, "hotkey_pause", "ctrl+alt+p"),
+                getattr(fresh.ui, "hotkey_panel", "ctrl+alt+j"),
+            )
+            if self.hotkeys is not None and new_hks != old_hks:
+                self.hotkeys.reload(*new_hks)
+            if (
+                tts_changed
+                or tray_changed
+                or new_hks != old_hks
+                or fresh.llm != old.llm
+                or fresh.voice.wake_word != old.voice.wake_word
+                or fresh.voice.speaker_id != old.voice.speaker_id
+            ):
+                logger.info(
+                    "Configuración recargada en vivo: nombre=%s, motor_tts=%s, modelo=%s",
+                    fresh.identity.name,
+                    fresh.voice.tts.engine,
+                    fresh.llm.model,
+                )
         except Exception as exc:
             logger.debug("No se pudo recargar config.yaml en vivo: %s", exc)
 

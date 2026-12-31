@@ -261,6 +261,16 @@ class UIConfig(BaseModel):
     smooth_animations: bool = True
     adhd_focus_mode: bool = False
     first_run_hw_checked: bool = False
+    # Persistencia automática de ventana y paneles deslizables
+    window_width: int = 0
+    window_height: int = 0
+    window_x: Optional[int] = None
+    window_y: Optional[int] = None
+    window_state: str = "normal"  # "normal" | "zoomed"
+    panel_width: int = 404
+    panel_visible: bool = True
+    console_height: int = 138
+    console_visible: bool = True
 
 
 class LoggingConfig(BaseModel):

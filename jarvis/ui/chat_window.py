@@ -1050,6 +1050,7 @@ class _ModernToggle(tk.Frame):
         bg: Optional[str] = None,
         fg: Optional[str] = None,
         font: tuple[Any, ...] = ("Segoe UI", 8),
+        wrap: bool = False,
     ) -> None:
         resolved_bg = BG_SURFACE if bg is None else bg
         resolved_fg = FG_SECONDARY if fg is None else fg
@@ -1059,14 +1060,32 @@ class _ModernToggle(tk.Frame):
         self._bg = resolved_bg
         self._base_fg = resolved_fg
         self._base_text = text
+        self._wrap = bool(wrap)
         self._enabled = True
         self._anim_t: float = 1.0 if bool(variable.get()) else 0.0
         self._anim_job: Optional[str] = None
 
         self.canvas = tk.Canvas(self, width=38, height=20, bg=resolved_bg, highlightthickness=0, bd=0, cursor="hand2")
         self.canvas.pack(side=tk.LEFT, padx=(0, 7))
-        self.label = tk.Label(self, text=text, bg=resolved_bg, fg=resolved_fg, font=font, cursor="hand2")
-        self.label.pack(side=tk.LEFT)
+        self.label = tk.Label(
+            self,
+            text=text,
+            bg=resolved_bg,
+            fg=resolved_fg,
+            font=font,
+            cursor="hand2",
+            justify=tk.LEFT,
+            anchor="w",
+        )
+        if self._wrap:
+            self.label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            self.bind(
+                "<Configure>",
+                lambda e: self.label.configure(wraplength=max(110, e.width - 48)) if e.width >= 90 else None,
+                add="+",
+            )
+        else:
+            self.label.pack(side=tk.LEFT)
 
         for w in (self, self.canvas, self.label):
             w.bind("<Button-1>", self._toggle)
@@ -1275,10 +1294,18 @@ class JarvisChatWindow:
             pass
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._is_busy = False
-        self._panel_visible = True
-        self._console_visible = True
+        self._panel_visible = bool(getattr(app.config.ui, "panel_visible", True))
+        self._console_visible = bool(getattr(app.config.ui, "console_visible", True))
         self._show_thinking = bool(getattr(app.config.ui, "chat_show_thinking", False))
         self._speaker_save_job: Optional[str] = None
+        self._layout_save_job: Optional[str] = None
+        self._resp_layout_job: Optional[str] = None
+        self._layout_restored: bool = False
+        self._last_normal_geom: Optional[tuple[int, int, int, int]] = None
+        self._last_hdr_tier: str = ""
+        self._last_chat_tier: str = ""
+        self._last_panel_tier: str = ""
+        self._last_panel_wrap_w: int = 0
         self._audio_inputs: list[dict[str, Any]] = []
         self._audio_outputs: list[dict[str, Any]] = []
         self._installed_models: list[dict[str, Any]] = []
@@ -1309,10 +1336,10 @@ class JarvisChatWindow:
         self._entry_anim_job: Optional[str] = None
         self._panel_animating: bool = False
         self._console_animating: bool = False
-        self._saved_panel_w: int = 404
+        self._saved_panel_w: int = max(270, int(getattr(app.config.ui, "panel_width", 404) or 404))
         self._last_panel_snap: Optional[Any] = None
         self._panel_veil_photo: Optional[Any] = None
-        self._saved_console_h: int = 138
+        self._saved_console_h: int = max(85, int(getattr(app.config.ui, "console_height", 138) or 138))
         self._last_console_snap: Optional[Any] = None
         self._console_veil_photo: Optional[Any] = None
         self._mandala: Optional[NeuralMandalaVisualizer] = None
@@ -1337,12 +1364,8 @@ class JarvisChatWindow:
         _enable_dpi_awareness()
         self.root = tk.Tk()
         self._apply_window_identity()
-        sw = max(960, self.root.winfo_screenwidth())
-        sh = max(650, self.root.winfo_screenheight())
-        init_w = min(1280, sw - 28)
-        init_h = min(810, sh - 68)
-        self.root.geometry(f"{init_w}x{init_h}")
-        self.root.minsize(640, 440)
+        self.root.minsize(560, 420)
+        self._restore_window_geometry()
         self.root.configure(bg=BG_CANVAS)
 
         # Desplegables de Combobox con tema oscuro uniforme
@@ -1385,8 +1408,10 @@ class JarvisChatWindow:
         self._attach_live_voice_telemetry()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.root.bind("<Configure>", self._on_root_configure, add="+")
         self.root.bind("<Escape>", lambda _e: self._cancel_operation() if self._is_busy else None)
         self.root.after(80, self._drain_queue)
+        self.root.after(90, self._apply_saved_sash_positions)
         self.root.after(180, self._update_bubble_wraplengths)
         self.root.after(200, self._refresh_all_async)
         self.root.after(900, self._check_first_run_hardware_profile)
@@ -1663,15 +1688,23 @@ class JarvisChatWindow:
         if title:
             hdr_row = tk.Frame(outer, bg=BG_SURFACE)
             hdr_row.pack(fill=tk.X, padx=padx, pady=(6, 3))
-            tk.Label(
+            if info:
+                _make_info_badge(hdr_row, info, bg=BG_SURFACE).pack(side=tk.RIGHT, padx=(4, 0))
+            title_lbl = tk.Label(
                 hdr_row,
                 text=title.upper(),
                 bg=BG_SURFACE,
                 fg=FG_MUTED,
                 font=("Segoe UI", 7, "bold"),
-            ).pack(side=tk.LEFT)
-            if info:
-                _make_info_badge(hdr_row, info, bg=BG_SURFACE).pack(side=tk.LEFT, padx=(4, 0))
+                justify=tk.LEFT,
+                anchor="w",
+            )
+            title_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            hdr_row.bind(
+                "<Configure>",
+                lambda e, lbl=title_lbl: lbl.configure(wraplength=max(120, e.width - 26)) if e.width >= 90 else None,
+                add="+",
+            )
         inner = tk.Frame(outer, bg=BG_SURFACE)
         inner.pack(fill=tk.X, padx=padx, pady=(0, pady))
         return inner
@@ -1694,14 +1727,22 @@ class JarvisChatWindow:
         info: str,
         command: Optional[Callable[[], None]] = None,
         bg: Optional[str] = None,
+        wrap: Optional[bool] = None,
     ) -> tk.Frame:
         r_bg = BG_SURFACE if bg is None else bg
+        use_wrap = (r_bg == BG_SURFACE) if wrap is None else bool(wrap)
         row = tk.Frame(parent, bg=r_bg)
-        tog = _ModernToggle(row, text, variable, command=command, bg=r_bg)
-        tog.pack(side=tk.LEFT)
+        if use_wrap:
+            if info:
+                _make_info_badge(row, info, bg=r_bg).pack(side=tk.RIGHT, padx=(4, 0))
+            tog = _ModernToggle(row, text, variable, command=command, bg=r_bg, wrap=True)
+            tog.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        else:
+            tog = _ModernToggle(row, text, variable, command=command, bg=r_bg, wrap=False)
+            tog.pack(side=tk.LEFT)
+            if info:
+                _make_info_badge(row, info, bg=r_bg).pack(side=tk.LEFT, padx=(4, 0))
         row.toggle = tog  # type: ignore[attr-defined]
-        if info:
-            _make_info_badge(row, info, bg=r_bg).pack(side=tk.LEFT, padx=(4, 0))
         return row
 
     def _make_pill(self, parent: tk.Misc, text: str, bg: Optional[str] = None, fg: Optional[str] = None) -> _RoundedPill:
@@ -1749,13 +1790,16 @@ class JarvisChatWindow:
     def _build_header(self) -> None:
         hdr = tk.Frame(self.root, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(side=tk.TOP, fill=tk.X)
+        self._hdr_frame = hdr
 
-        # Fila 1: Identidad (izq) + Acciones principales (der) — sin height fijo ni pack_propagate(False) para jamás recortar texto en 125%/150% DPI
+        # Fila 1: Identidad (izq) + Acciones principales (der en modo ancho/medio)
         top_row = tk.Frame(hdr, bg=BG_SURFACE)
         top_row.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(7, 3))
+        self._hdr_top_row = top_row
 
         left = tk.Frame(top_row, bg=BG_SURFACE)
-        left.pack(side=tk.LEFT)
+        left.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        self._hdr_left = left
 
         if self._logo_photo is not None:
             self.header_logo_lbl = tk.Label(left, image=self._logo_photo, bg=BG_SURFACE, bd=0)
@@ -1774,24 +1818,30 @@ class JarvisChatWindow:
             self.header_logo_lbl.pack(side=tk.LEFT, padx=(0, 10))
 
         title_col = tk.Frame(left, bg=BG_SURFACE)
-        title_col.pack(side=tk.LEFT, padx=(0, 10))
+        title_col.pack(side=tk.LEFT, padx=(0, 8))
         self.header_title_lbl = tk.Label(
             title_col,
             text=f"Asistente de IA Local · {self.assistant_name}",
             bg=BG_SURFACE,
             fg="#ffffff",
             font=("Segoe UI", 11, "bold"),
+            anchor="w",
         )
         self.header_title_lbl.pack(anchor="w")
         state_row = tk.Frame(title_col, bg=BG_SURFACE)
         state_row.pack(anchor="w", pady=(1, 0))
         self.status_dot = tk.Label(state_row, text="●", bg=BG_SURFACE, fg=GREEN, font=("Segoe UI", 8))
         self.status_dot.pack(side=tk.LEFT, padx=(0, 4))
-        self.status_label = tk.Label(state_row, text="Listo", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
+        self.status_label = tk.Label(state_row, text="Listo", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8), anchor="w")
         self.status_label.pack(side=tk.LEFT)
 
-        right = tk.Frame(top_row, bg=BG_SURFACE)
-        right.pack(side=tk.RIGHT)
+        # Barra de acciones compacta (se muestra automáticamente en ventanas estrechas / media pantalla)
+        self._hdr_compact_bar = tk.Frame(hdr, bg=BG_SURFACE)
+
+        # Contenedor de botones de acción (hijo directo de hdr para poder re-empaquetarlo en top_row o _hdr_compact_bar con pack(in_=...))
+        right = tk.Frame(hdr, bg=BG_SURFACE)
+        right.pack(in_=top_row, side=tk.RIGHT)
+        self._hdr_right = right
 
         self.update_btn = self._make_btn(right, "⟳ Actualizar", self._open_updater_dialog, padx=8, pady=4)
         self.update_btn.pack(side=tk.LEFT, padx=2)
@@ -1813,24 +1863,31 @@ class JarvisChatWindow:
         self.silent_btn.pack(side=tk.LEFT, padx=2)
         _HoverTooltip(self.silent_btn, "Modo Silencio / Solo Texto: silencia voz TTS, chimes y pulso de pensamiento al instante.")
 
-        rec_btn = self._make_btn(right, "📋 Recetas", self._open_recipes_dialog, padx=8, pady=4)
-        rec_btn.pack(side=tk.LEFT, padx=2)
-        _HoverTooltip(rec_btn, "Flujos locales preconfigurados y editables (Resumen Matutino, RAG Local, Cuidado PC, Piloto, Cámara).")
+        self.rec_btn = self._make_btn(right, "📋 Recetas", self._open_recipes_dialog, padx=8, pady=4)
+        self.rec_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.rec_btn, "Flujos locales preconfigurados y editables (Resumen Matutino, RAG Local, Cuidado PC, Piloto, Cámara).")
 
-        help_btn = self._make_soft_btn(right, "❓ Ayuda", self._open_help_qa_dialog, padx=8, pady=4)
-        help_btn.pack(side=tk.LEFT, padx=2)
-        _HoverTooltip(help_btn, "Centro de Ayuda y Preguntas Frecuentes (Q&A): modelos, motores, voces, Modo Piloto, RAG y trucos.")
+        self.help_btn = self._make_soft_btn(right, "❓ Ayuda", self._open_help_qa_dialog, padx=8, pady=4)
+        self.help_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.help_btn, "Centro de Ayuda y Preguntas Frecuentes (Q&A): modelos, motores, voces, Modo Piloto, RAG y trucos.")
 
-        vram_btn = self._make_soft_btn(right, "⏻ VRAM", self._release_vram_async, padx=8, pady=4)
-        vram_btn.pack(side=tk.LEFT, padx=2)
-        _HoverTooltip(vram_btn, "Libera toda la memoria VRAM (0 MB) al instante para Modo Juego.")
+        self.vram_btn = self._make_soft_btn(right, "⏻ VRAM", self._release_vram_async, padx=8, pady=4)
+        self.vram_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.vram_btn, "Libera toda la memoria VRAM (0 MB) al instante para Modo Juego.")
 
-        refresh_btn = self._make_btn(right, "↻", self._refresh_all_async, padx=7, pady=4)
-        refresh_btn.pack(side=tk.LEFT, padx=2)
-        _HoverTooltip(refresh_btn, "Refresca modelos de Ollama, Skills, voces y config.yaml en vivo (sin reiniciar).")
-        self._make_btn(right, "＋ Nuevo", self._clear_chat, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
-        self._make_btn(right, "▸ Consola", self._toggle_console, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
-        self._make_btn(
+        self.refresh_btn = self._make_btn(right, "↻", self._refresh_all_async, padx=7, pady=4)
+        self.refresh_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.refresh_btn, "Refresca modelos de Ollama, Skills, voces y config.yaml en vivo (sin reiniciar).")
+
+        self.new_chat_btn = self._make_btn(right, "＋ Nuevo", self._clear_chat, padx=8, pady=4)
+        self.new_chat_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.new_chat_btn, "Limpia la conversación actual e inicia una sesión limpia.")
+
+        self.console_btn = self._make_btn(right, "▸ Consola", self._toggle_console, padx=8, pady=4)
+        self.console_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.console_btn, "Muestra u oculta la consola inferior (su tamaño personalizado se guarda automáticamente).")
+
+        self.restart_btn = self._make_btn(
             right,
             "Reiniciar",
             self._restart_jarvis,
@@ -1840,12 +1897,18 @@ class JarvisChatWindow:
             border_color="#5b1f2d",
             padx=8,
             pady=4,
-        ).pack(side=tk.LEFT, padx=2)
-        self._make_btn(right, "◧ Panel", self._toggle_panel, padx=8, pady=4).pack(side=tk.LEFT, padx=2)
+        )
+        self.restart_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.restart_btn, "Reinicia Asistente de IA Local guardando tu configuración y tamaño de ventana.")
 
-        # Fila 2: Píldoras informativas compactas (siempre visibles y sin recortar en portátiles estrechos)
+        self.panel_btn = self._make_btn(right, "◧ Panel", self._toggle_panel, padx=8, pady=4)
+        self.panel_btn.pack(side=tk.LEFT, padx=2)
+        _HoverTooltip(self.panel_btn, "Muestra u oculta el panel lateral de configuración (su ancho personalizado se guarda automáticamente).")
+
+        # Fila 2: Píldoras informativas compactas (adaptativas en ventanas estrechas)
         pills_row = tk.Frame(hdr, bg=BG_SURFACE)
         pills_row.pack(side=tk.TOP, fill=tk.X, padx=12, pady=(0, 6))
+        self._hdr_pills_row = pills_row
 
         self.model_pill = self._make_pill(pills_row, f"⬡ {self.app.config.llm.model}", bg=ACCENT_SOFT, fg=ACCENT_TEXT)
         self.model_pill.pack(side=tk.LEFT, padx=(0, 4))
@@ -1897,15 +1960,17 @@ class JarvisChatWindow:
 
         # ---- Área izquierda: Chat arriba + Compositor + Consola ABAJO ----
         self.left_area = tk.Frame(self.h_pane, bg=BG_CANVAS)
-        self.h_pane.add(self.left_area, stretch="always", minsize=520)
+        self.h_pane.add(self.left_area, stretch="always", minsize=300)
 
-        # ---- Panel derecho: Inspector Studio redondeado (redimensionable sin rastros con repintado fluido 60 FPS) ----
+        # ---- Panel derecho: Inspector Studio redondeado (redimensionable fluido 60 FPS y persistente) ----
         self.side_panel_card = _RoundedCard(
             self.h_pane, bg=BG_SIDEBAR, parent_bg=BG_CANVAS, border_color=BORDER, radius=12, pad=2, expand_height=True
         )
         self.side_panel = self.side_panel_card.body
-        self.h_pane.add(self.side_panel_card, stretch="never", minsize=356, width=404)
+        if self._panel_visible:
+            self.h_pane.add(self.side_panel_card, stretch="never", minsize=270, width=self._saved_panel_w)
         self._bind_fluid_paned_resize(self.h_pane, horizontal=True)
+        self.side_panel_card.bind("<Configure>", lambda _e: self._schedule_responsive_layout(), add="+")
 
         self.notebook = ttk.Notebook(self.side_panel)
         self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
@@ -1953,52 +2018,69 @@ class JarvisChatWindow:
         # Barra de archivos adjuntos (oculta hasta que el usuario adjunta/pega/arrastra archivos)
         self.attachments_bar = tk.Frame(chat_top, bg=BG_CANVAS)
 
-        # Barra de utilidades del chat (anclada sobre el compositor)
+        # Barra de utilidades del chat (anclada sobre el compositor, responsiva en 1 o 2 filas)
         chat_tools = tk.Frame(chat_top, bg=BG_CANVAS)
         chat_tools.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 3))
+        self._chat_tools_frame = chat_tools
+
+        chat_tools_row1 = tk.Frame(chat_tools, bg=BG_CANVAS)
+        chat_tools_row1.pack(side=tk.TOP, fill=tk.X)
+        self._chat_tools_row1 = chat_tools_row1
+
+        chat_tools_row2 = tk.Frame(chat_tools, bg=BG_CANVAS)
+        self._chat_tools_row2 = chat_tools_row2
+
+        chat_tools_left = tk.Frame(chat_tools_row1, bg=BG_CANVAS)
+        chat_tools_left.pack(side=tk.LEFT)
+        self._chat_tools_left = chat_tools_left
 
         self.speak_var = tk.BooleanVar(value=self._speak_var_val)
-        self._make_toggle_with_info(
-            chat_tools,
+        speak_row = self._make_toggle_with_info(
+            chat_tools_left,
             "Leer respuestas en voz alta",
             self.speak_var,
             "Reproduce automáticamente cada respuesta del chat usando el motor TTS local configurado.",
             command=self._on_toggle_speak,
             bg=BG_CANVAS,
-        ).pack(side=tk.LEFT, padx=(2, 10))
+            wrap=False,
+        )
+        speak_row.pack(side=tk.LEFT, padx=(2, 10))
+        self._speak_toggle: _ModernToggle = speak_row.toggle  # type: ignore[attr-defined]
 
         self.show_think_var = tk.BooleanVar(value=self._show_thinking)
         show_think_row = self._make_toggle_with_info(
-            chat_tools,
+            chat_tools_left,
             "Mostrar pensamiento",
             self.show_think_var,
             "Muestra en la consola inferior el razonamiento interno (si el modelo soporta thinking). Se guarda automáticamente.",
             command=self._on_toggle_show_thinking,
             bg=BG_CANVAS,
+            wrap=False,
         )
         show_think_row.pack(side=tk.LEFT)
         self.show_think_toggle: _ModernToggle = show_think_row.toggle  # type: ignore[attr-defined]
 
-        self._make_btn(chat_tools, "Guardar chat", self._export_chat, bg=BG_SURFACE, padx=7, pady=2).pack(
+        chat_tools_right = tk.Frame(chat_tools, bg=BG_CANVAS)
+        chat_tools_right.pack(in_=chat_tools_row1, side=tk.RIGHT)
+        self._chat_tools_right = chat_tools_right
+
+        self._btn_save_chat = self._make_btn(chat_tools_right, "Guardar chat", self._export_chat, bg=BG_SURFACE, padx=7, pady=2)
+        self._btn_save_chat.pack(side=tk.RIGHT, padx=2)
+        self._btn_copy_last = self._make_btn(chat_tools_right, "Copiar último", self._copy_last_reply, bg=BG_SURFACE, padx=7, pady=2)
+        self._btn_copy_last.pack(side=tk.RIGHT, padx=2)
+        self._btn_stop_tts = self._make_btn(chat_tools_right, "Detener voz", self._stop_tts, bg=BG_SURFACE, padx=7, pady=2)
+        self._btn_stop_tts.pack(side=tk.RIGHT, padx=2)
+        self._make_btn(chat_tools_right, "▼", self._scroll_chat_bottom, bg=BG_SURFACE, padx=7, pady=2).pack(
             side=tk.RIGHT, padx=2
         )
-        self._make_btn(chat_tools, "Copiar último", self._copy_last_reply, bg=BG_SURFACE, padx=7, pady=2).pack(
-            side=tk.RIGHT, padx=2
-        )
-        self._make_btn(chat_tools, "Detener voz", self._stop_tts, bg=BG_SURFACE, padx=7, pady=2).pack(
-            side=tk.RIGHT, padx=2
-        )
-        self._make_btn(chat_tools, "▼", self._scroll_chat_bottom, bg=BG_SURFACE, padx=7, pady=2).pack(
-            side=tk.RIGHT, padx=2
-        )
-        self._make_btn(chat_tools, "A+", lambda: self._adjust_chat_zoom(1), bg=BG_SURFACE, padx=6, pady=2).pack(
+        self._make_btn(chat_tools_right, "A+", lambda: self._adjust_chat_zoom(1), bg=BG_SURFACE, padx=6, pady=2).pack(
             side=tk.RIGHT, padx=1
         )
-        self._make_btn(chat_tools, "A-", lambda: self._adjust_chat_zoom(-1), bg=BG_SURFACE, padx=6, pady=2).pack(
+        self._make_btn(chat_tools_right, "A-", lambda: self._adjust_chat_zoom(-1), bg=BG_SURFACE, padx=6, pady=2).pack(
             side=tk.RIGHT, padx=1
         )
         self.chat_vis_btn = self._make_soft_btn(
-            chat_tools,
+            chat_tools_right,
             "👁 Ocultar chat" if self._chat_bubbles_visible else "✦ Mostrar chat",
             self._toggle_chat_bubbles_animated,
             padx=8,
@@ -2009,6 +2091,7 @@ class JarvisChatWindow:
             self.chat_vis_btn,
             "Oculta o muestra suavemente las burbujas con paneo y difuminado para contemplar el Mandala / Caleidoscopio Neural de fondo.",
         )
+        chat_top.bind("<Configure>", lambda _e: self._schedule_responsive_layout(), add="+")
 
         # Área de conversación + Mandala / Caleidoscopio Neural de fondo en un único Canvas fluido (cero HWNDs opacos)
         chat_wrap_card = _RoundedCard(
@@ -2020,6 +2103,8 @@ class JarvisChatWindow:
         chat_sb.pack(side=tk.RIGHT, fill=tk.Y)
         self.chat_canvas = tk.Canvas(
             chat_wrap,
+            width=200,
+            height=120,
             bg=BG_SIDEBAR,
             highlightthickness=0,
             bd=0,
@@ -2129,7 +2214,7 @@ class JarvisChatWindow:
         self.mic_btn.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0))
         _HoverTooltip(self.mic_btn, "Graba un comando por micrófono y lo transcribe localmente con faster-whisper.")
 
-        self.v_pane.add(chat_top, stretch="always", minsize=210)
+        self.v_pane.add(chat_top, stretch="always", minsize=185)
 
         # --- Mitad inferior: Consola / Terminal redondeada (expandible verticalmente al arrastrar) ---
         self.console_frame = _RoundedCard(
@@ -2163,20 +2248,23 @@ class JarvisChatWindow:
         self.console_text.tag_configure("err", foreground=RED)
         self.console_text.tag_configure("think", foreground=VIOLET, font=("Consolas", 8, "italic"))
 
-        self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=138)
+        if self._console_visible:
+            self.v_pane.add(self.console_frame, stretch="never", minsize=85, height=self._saved_console_h)
         self.root.after(450, self._prime_panel_console_snapshots)
 
     def _build_statusbar(self) -> None:
         sb = tk.Frame(self.root, bg=BG_SURFACE, height=24, highlightthickness=1, highlightbackground=BORDER)
         sb.pack(side=tk.BOTTOM, fill=tk.X)
         sb.pack_propagate(False)
-        tk.Label(
+        self.footer_left = tk.Label(
             sb,
             text="100% Local • Interfaz: Tkinter (estable) • Ctrl+V pega fotos/archivos • Arrastrar y soltar • Enter envía",
             bg=BG_SURFACE,
             fg=FG_MUTED,
             font=("Segoe UI", 7),
-        ).pack(side=tk.LEFT, padx=12)
+            anchor="w",
+        )
+        self.footer_left.pack(side=tk.LEFT, padx=12)
         self.footer_right = tk.Label(
             sb,
             text=f"Skills: {self.app.skills.count()}  •  Herramientas: {len(self.app.registry.list_names())}",
@@ -2195,7 +2283,7 @@ class JarvisChatWindow:
         wrap = tk.Frame(tab_parent, bg=BG_SIDEBAR)
         wrap.pack(fill=tk.BOTH, expand=True)
         sb = ttk.Scrollbar(wrap, orient=tk.VERTICAL, style="Dark.Vertical.TScrollbar")
-        canvas = tk.Canvas(wrap, bg=BG_SIDEBAR, highlightthickness=0, bd=0, yscrollcommand=sb.set)
+        canvas = tk.Canvas(wrap, width=220, height=180, bg=BG_SIDEBAR, highlightthickness=0, bd=0, yscrollcommand=sb.set)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
         canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         inner = tk.Frame(canvas, bg=BG_SIDEBAR)
@@ -2249,15 +2337,12 @@ class JarvisChatWindow:
         )
         hw_row = tk.Frame(c_hw, bg=BG_SURFACE)
         hw_row.pack(fill=tk.X)
-        self._make_btn(hw_row, "🪶 Gama Baja", lambda: self._apply_hw_profile("low_end"), padx=5, pady=4).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2)
-        )
-        self._make_btn(hw_row, "💻 Portátil", lambda: self._apply_hw_profile("laptop"), padx=5, pady=4).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 2)
-        )
-        self._make_btn(hw_row, "🖥 GPU", lambda: self._apply_hw_profile("desktop"), padx=5, pady=4).pack(
-            side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0)
-        )
+        self.hw_btn_low = self._make_btn(hw_row, "🪶 Gama Baja", lambda: self._apply_hw_profile("low_end"), padx=5, pady=4)
+        self.hw_btn_low.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2))
+        self.hw_btn_laptop = self._make_btn(hw_row, "💻 Portátil", lambda: self._apply_hw_profile("laptop"), padx=5, pady=4)
+        self.hw_btn_laptop.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 2))
+        self.hw_btn_desktop = self._make_btn(hw_row, "🖥 GPU", lambda: self._apply_hw_profile("desktop"), padx=5, pady=4)
+        self.hw_btn_desktop.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0))
         self._make_soft_btn(c_hw, "⚡ Auto-calibrar según este PC", self._auto_calibrate_hw).pack(fill=tk.X, pady=(4, 0))
 
         # Modo de inferencia multi-backend (Ollama local / Híbrido / OpenAI-compatible)
@@ -2285,7 +2370,9 @@ class JarvisChatWindow:
         ], start=1):
             self._make_label_with_info(eg, lbl, tip).grid(row=r_i, column=0, sticky="w", pady=2, padx=(0, 6))
             self._make_entry(eg, var, font=("Consolas", 8)).grid(row=r_i, column=1, sticky="ew", pady=2, ipady=2)
-        _ModernToggle(c_eng, "Fallback automático a Ollama local", self.oai_fallback_var, bg=BG_SURFACE).pack(anchor="w", pady=(5, 2))
+        _ModernToggle(c_eng, "Fallback automático a Ollama local", self.oai_fallback_var, bg=BG_SURFACE, wrap=True).pack(
+            fill=tk.X, anchor="w", pady=(5, 2)
+        )
         self.smart_route_var = tk.BooleanVar(value=bool(getattr(eng_cfg, "smart_routing", False)))
         self.fast_model_var = tk.StringVar(value=getattr(eng_cfg, "fast_model", ""))
         self.heavy_model_var = tk.StringVar(value=getattr(eng_cfg, "heavy_model", ""))
@@ -2295,7 +2382,8 @@ class JarvisChatWindow:
             "Smart Router local (rápido / pesado / visión)",
             self.smart_route_var,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(2, 4))
+            wrap=True,
+        ).pack(fill=tk.X, anchor="w", pady=(2, 4))
         rg = tk.Frame(c_eng, bg=BG_SURFACE)
         rg.pack(fill=tk.X, pady=(0, 5))
         rg.columnconfigure(1, weight=1)
@@ -2377,14 +2465,14 @@ class JarvisChatWindow:
             self.think_var,
             "Activa el razonamiento interno del modelo. Se desactiva automáticamente si el modelo no soporta 'thinking'.",
         )
-        think_row.pack(anchor="w", pady=(8, 4))
+        think_row.pack(fill=tk.X, anchor="w", pady=(8, 4))
         self.think_toggle: _ModernToggle = think_row.toggle  # type: ignore[attr-defined]
         self._make_toggle_with_info(
             c_params,
             "Precalentar al iniciar Windows",
             self.warmup_var,
             "Si está activo, carga el modelo en VRAM al arrancar. Desactívalo para mantener 0 MB de VRAM en juegos.",
-        ).pack(anchor="w", pady=2)
+        ).pack(fill=tk.X, anchor="w", pady=2)
 
         btns = tk.Frame(f, bg=BG_SIDEBAR)
         btns.pack(fill=tk.X, padx=10, pady=(2, 6))
@@ -2458,7 +2546,8 @@ class JarvisChatWindow:
             "Cambiar también nombre y wake words al personaje",
             self.char_sync_id_var,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(0, 5))
+            wrap=True,
+        ).pack(fill=tk.X, anchor="w", pady=(0, 5))
         char_btn_row = tk.Frame(c_char, bg=BG_SURFACE)
         char_btn_row.pack(fill=tk.X)
         self._make_primary_btn(char_btn_row, "⚡ Activar personaje", self._apply_character_voice_preset, padx=8, pady=4).pack(
@@ -2529,7 +2618,7 @@ class JarvisChatWindow:
             "Añade el matiz acústico real de cada personaje (resonancia metálica sutil en Ultrón, intercomunicador en Jarvis/Viernes, brillo holográfico Halo en Cortana/CIRC).",
             command=self._save_voice_toggles_quick,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(0, 3))
+        ).pack(fill=tk.X, anchor="w", pady=(0, 3))
 
         self.cont_follow_var = tk.BooleanVar(value=bool(getattr(self.app.config.voice.wake_word, "continuous_followup", True)))
         self._make_toggle_with_info(
@@ -2539,7 +2628,7 @@ class JarvisChatWindow:
             "Cuando el asistente termina su respuesta por voz haciéndote una pregunta ('?'), mantiene el micrófono atento 5 s para tu respuesta sin obligarte a repetir la wake word.",
             command=self._save_voice_toggles_quick,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(0, 6))
+        ).pack(fill=tk.X, anchor="w", pady=(0, 6))
 
         self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X, pady=(0, 3))
         self._make_btn(c_tts, "🎙 Clonar / Importar mi voz...", self._open_voice_clone_dialog).pack(fill=tk.X)
@@ -2559,7 +2648,8 @@ class JarvisChatWindow:
             self.speaker_id_var,
             command=self._save_speaker_id_settings,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(0, 4))
+            wrap=True,
+        ).pack(fill=tk.X, anchor="w", pady=(0, 4))
         _ModernSlider(c_vid, self.speaker_thr_var, from_=0.55, to=0.95, resolution=0.02, fmt="Umbral: {:.2f}", bg=BG_SURFACE).pack(
             fill=tk.X, pady=(0, 4)
         )
@@ -2752,7 +2842,7 @@ class JarvisChatWindow:
             "Toda la conversación se sigue guardando en segundo plano para cuando pulses '✦ Mostrar chat'.",
             command=self._on_mandala_settings_changed,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(0, 6))
+        ).pack(fill=tk.X, anchor="w", pady=(0, 6))
 
         self._make_soft_btn(
             c_mand,
@@ -2884,7 +2974,7 @@ class JarvisChatWindow:
         )
         cur_ui_eng = str(getattr(self.app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
         self.ui_engine_var = tk.StringVar(value=cur_ui_eng if cur_ui_eng in ("tkinter", "native") else "tkinter")
-        tk.Radiobutton(
+        self._ui_radio_tk = tk.Radiobutton(
             c_ui_top,
             text="Tkinter estable (100% paridad · ~129 MB RAM)",
             variable=self.ui_engine_var,
@@ -2895,8 +2985,11 @@ class JarvisChatWindow:
             activebackground=BG_SURFACE,
             activeforeground=FG_SECONDARY,
             font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=1)
-        tk.Radiobutton(
+            justify=tk.LEFT,
+            anchor="w",
+        )
+        self._ui_radio_tk.pack(fill=tk.X, anchor="w", pady=1)
+        self._ui_radio_native = tk.Radiobutton(
             c_ui_top,
             text="Rust nativo GPU 60 fps (experimental · 0 Chromium)",
             variable=self.ui_engine_var,
@@ -2907,7 +3000,10 @@ class JarvisChatWindow:
             activebackground=BG_SURFACE,
             activeforeground=FG_SECONDARY,
             font=("Segoe UI", 8),
-        ).pack(anchor="w", pady=1)
+            justify=tk.LEFT,
+            anchor="w",
+        )
+        self._ui_radio_native.pack(fill=tk.X, anchor="w", pady=1)
         self._make_soft_btn(
             c_ui_top, "Aplicar motor UI y reiniciar", self._apply_ui_engine_and_restart
         ).pack(fill=tk.X, pady=(4, 1))
@@ -2930,7 +3026,7 @@ class JarvisChatWindow:
             "Inicia el servicio de voz 24/7 en la bandeja del sistema automáticamente al encender tu PC.",
             command=self._toggle_autostart,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(8, 0))
+        ).pack(fill=tk.X, anchor="w", pady=(8, 0))
 
         self.orb_var = tk.BooleanVar(value=bool(getattr(self.app.config.ui, "show_orb", False)))
         self._make_toggle_with_info(
@@ -2940,7 +3036,7 @@ class JarvisChatWindow:
             "Pequeño widget translúcido que muestra el estado en vivo (click = hablar, doble click = abrir Studio).",
             command=self._toggle_orb_ui,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(4, 0))
+        ).pack(fill=tk.X, anchor="w", pady=(4, 0))
 
         self.adhd_var = tk.BooleanVar(value=bool(getattr(self.app.config.ui, "adhd_focus_mode", False)))
         self._make_toggle_with_info(
@@ -2950,7 +3046,7 @@ class JarvisChatWindow:
             "Accesibilidad estilo OpenUltron: responde siempre con el siguiente paso inmediato primero, en frases cortas y un paso a la vez.",
             command=self._toggle_adhd_focus_ui,
             bg=BG_SURFACE,
-        ).pack(anchor="w", pady=(4, 0))
+        ).pack(fill=tk.X, anchor="w", pady=(4, 0))
 
         c_hk = self._make_card(
             f,
@@ -3027,7 +3123,8 @@ class JarvisChatWindow:
             self.api_toggle_var,
             command=self._toggle_api_server_ui,
             bg=BG_SURFACE,
-        ).pack(anchor="w")
+            wrap=True,
+        ).pack(fill=tk.X, anchor="w")
         self._make_soft_btn(
             c_api, "📱 Vincular mi teléfono (HUD Móvil con clave)...", self._open_phone_link_dialog
         ).pack(fill=tk.X, pady=(6, 0))
@@ -3104,12 +3201,12 @@ class JarvisChatWindow:
         if info.ok and info.has_update:
             cnt = max(1, info.behind_count)
             self.update_btn.config(
-                text=f"⬆ Actualizar ({cnt})",
                 bg=GREEN_SOFT,
                 fg=GREEN,
                 hover_bg=_mix_hex(BG_CANVAS, GREEN, 0.28),
                 border_color=GREEN,
             )
+            self._sync_header_dynamic_labels()
             self._log_console(
                 f"⬆ Nueva actualización disponible en GitHub ({cnt} cambio(s) nuevo(s) -> {info.remote_sha}). "
                 "Haz clic en '⬆ Actualizar' en la barra superior para instalarla en 1 clic.",
@@ -3117,12 +3214,12 @@ class JarvisChatWindow:
             )
         elif info.ok:
             self.update_btn.config(
-                text="⟳ Actualizar",
                 bg=BG_ELEVATED,
                 fg=FG_PRIMARY,
                 hover_bg=BG_HOVER,
                 border_color=BORDER,
             )
+            self._sync_header_dynamic_labels()
             if not silent:
                 self._log_console(f"✓ {self.assistant_name} está en la última versión ({info.local_sha}).", "info")
 
@@ -3488,9 +3585,15 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
             fg=ACCENT_TEXT,
             font=("Segoe UI", 8, "bold"),
+            justify=tk.LEFT,
             anchor="w",
         )
         rec_lbl.pack(fill=tk.X, padx=12, pady=(0, 6))
+        vram_card.bind(
+            "<Configure>",
+            lambda e, lbl=rec_lbl: lbl.configure(wraplength=max(240, e.width - 28)) if e.width > 120 else None,
+            add="+",
+        )
 
         # ---- 3. Barra de filtros multicriterio ----
         fbar = tk.Frame(body, bg=BG_CANVAS)
@@ -3542,9 +3645,15 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
             fg=ACCENT_TEXT,
             font=("Consolas", 8, "bold"),
+            justify=tk.LEFT,
             anchor="w",
         )
         prog_lbl.pack(fill=tk.X, padx=12, pady=(0, 3))
+        guide.bind(
+            "<Configure>",
+            lambda e, lbl=prog_lbl: lbl.configure(wraplength=max(240, e.width - 28)) if e.width > 120 else None,
+            add="+",
+        )
         prog_bar = ttk.Progressbar(guide, style="Studio.Horizontal.TProgressbar", mode="determinate", maximum=100)
         prog_bar.pack(fill=tk.X, padx=12, pady=(0, 8))
 
@@ -4647,26 +4756,36 @@ class JarvisChatWindow:
 
                 left = tk.Frame(card, bg=BG_SURFACE)
                 left.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 4), pady=7)
-                tk.Label(
+                v_title_lbl = tk.Label(
                     left,
                     text=item.label,
                     bg=BG_SURFACE,
                     fg=FG_PRIMARY,
                     font=("Segoe UI", 9, "bold"),
                     justify=tk.LEFT,
-                    wraplength=370,
+                    wraplength=340,
                     anchor="w",
-                ).pack(fill=tk.X, anchor="w")
-                tk.Label(
+                )
+                v_title_lbl.pack(fill=tk.X, anchor="w")
+                v_meta_lbl = tk.Label(
                     left,
                     text=f"Motor: {item.engine.upper()}  •  Región: {item.region or item.lang}  •  Calidad: {item.quality or 'Estándar'}  •  Peso: {item.size_mb}  •  100% offline",
                     bg=BG_SURFACE,
                     fg=FG_MUTED,
                     font=("Segoe UI", 7),
                     justify=tk.LEFT,
-                    wraplength=370,
+                    wraplength=340,
                     anchor="w",
-                ).pack(fill=tk.X, anchor="w")
+                )
+                v_meta_lbl.pack(fill=tk.X, anchor="w")
+                left.bind(
+                    "<Configure>",
+                    lambda e, l1=v_title_lbl, l2=v_meta_lbl: (
+                        l1.configure(wraplength=max(160, e.width - 10)),
+                        l2.configure(wraplength=max(160, e.width - 10)),
+                    ) if e.width > 100 else None,
+                    add="+",
+                )
 
                 if installed:
                     def _uninstall_it(it: VoiceCatalogItem) -> None:
@@ -6381,10 +6500,10 @@ class JarvisChatWindow:
             self.app._heartbeat.stop()
         save_config(self.app.config, self.config_path)
         self.silent_btn.config(
-            text="🔇 Silencio" if nxt else "🔔 Audio",
             bg=ACCENT_SOFT if nxt else BG_ELEVATED,
             fg=ACCENT_TEXT if nxt else FG_PRIMARY,
         )
+        self._sync_header_dynamic_labels()
         self._log_console("🔇 Modo Silencio activado (solo texto)." if nxt else "🔔 Modo Audio reactivado.", "info")
 
     def _toggle_orb_ui(self) -> None:
@@ -7779,8 +7898,356 @@ class JarvisChatWindow:
         except Exception:
             pass
 
+    def _get_virtual_screen_bounds(self) -> tuple[int, int, int, int]:
+        """Devuelve (vx, vy, vw, vh) del escritorio virtual (soporta múltiples monitores en Windows)."""
+        sw = max(800, self.root.winfo_screenwidth())
+        sh = max(600, self.root.winfo_screenheight())
+        if sys.platform == "win32":
+            try:
+                import ctypes
+
+                u32 = ctypes.windll.user32
+                vx = int(u32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+                vy = int(u32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+                vw = int(u32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+                vh = int(u32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+                if vw >= 640 and vh >= 480:
+                    return vx, vy, vw, vh
+            except Exception:
+                pass
+        return 0, 0, sw, sh
+
+    def _restore_window_geometry(self) -> None:
+        """Restaura tamaño, posición (ej. media pantalla) y estado (maximizada/normal) guardados en config.yaml."""
+        ui = self.app.config.ui
+        sw = max(800, self.root.winfo_screenwidth())
+        sh = max(600, self.root.winfo_screenheight())
+        vx, vy, vw, vh = self._get_virtual_screen_bounds()
+
+        saved_w = int(getattr(ui, "window_width", 0) or 0)
+        saved_h = int(getattr(ui, "window_height", 0) or 0)
+        saved_x = getattr(ui, "window_x", None)
+        saved_y = getattr(ui, "window_y", None)
+        saved_state = str(getattr(ui, "window_state", "normal") or "normal").strip().lower()
+
+        if saved_w >= 560 and saved_h >= 420:
+            init_w = min(saved_w, vw)
+            init_h = min(saved_h, vh)
+        else:
+            init_w = min(1280, max(640, sw - 28))
+            init_h = min(810, max(480, sh - 68))
+
+        if saved_x is not None and saved_y is not None:
+            try:
+                ix = int(saved_x)
+                iy = int(saved_y)
+                # Garantizar que la barra de título siempre quede dentro de un monitor conectado
+                if ix < vx - 40 or ix > (vx + vw - 140) or iy < vy - 10 or iy > (vy + vh - 80):
+                    ix = max(vx, (sw - init_w) // 2)
+                    iy = max(vy, (sh - init_h) // 2 - 16)
+                self.root.geometry(f"{init_w}x{init_h}+{ix}+{iy}")
+                self._last_normal_geom = (init_w, init_h, ix, iy)
+            except Exception:
+                self.root.geometry(f"{init_w}x{init_h}")
+        else:
+            self.root.geometry(f"{init_w}x{init_h}")
+
+        if saved_state == "zoomed":
+            def _apply_zoomed() -> None:
+                try:
+                    if self.root.winfo_exists():
+                        self.root.state("zoomed")
+                        self.root.after(110, self._apply_saved_sash_positions)
+                except Exception:
+                    pass
+
+            self.root.after(30, _apply_zoomed)
+
+    def _apply_saved_sash_positions(self) -> None:
+        """Aplica los tamaños guardados del panel lateral y de la consola una vez que la ventana está mapeada."""
+        try:
+            if not self.root.winfo_exists():
+                return
+            self._apply_responsive_layout()
+            self.root.update_idletasks()
+            h_panes = {str(p) for p in self.h_pane.panes()}
+            if self._panel_visible and str(self.side_panel_card) in h_panes:
+                total_w = self.h_pane.winfo_width()
+                if total_w > 460:
+                    min_left = min(320, max(220, int(total_w * 0.36)))
+                    min_panel = min(270, max(220, int(total_w * 0.25)))
+                    target_w = max(min_panel, min(self._saved_panel_w, max(min_panel, total_w - min_left)))
+                    self.h_pane.paneconfigure(self.left_area, minsize=min_left)
+                    self.h_pane.paneconfigure(self.side_panel_card, minsize=min_panel, width=target_w)
+            v_panes = {str(p) for p in self.v_pane.panes()}
+            if self._console_visible and str(self.console_frame) in v_panes:
+                total_h = self.v_pane.winfo_height()
+                if total_h > 260:
+                    min_chat = min(185, max(130, int(total_h * 0.34)))
+                    min_con = 80
+                    target_h = max(min_con, min(self._saved_console_h, max(min_con, total_h - min_chat)))
+                    self.v_pane.paneconfigure(self.chat_top_frame, minsize=min_chat)
+                    self.v_pane.paneconfigure(self.console_frame, minsize=min_con, height=target_h)
+            self.root.update_idletasks()
+        except Exception:
+            pass
+        self._layout_restored = True
+        self._apply_responsive_layout()
+
+    def _on_root_configure(self, event: tk.Event) -> None:
+        if event.widget is not self.root or not self.root.winfo_exists():
+            return
+        self._schedule_responsive_layout()
+        if not self._layout_restored:
+            return
+        try:
+            st = str(self.root.state()).lower()
+            if st == "normal":
+                w = self.root.winfo_width()
+                h = self.root.winfo_height()
+                x = self.root.winfo_x()
+                y = self.root.winfo_y()
+                if w >= 520 and h >= 380:
+                    self._last_normal_geom = (w, h, x, y)
+            if st in ("normal", "zoomed"):
+                self._schedule_save_window_layout(delay_ms=650)
+        except Exception:
+            pass
+
+    def _schedule_save_window_layout(self, delay_ms: int = 650) -> None:
+        if self._layout_save_job is not None:
+            try:
+                self.root.after_cancel(self._layout_save_job)
+            except Exception:
+                pass
+            self._layout_save_job = None
+        if not self.root.winfo_exists():
+            return
+        self._layout_save_job = self.root.after(delay_ms, self._save_window_layout_now)
+
+    def _save_window_layout_now(self) -> None:
+        """Persiste tamaño/posición/estado de ventana y tamaños de panel y consola en config.yaml."""
+        self._layout_save_job = None
+        try:
+            if not self.root.winfo_exists():
+                return
+            ui = self.app.config.ui
+            st = str(self.root.state()).lower()
+            if st in ("normal", "zoomed"):
+                ui.window_state = st
+            if st == "normal" and self.root.winfo_ismapped():
+                w = self.root.winfo_width()
+                h = self.root.winfo_height()
+                x = self.root.winfo_x()
+                y = self.root.winfo_y()
+                if w >= 520 and h >= 380:
+                    self._last_normal_geom = (w, h, x, y)
+            if self._last_normal_geom is not None:
+                nw, nh, nx, ny = self._last_normal_geom
+                ui.window_width = int(nw)
+                ui.window_height = int(nh)
+                ui.window_x = int(nx)
+                ui.window_y = int(ny)
+
+            if self._panel_visible and not self._panel_animating and self.side_panel_card.winfo_ismapped():
+                pw = self.side_panel_card.winfo_width()
+                if pw >= 220:
+                    self._saved_panel_w = pw
+            if self._console_visible and not self._console_animating and self.console_frame.winfo_ismapped():
+                ch = self.console_frame.winfo_height()
+                if ch >= 75:
+                    self._saved_console_h = ch
+
+            ui.panel_width = int(self._saved_panel_w)
+            ui.panel_visible = bool(self._panel_visible)
+            ui.console_height = int(self._saved_console_h)
+            ui.console_visible = bool(self._console_visible)
+            save_config(self.app.config, self.config_path)
+        except Exception:
+            pass
+
+    def _schedule_responsive_layout(self) -> None:
+        if self._resp_layout_job is not None:
+            try:
+                self.root.after_cancel(self._resp_layout_job)
+            except Exception:
+                pass
+            self._resp_layout_job = None
+        if self.root.winfo_exists():
+            self._resp_layout_job = self.root.after(28, self._apply_responsive_layout)
+
+    def _sync_header_dynamic_labels(self) -> None:
+        """Actualiza los textos de botones dinámicos del header respetando el nivel responsivo activo."""
+        tier = self._last_hdr_tier or "wide"
+        is_silent = bool(getattr(self.app.config.ui, "silent_mode", False))
+        info = self._latest_update_info
+        has_upd = bool(info and info.ok and info.has_update)
+        cnt = max(1, int(info.behind_count)) if has_upd and info is not None else 0
+
+        if tier == "wide":
+            self.update_btn.config(text=f"⬆ Actualizar ({cnt})" if has_upd else "⟳ Actualizar")
+            self.silent_btn.config(text="🔇 Silencio" if is_silent else "🔔 Audio")
+        elif tier == "medium":
+            self.update_btn.config(text=f"⬆ ({cnt})" if has_upd else "⟳ Act.")
+            self.silent_btn.config(text="🔇" if is_silent else "🔔")
+        else:
+            self.update_btn.config(text=f"⬆{cnt}" if has_upd else "⟳")
+            self.silent_btn.config(text="🔇" if is_silent else "🔔")
+
+    def _apply_responsive_layout(self) -> None:
+        """Adapta cabecera, barra del chat, compositor, panel lateral y barra de estado al ancho real."""
+        self._resp_layout_job = None
+        try:
+            if not self.root.winfo_exists():
+                return
+            win_w = self.root.winfo_width()
+            if win_w < 200:
+                return
+
+            # 1. Header responsivo (wide >= 1060 | medium 830..1059 | compact < 830)
+            hdr_tier = "wide" if win_w >= 1060 else ("medium" if win_w >= 830 else "compact")
+            if hdr_tier != self._last_hdr_tier:
+                self._last_hdr_tier = hdr_tier
+                if hdr_tier == "compact":
+                    self._hdr_compact_bar.pack(
+                        side=tk.TOP, fill=tk.X, padx=10, pady=(0, 4), before=self._hdr_pills_row
+                    )
+                    self._hdr_right.pack_forget()
+                    self._hdr_right.pack(in_=self._hdr_compact_bar, side=tk.LEFT)
+                else:
+                    self._hdr_compact_bar.pack_forget()
+                    self._hdr_right.pack_forget()
+                    self._hdr_right.pack(in_=self._hdr_top_row, side=tk.RIGHT)
+
+                if hdr_tier == "wide":
+                    self.rec_btn.config(text="📋 Recetas")
+                    self.help_btn.config(text="❓ Ayuda")
+                    self.vram_btn.config(text="⏻ VRAM")
+                    self.new_chat_btn.config(text="＋ Nuevo")
+                    self.console_btn.config(text="▸ Consola")
+                    self.restart_btn.config(text="Reiniciar")
+                    self.panel_btn.config(text="◧ Panel")
+                elif hdr_tier == "medium":
+                    self.rec_btn.config(text="📋")
+                    self.help_btn.config(text="❓")
+                    self.vram_btn.config(text="⏻ VRAM")
+                    self.new_chat_btn.config(text="＋")
+                    self.console_btn.config(text="▸ Consola")
+                    self.restart_btn.config(text="↺")
+                    self.panel_btn.config(text="◧ Panel")
+                else:
+                    self.rec_btn.config(text="📋")
+                    self.help_btn.config(text="❓")
+                    self.vram_btn.config(text="⏻")
+                    self.new_chat_btn.config(text="＋")
+                    self.console_btn.config(text="▸ Cons.")
+                    self.restart_btn.config(text="↺")
+                    self.panel_btn.config(text="◧ Panel")
+                self._sync_header_dynamic_labels()
+
+                # Píldoras secundarias y pie de estado en ventanas angostas
+                if hasattr(self, "ui_engine_pill"):
+                    if win_w < 700:
+                        self.ui_engine_pill.pack_forget()
+                    elif not self.ui_engine_pill.winfo_manager():
+                        self.ui_engine_pill.pack(side=tk.LEFT, padx=4)
+                if hasattr(self, "footer_left"):
+                    self.footer_left.config(
+                        text=(
+                            "100% Local • Interfaz: Tkinter (estable) • Ctrl+V pega fotos/archivos • Arrastrar y soltar • Enter envía"
+                            if win_w >= 820
+                            else "100% Local • Ctrl+V • Arrastrar • Enter envía"
+                        )
+                    )
+
+            # 2. Barra de herramientas del chat y compositor responsivos al ancho del área de chat
+            chat_w = self.chat_top_frame.winfo_width() if hasattr(self, "chat_top_frame") else win_w
+            if chat_w >= 200:
+                chat_tier = "wide" if chat_w >= 760 else ("medium" if chat_w >= 540 else "compact")
+                if chat_tier != self._last_chat_tier:
+                    self._last_chat_tier = chat_tier
+                    if chat_tier == "wide":
+                        self._chat_tools_row2.pack_forget()
+                        self._chat_tools_right.pack_forget()
+                        self._chat_tools_right.pack(in_=self._chat_tools_row1, side=tk.RIGHT)
+                        self._speak_toggle.label.config(text="Leer respuestas en voz alta")
+                        self._btn_save_chat.config(text="Guardar chat")
+                        self._btn_copy_last.config(text="Copiar último")
+                        self._btn_stop_tts.config(text="Detener voz")
+                        self.chat_vis_btn.config(
+                            text="👁 Ocultar chat" if self._chat_bubbles_visible else "✦ Mostrar chat"
+                        )
+                        self.send_btn.config(text="Enviar  ↵")
+                        self.cancel_btn.config(text="■ Cancelar")
+                        self.attach_btn.config(text="📎 Archivo")
+                        self.mic_btn.config(text="🎤 Dictar")
+                    else:
+                        self._chat_tools_row2.pack(side=tk.TOP, fill=tk.X, pady=(3, 0))
+                        self._chat_tools_right.pack_forget()
+                        self._chat_tools_right.pack(in_=self._chat_tools_row2, side=tk.LEFT)
+                        self._speak_toggle.label.config(
+                            text="Leer en voz alta" if chat_tier == "medium" else "Voz alta"
+                        )
+                        self._btn_save_chat.config(text="Guardar")
+                        self._btn_copy_last.config(text="Copiar")
+                        self._btn_stop_tts.config(text="Detener")
+                        self.chat_vis_btn.config(
+                            text="👁 Ocultar" if self._chat_bubbles_visible else "✦ Chat"
+                        )
+                        if chat_tier == "compact":
+                            self.send_btn.config(text="Enviar ↵")
+                            self.cancel_btn.config(text="■")
+                            self.attach_btn.config(text="📎")
+                            self.mic_btn.config(text="🎤")
+                        else:
+                            self.send_btn.config(text="Enviar  ↵")
+                            self.cancel_btn.config(text="■ Cancelar")
+                            self.attach_btn.config(text="📎 Archivo")
+                            self.mic_btn.config(text="🎤 Dictar")
+
+            # 3. Panel lateral derecho responsivo (pestañas, perfiles hardware y wraplength dinámico)
+            if self._panel_visible and self.side_panel_card.winfo_ismapped():
+                panel_w = self.side_panel_card.winfo_width()
+                if panel_w >= 200:
+                    panel_tier = "compact" if panel_w < 330 else "full"
+                    if panel_tier != self._last_panel_tier:
+                        self._last_panel_tier = panel_tier
+                        tabs = (
+                            ("Mod.", "Voz", "Skills", "Tema", "Sist.")
+                            if panel_tier == "compact"
+                            else ("Modelo", "Voz", "Skills", "Tema", "Sistema")
+                        )
+                        for idx_t, lbl_t in enumerate(tabs):
+                            try:
+                                self.notebook.tab(idx_t, text=lbl_t)
+                            except Exception:
+                                pass
+                        if hasattr(self, "hw_btn_low"):
+                            self.hw_btn_low.config(text="🪶 Baja" if panel_tier == "compact" else "🪶 Gama Baja")
+
+                    if abs(panel_w - self._last_panel_wrap_w) >= 14:
+                        self._last_panel_wrap_w = panel_w
+                        wl = max(170, panel_w - 54)
+                        for attr_lbl in (
+                            "model_info_lbl",
+                            "model_caps_lbl",
+                            "skills_compat_lbl",
+                            "telemetry_summary_lbl",
+                            "voice_id_status_lbl",
+                            "_ui_radio_tk",
+                            "_ui_radio_native",
+                        ):
+                            w_lbl = getattr(self, attr_lbl, None)
+                            if w_lbl is not None and w_lbl.winfo_exists():
+                                try:
+                                    w_lbl.configure(wraplength=wl)
+                                except Exception:
+                                    pass
+        except Exception:
+            pass
+
     def _bind_fluid_paned_resize(self, pane: tk.PanedWindow, horizontal: bool = True) -> None:
-        """Controlador fluido a ~60+ FPS para PanedWindow: redimensiona en vivo sin artefactos ni bloqueo de eventos."""
+        """Controlador fluido a ~60+ FPS para PanedWindow: redimensiona en vivo sin artefactos y guarda el tamaño."""
         drag_state: dict[str, Any] = {"active": False, "last_ts": 0.0}
 
         def _fast_redraw(target: tk.Widget) -> None:
@@ -7816,12 +8283,20 @@ class JarvisChatWindow:
             drag_state["last_ts"] = now
             try:
                 if horizontal:
-                    total_w = max(880, pane.winfo_width())
-                    nx = max(520, min(total_w - 356, e.x))
+                    total_w = max(540, pane.winfo_width())
+                    min_left = min(320, max(220, int(total_w * 0.36)))
+                    min_panel = min(270, max(220, int(total_w * 0.25)))
+                    nx = max(min_left, min(total_w - min_panel - 7, e.x))
+                    new_pw = max(min_panel, total_w - nx - 7)
+                    pane.paneconfigure(self.side_panel_card, width=new_pw)
                     pane.sash_place(0, nx, 0)
                 else:
-                    total_h = max(360, pane.winfo_height())
-                    ny = max(215, min(total_h - 95, e.y))
+                    total_h = max(280, pane.winfo_height())
+                    min_chat = min(185, max(130, int(total_h * 0.34)))
+                    min_con = 80
+                    ny = max(min_chat, min(total_h - min_con - 6, e.y))
+                    new_ch = max(min_con, total_h - ny - 6)
+                    pane.paneconfigure(self.console_frame, height=new_ch)
                     pane.sash_place(0, 0, ny)
                 _fast_redraw(pane)
             except Exception:
@@ -7830,7 +8305,25 @@ class JarvisChatWindow:
         def _on_release(_e: tk.Event) -> None:
             if drag_state["active"]:
                 drag_state["active"] = False
-                self.root.after(10, lambda: (self._update_bubble_wraplengths(), self._force_win32_redraw(self.body)))
+
+                def _after_drag() -> None:
+                    try:
+                        if horizontal and self._panel_visible:
+                            pw = self.side_panel_card.winfo_width()
+                            if pw >= 220:
+                                self._saved_panel_w = pw
+                        elif (not horizontal) and self._console_visible:
+                            ch = self.console_frame.winfo_height()
+                            if ch >= 75:
+                                self._saved_console_h = ch
+                    except Exception:
+                        pass
+                    self._update_bubble_wraplengths()
+                    self._apply_responsive_layout()
+                    self._force_win32_redraw(self.body)
+                    self._schedule_save_window_layout(delay_ms=250)
+
+                self.root.after(15, _after_drag)
 
         pane.bind("<ButtonPress-1>", _on_press, add="+")
         pane.bind("<B1-Motion>", _on_motion, add="+")
@@ -7978,7 +8471,12 @@ class JarvisChatWindow:
             pass
 
         if hasattr(self, "chat_vis_btn"):
-            self.chat_vis_btn.config(text="👁 Ocultar chat" if target_vis else "✦ Mostrar chat")
+            short_vis = self._last_chat_tier in ("medium", "compact")
+            self.chat_vis_btn.config(
+                text=("👁 Ocultar" if short_vis else "👁 Ocultar chat")
+                if target_vis
+                else ("✦ Chat" if short_vis else "✦ Mostrar chat")
+            )
         if self._mandala is not None:
             self._mandala.set_showcase(not target_vis)
 
@@ -8057,13 +8555,15 @@ class JarvisChatWindow:
         if self._panel_animating:
             return
         total_w = self.h_pane.winfo_width()
-        if total_w < 500 or not self.root.winfo_ismapped():
+        if total_w < 460 or not self.root.winfo_ismapped():
             if self._panel_visible:
                 self.h_pane.forget(self.side_panel_card)
                 self._panel_visible = False
             else:
-                self.h_pane.add(self.side_panel_card, stretch="never", minsize=356, width=404)
+                self.h_pane.add(self.side_panel_card, stretch="never", minsize=270, width=self._saved_panel_w)
                 self._panel_visible = True
+            self._schedule_responsive_layout()
+            self._schedule_save_window_layout(delay_ms=150)
             return
 
         from PIL import Image, ImageTk
@@ -8131,18 +8631,23 @@ class JarvisChatWindow:
                     self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
                     self.h_pane.forget(self.side_panel_card)
                     try:
-                        self.h_pane.paneconfigure(self.left_area, minsize=520)
+                        min_left = min(320, max(220, int(total_w * 0.36)))
+                        self.h_pane.paneconfigure(self.left_area, minsize=min_left)
                     except Exception:
                         pass
                     self._panel_visible = False
                     self._panel_animating = False
                     self._update_bubble_wraplengths()
+                    self._apply_responsive_layout()
                     self._render_mandala_once()
                     self._force_win32_redraw(self.body)
+                    self._schedule_save_window_layout(delay_ms=150)
 
             _slide_out()
         else:
-            target_w = max(356, min(getattr(self, "_saved_panel_w", 404), max(356, total_w - 520)))
+            min_left = min(320, max(220, int(total_w * 0.36)))
+            min_panel = min(270, max(220, int(total_w * 0.25)))
+            target_w = max(min_panel, min(getattr(self, "_saved_panel_w", 404), max(min_panel, total_w - min_left)))
             cur_h = max(180, self.h_pane.winfo_height())
             try:
                 self.h_pane.paneconfigure(self.left_area, minsize=120)
@@ -8195,14 +8700,16 @@ class JarvisChatWindow:
                     self.notebook.place_forget()
                     self.notebook.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
                     try:
-                        self.h_pane.paneconfigure(self.side_panel_card, minsize=356)
-                        self.h_pane.paneconfigure(self.left_area, minsize=520)
+                        self.h_pane.paneconfigure(self.side_panel_card, minsize=min_panel)
+                        self.h_pane.paneconfigure(self.left_area, minsize=min_left)
                     except Exception:
                         pass
                     self._panel_animating = False
                     self._update_bubble_wraplengths()
+                    self._apply_responsive_layout()
                     self._render_mandala_once()
                     self._force_win32_redraw(self.body)
+                    self._schedule_save_window_layout(delay_ms=150)
                     self.root.after(60, lambda: setattr(self, "_last_panel_snap", self._capture_widget_snapshot(self.side_panel_card)))
 
             _slide_in()
@@ -8212,13 +8719,14 @@ class JarvisChatWindow:
         if self._console_animating:
             return
         total_h = self.v_pane.winfo_height()
-        if total_h < 280 or not self.root.winfo_ismapped():
+        if total_h < 250 or not self.root.winfo_ismapped():
             if self._console_visible:
                 self.v_pane.forget(self.console_frame)
                 self._console_visible = False
             else:
-                self.v_pane.add(self.console_frame, stretch="never", minsize=95, height=138)
+                self.v_pane.add(self.console_frame, stretch="never", minsize=85, height=self._saved_console_h)
                 self._console_visible = True
+            self._schedule_save_window_layout(delay_ms=150)
             return
 
         from PIL import Image, ImageTk
@@ -8284,17 +8792,19 @@ class JarvisChatWindow:
                     self.console_inner.pack(fill=tk.BOTH, expand=True)
                     self.v_pane.forget(self.console_frame)
                     try:
-                        self.v_pane.paneconfigure(self.chat_top_frame, minsize=210)
+                        self.v_pane.paneconfigure(self.chat_top_frame, minsize=185)
                     except Exception:
                         pass
                     self._console_visible = False
                     self._console_animating = False
                     self._render_mandala_once()
                     self._force_win32_redraw(self.left_area)
+                    self._schedule_save_window_layout(delay_ms=150)
 
             _collapse()
         else:
-            target_h = max(95, min(getattr(self, "_saved_console_h", 138), max(95, total_h - 215)))
+            min_chat = min(185, max(130, int(total_h * 0.34)))
+            target_h = max(80, min(getattr(self, "_saved_console_h", 138), max(80, total_h - min_chat)))
             cur_w = max(240, self.v_pane.winfo_width())
             try:
                 self.v_pane.paneconfigure(self.chat_top_frame, minsize=80)
@@ -8346,13 +8856,14 @@ class JarvisChatWindow:
                     self.console_inner.place_forget()
                     self.console_inner.pack(fill=tk.BOTH, expand=True)
                     try:
-                        self.v_pane.paneconfigure(self.console_frame, minsize=95)
-                        self.v_pane.paneconfigure(self.chat_top_frame, minsize=210)
+                        self.v_pane.paneconfigure(self.console_frame, minsize=80)
+                        self.v_pane.paneconfigure(self.chat_top_frame, minsize=min_chat)
                     except Exception:
                         pass
                     self._console_animating = False
                     self._render_mandala_once()
                     self._force_win32_redraw(self.left_area)
+                    self._schedule_save_window_layout(delay_ms=150)
                     self.root.after(60, lambda: setattr(self, "_last_console_snap", self._capture_widget_snapshot(self.console_frame)))
 
             _expand()
@@ -9349,8 +9860,23 @@ class JarvisChatWindow:
         """Trae al frente la ventana unificada en <50 ms desde la bandeja o atajo global."""
         if not self.root.winfo_exists():
             return
+
+        def _restore() -> None:
+            if not self.root.winfo_exists():
+                return
+            self.root.deiconify()
+            if str(getattr(self.app.config.ui, "window_state", "normal")).lower() == "zoomed":
+                try:
+                    self.root.state("zoomed")
+                except Exception:
+                    pass
+            self.root.lift()
+            self.root.focus_force()
+            self.root.after(40, self._apply_saved_sash_positions)
+            self._render_mandala_once()
+
         try:
-            self.root.after(0, lambda: (self.root.deiconify(), self.root.lift(), self.root.focus_force(), self._render_mandala_once()))
+            self.root.after(0, _restore)
         except Exception:
             pass
 
@@ -9371,6 +9897,8 @@ class JarvisChatWindow:
             self._on_close()
 
     def _on_close(self) -> None:
+        # Guardar siempre tamaño/posición/estado de ventana y tamaños de panel y consola antes de ocultar o cerrar
+        self._save_window_layout_now()
         # En modo unificado, pulsar 'X' oculta el panel a la bandeja (0.0% CPU gráfico) sin apagar la voz 24/7.
         if self.unified_mode and not self._force_quitting:
             try:
