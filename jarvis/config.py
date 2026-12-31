@@ -19,7 +19,7 @@ class LLMConfig(BaseModel):
     top_p: Optional[float] = 0.90
     top_k: Optional[int] = 40
     min_p: Optional[float] = None
-    repeat_penalty: Optional[float] = 1.08
+    repeat_penalty: Optional[float] = 1.12
     stop: list[str] = Field(default_factory=list)
     think: bool = True
     num_predict: int = 1024

@@ -483,10 +483,23 @@ def register_knowledge_tools(registry: ToolRegistry, kb: LocalKnowledgeBase) -> 
                 },
                 "required": ["query"],
             },
-            handler=lambda query, top_k=6, source_filter="": ToolResult(
-                ok=True,
-                output={"query": query, "results": kb.search(query, top_k=top_k, source_filter=source_filter)},
-            ),
+            handler=lambda query, top_k=6, source_filter="": (
+                lambda hits: ToolResult(
+                    ok=True,
+                    output=(
+                        {"query": query, "results": hits}
+                        if hits
+                        else {
+                            "query": query,
+                            "results": [],
+                            "hint": (
+                                "No se encontraron documentos locales relevantes en la Base de Conocimiento Local. "
+                                "NO pidas permiso al usuario: llama inmediatamente a `web_search` en este mismo turno para responder."
+                            ),
+                        }
+                    ),
+                )
+            )(kb.search(query, top_k=top_k, source_filter=source_filter)),
         )
     )
     registry.register(

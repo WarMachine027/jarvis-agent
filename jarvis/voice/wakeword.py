@@ -206,19 +206,22 @@ class WakeWordDetector:
             if mt <= self._last_cfg_mtime:
                 return
             self._last_cfg_mtime = mt
+            old_sig = (self.assistant_name, tuple(self.cfg.keywords or ()), getattr(self.voice_config.tts, "engine", ""))
             fresh = load_config(self.config_path)
             self.voice_config = fresh.voice
             self.cfg = fresh.voice.wake_word
             self.assistant_name = (fresh.identity.name or "Jarvis").strip()
             self.stt.assistant_name = self.assistant_name
-            if not self.state.is_paused and self.state.state == AgentState.LISTENING:
-                self.state.set_state(AgentState.LISTENING, f"Esperando '{self.assistant_name}'...")
-            logger.info(
-                "WakeWordDetector sincronizado en vivo: personaje='%s', keywords=%s, motor=%s",
-                self.assistant_name,
-                self.cfg.keywords,
-                fresh.voice.tts.engine,
-            )
+            new_sig = (self.assistant_name, tuple(self.cfg.keywords or ()), getattr(fresh.voice.tts, "engine", ""))
+            if new_sig != old_sig:
+                if not self.state.is_paused and self.state.state == AgentState.LISTENING:
+                    self.state.set_state(AgentState.LISTENING, f"Esperando '{self.assistant_name}'...")
+                logger.info(
+                    "WakeWordDetector sincronizado en vivo: personaje='%s', keywords=%s, motor=%s",
+                    self.assistant_name,
+                    self.cfg.keywords,
+                    fresh.voice.tts.engine,
+                )
         except Exception as exc:
             logger.debug("No se pudo recargar config en WakeWordDetector: %s", exc)
 

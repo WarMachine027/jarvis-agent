@@ -43,21 +43,45 @@ def _clean_ddg_href(href: str) -> str:
     return href
 
 
-def web_search(query: str, max_results: int = 6) -> ToolResult:
-    """Busca en internet usando DuckDuckGo HTML sin requerir claves API."""
-    q = query.strip()
-    if not q:
-        return ToolResult(ok=False, output="La consulta de búsqueda está vacía.")
-    limit = max(1, min(int(max_results), 15))
+_WIKI_UA = "AsistenteIALocal/1.0 (https://github.com/WarMachine027/jarvis-agent; local-assistant)"
+
+
+def _search_ddgs_multi(q: str, limit: int) -> tuple[str, list[dict[str, str]]]:
+    """Busca usando ddgs con cascada automática de motores (duckduckgo -> bing -> google -> auto)."""
+    try:
+        from ddgs import DDGS  # type: ignore
+    except Exception:
+        return "", []
+
+    for backend in ("duckduckgo", "bing", "google", "auto"):
+        try:
+            raw = list(DDGS(timeout=8).text(q, region="es-es", max_results=limit, backend=backend))
+            results: list[dict[str, str]] = []
+            for item in raw:
+                title = str(item.get("title") or "").strip()
+                url = str(item.get("href") or item.get("url") or "").strip()
+                snippet = str(item.get("body") or item.get("snippet") or "").strip()
+                if title and url:
+                    results.append({"title": title, "url": url, "snippet": snippet[:360]})
+            if results:
+                return f"ddgs:{backend}", results[:limit]
+        except Exception as exc:
+            logger.debug("web_search ddgs backend=%s falló para %r: %s", backend, q, exc)
+    return "", []
+
+
+def _search_ddg_html_direct(q: str, limit: int) -> list[dict[str, str]]:
+    """Respaldo HTML directo (solo acepta HTTP 200 real; ignora HTTP 202 anti-bot)."""
     try:
         r = httpx.get(
             "https://html.duckduckgo.com/html/",
             params={"q": q},
-            headers={"User-Agent": _UA},
-            timeout=15.0,
+            headers={"User-Agent": _UA, "Accept-Language": "es-419,es;q=0.9"},
+            timeout=10.0,
             follow_redirects=True,
         )
-        r.raise_for_status()
+        if r.status_code != 200:
+            return []
         body = r.text
         matches = re.findall(
             r'(?is)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
@@ -76,10 +100,119 @@ def web_search(query: str, max_results: int = 6) -> ToolResult:
                 {
                     "title": _strip_html(title_html),
                     "url": _clean_ddg_href(href),
-                    "snippet": _strip_html(snip_raw)[:300],
+                    "snippet": _strip_html(snip_raw)[:340],
                 }
             )
-        return ToolResult(ok=True, output={"query": q, "results": results})
+        return results
+    except Exception:
+        return []
+
+
+def _search_wikipedia_api(q: str, limit: int) -> list[dict[str, str]]:
+    """Respaldo enciclopédico rápido y 100% gratuito vía MediaWiki API (ES -> EN)."""
+    for lang in ("es", "en"):
+        try:
+            r = httpx.get(
+                f"https://{lang}.wikipedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "generator": "search",
+                    "gsrsearch": q,
+                    "gsrlimit": min(limit, 5),
+                    "prop": "extracts|info",
+                    "exintro": 1,
+                    "explaintext": 1,
+                    "exchars": 500,
+                    "inprop": "url",
+                    "format": "json",
+                    "utf8": 1,
+                },
+                headers={"User-Agent": _WIKI_UA},
+                timeout=8.0,
+            )
+            if r.status_code != 200:
+                continue
+            pages = (r.json().get("query") or {}).get("pages") or {}
+            if not pages:
+                continue
+            ordered = sorted(pages.values(), key=lambda p: int(p.get("index", 99)))
+            results: list[dict[str, str]] = []
+            for p in ordered[:limit]:
+                title = str(p.get("title") or "").strip()
+                url = str(p.get("fullurl") or "").strip()
+                extract = re.sub(r"\s+", " ", str(p.get("extract") or "")).strip()
+                if title and url:
+                    results.append({"title": f"{title} (Wikipedia)", "url": url, "snippet": extract[:400]})
+            if results:
+                return results
+        except Exception as exc:
+            logger.debug("Wikipedia(%s) falló para %r: %s", lang, q, exc)
+    return []
+
+
+def _fetch_quick_excerpt(url: str, max_chars: int = 1200) -> str:
+    """Extrae un extracto limpio rápido (4s) del primer resultado legible para ayudar a modelos locales pequeños."""
+    u = (url or "").strip()
+    low = u.lower()
+    if not u.startswith(("http://", "https://")) or any(
+        bad in low for bad in (".pdf", "youtube.com", "youtu.be", "tiktok.com", "instagram.com", "facebook.com", "scribd.com")
+    ):
+        return ""
+    ok_url, _ = validate_public_url(u, resolve_dns=True)
+    if not ok_url:
+        return ""
+    try:
+        r = httpx.get(u, headers={"User-Agent": _UA, "Accept-Language": "es-419,es;q=0.9"}, timeout=4.5, follow_redirects=True)
+        if r.status_code != 200:
+            return ""
+        ok_final, _ = validate_public_url(str(r.url), resolve_dns=True)
+        if not ok_final:
+            return ""
+        ctype = (r.headers.get("content-type") or "").lower()
+        if "html" not in ctype and "text" not in ctype:
+            return ""
+        txt = _strip_html(r.text)
+        # Filtrar líneas cortas de menús/nav para ir directo a párrafos con sustancia
+        good_lines = [ln for ln in txt.splitlines() if len(ln) >= 45]
+        joined = "\n".join(good_lines) if good_lines else txt
+        return joined[:max_chars].strip()
+    except Exception:
+        return ""
+
+
+def web_search(query: str, max_results: int = 6) -> ToolResult:
+    """Busca en internet con cascada multi-motor (ddgs DuckDuckGo/Bing/Google -> DDG HTML -> Wikipedia) sin claves API."""
+    q = query.strip()
+    if not q:
+        return ToolResult(ok=False, output="La consulta de búsqueda está vacía.")
+    limit = max(1, min(int(max_results), 15))
+    try:
+        source, results = _search_ddgs_multi(q, limit)
+        if not results:
+            results = _search_ddg_html_direct(q, limit)
+            if results:
+                source = "ddg_html"
+        if not results:
+            results = _search_wikipedia_api(q, limit)
+            if results:
+                source = "wikipedia"
+        if not results:
+            return ToolResult(
+                ok=False,
+                output=(
+                    f"No se obtuvieron resultados web para '{q}'. "
+                    "Intenta reformular la consulta con palabras clave más simples o abrir una página específica con `fetch_url`."
+                ),
+            )
+        payload: dict[str, Any] = {"query": q, "source": source, "results": results}
+        # Enriquecer con extracto real del primer resultado legible (o Wikipedia si los snippets son cortos)
+        if source != "wikipedia":
+            for item in results[:2]:
+                ex = _fetch_quick_excerpt(item.get("url", ""), max_chars=1200)
+                if len(ex) >= 160:
+                    payload["top_excerpt"] = {"url": item.get("url", ""), "text": ex}
+                    break
+        return ToolResult(ok=True, output=payload)
     except Exception as exc:
         logger.warning("Error en web_search(%r): %s", q, exc)
         return ToolResult(ok=False, output=f"Error buscando en la web: {exc}")
