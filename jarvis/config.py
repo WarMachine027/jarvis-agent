@@ -94,7 +94,7 @@ class TTSConfig(BaseModel):
 class SpeakerIDConfig(BaseModel):
     enabled: bool = False
     threshold: float = 0.78
-    short_margin: float = 0.18  # Margen calibrado con logs reales para clips cortos (<2.4 s)
+    short_margin: float = 0.08  # Margen honesto y estricto para wake words cortos (<2.4 s); comandos usan threshold exacto
 
 
 class VoiceConfig(BaseModel):

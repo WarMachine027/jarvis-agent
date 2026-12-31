@@ -109,6 +109,29 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
+        question="¿Por qué antes se activaba con ruido o TV aunque tenía Voice ID activado, y cómo quedó corregido?",
+        answer=(
+            "Se corrigieron **3 causas raíz** reales:\n"
+            "1. **Sesgo de `initial_prompt` en Whisper `tiny`:** pasar el nombre del asistente (ej. `Ultrón.`) hacía que `tiny` inventara ese nombre sobre toses o ruido. Ahora `tiny` corre sin prompt sesgado y filtra segmentos con `no_speech_prob > 0.58`, `avg_logprob < -1.05`, `compression_ratio > 2.1` y bucles repetitivos (*«si, si, si...»*).\n"
+            "2. **Umbral de Voice ID real sin descuentos ocultos:** antes rebajaba en secreto `-0.14` en comandos y `-0.18` en wake words (dejando pasar TV con `0.58` aunque el deslizador dijera `0.70`). Ahora **comandos completos exigen el umbral exacto** y las wake words solo usan un margen pequeño (`0.08`) con filtro de varianza espectral.\n"
+            "3. **Posición estricta de wake word:** solo se activa si tu palabra de activación aparece al principio de la frase (máximo 2 palabras previas como *«oye»* / *«hey»*), nunca en medio de una frase de TV."
+        ),
+        action_key="tab_voice",
+        action_label="Ajustar Voice ID →",
+    ),
+    QAEntry(
+        category="Modelos e Inferencia",
+        question="¿Cómo evitar que el asistente se quede colgado minutos en un portátil de baja gama?",
+        answer=(
+            "Usa el nuevo perfil **🪶 Gama Baja** (o **💻 Portátil CPU**) en **Modelo → Perfiles rápidos de hardware**:\n"
+            "• Evita usar un modelo de visión pesado (como `qwen3-vl:4b`, `2–3 tok/s` en CPU) para tareas diarias; el perfil configura `qwen3:1.7b` para texto/herramientas y activa `smart_routing` para usar `qwen3-vl:4b` **solo** cuando adjuntas una imagen o captura.\n"
+            "• Incluye **protección anti-agotamiento de `thinking`** (inyecta `/no_think` tras 1 solo reintento) y **presupuesto máximo por turno** (`95 s` en portátil) para cortar cualquier bucle automáticamente."
+        ),
+        action_key="tab_model",
+        action_label="Elegir perfil Gama Baja →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
         question="¿Cómo se acelera la transcripción de las wake words tras pasar Voice ID?",
         answer=(
             "El asistente ahora usa un **doble motor Whisper** opcional en `jarvis/voice/stt.py`:\n"

@@ -126,29 +126,44 @@ class LocalLLMClient:
             return False
 
     def ensure_server_running(self, wait_seconds: float = 15.0) -> bool:
-        """Verifica que Ollama esté activo localmente; si no, intenta iniciarlo en segundo plano."""
+        """Verifica que Ollama esté activo localmente; si ya hay proceso ollama.exe ocupado no lanza duplicados (OpenJarvis #1567)."""
         if self.is_server_running():
             return True
 
-        ollama_bin = shutil.which("ollama")
-        if not ollama_bin:
-            candidate = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
-            if candidate.exists():
-                ollama_bin = str(candidate)
+        # OpenJarvis #1567: en portátiles lentos/saturados /api/tags puede tardar >3s mientras ollama.exe sigue cargando;
+        # verificar si ollama.exe ya existe antes de lanzar un segundo servidor.
+        already_running = False
+        try:
+            import psutil
+            for proc in psutil.process_iter(["name"]):
+                if (proc.info.get("name") or "").lower() == "ollama.exe":
+                    already_running = True
+                    break
+        except Exception:
+            pass
 
-        if not ollama_bin:
-            logger.error("No se encontró el ejecutable de Ollama en el sistema.")
-            return False
+        if not already_running:
+            ollama_bin = shutil.which("ollama")
+            if not ollama_bin:
+                candidate = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+                if candidate.exists():
+                    ollama_bin = str(candidate)
 
-        logger.info("Iniciando servidor local Ollama en segundo plano...")
-        from jarvis.core.win_hidden import hidden_subprocess_kwargs
+            if not ollama_bin:
+                logger.error("No se encontró el ejecutable de Ollama en el sistema.")
+                return False
 
-        subprocess.Popen(
-            [ollama_bin, "serve"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            **hidden_subprocess_kwargs(),
-        )
+            logger.info("Iniciando servidor local Ollama en segundo plano...")
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
+            subprocess.Popen(
+                [ollama_bin, "serve"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **hidden_subprocess_kwargs(),
+            )
+        else:
+            logger.info("Proceso ollama.exe ya activo pero lento al responder; esperando salud sin duplicar servidor...")
 
         deadline = time.time() + wait_seconds
         while time.time() < deadline:

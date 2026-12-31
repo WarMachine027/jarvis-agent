@@ -2249,11 +2249,14 @@ class JarvisChatWindow:
         )
         hw_row = tk.Frame(c_hw, bg=BG_SURFACE)
         hw_row.pack(fill=tk.X)
-        self._make_btn(hw_row, "💻 Portátil CPU", lambda: self._apply_hw_profile("laptop"), padx=8, pady=4).pack(
-            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
+        self._make_btn(hw_row, "🪶 Gama Baja", lambda: self._apply_hw_profile("low_end"), padx=6, pady=4).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 2)
         )
-        self._make_btn(hw_row, "🖥 Escritorio GPU", lambda: self._apply_hw_profile("desktop"), padx=8, pady=4).pack(
-            side=tk.RIGHT, fill=tk.X, expand=True, padx=(3, 0)
+        self._make_btn(hw_row, "💻 Portátil CPU", lambda: self._apply_hw_profile("laptop"), padx=6, pady=4).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=(2, 2)
+        )
+        self._make_btn(hw_row, "🖥 Escritorio GPU", lambda: self._apply_hw_profile("desktop"), padx=6, pady=4).pack(
+            side=tk.RIGHT, fill=tk.X, expand=True, padx=(2, 0)
         )
         self._make_soft_btn(c_hw, "⚡ Auto-calibrar según este PC", self._auto_calibrate_hw).pack(fill=tk.X, pady=(4, 0))
 
@@ -6601,7 +6604,30 @@ class JarvisChatWindow:
 
     def _apply_hw_profile(self, profile: str) -> None:
         cfg = self.app.config
-        if profile == "laptop":
+        if profile == "low_end":
+            cfg.llm.num_ctx = 2560
+            cfg.llm.think = False
+            cfg.llm.num_predict = 256
+            cfg.llm.keep_alive = "10m"
+            cfg.llm.max_agent_steps = 5
+            cfg.voice.stt.model_size = "base"
+            cfg.voice.stt.wake_model_size = "tiny"
+            cfg.voice.stt.beam_size = 1
+            # Si hay un modelo rápido instalado (qwen3:1.7b / llama3.2:1b), usarlo para texto/tools
+            # y reservar qwen3-vl:4b SOLO para imágenes (evita cuelgues de 3–5 min en CPU)
+            inst = {m.get("name", "") for m in self.app.llm.list_models()}
+            for cand in ("qwen3:1.7b", "llama3.2:1b", "gemma3:1b", "gemma4:e2b"):
+                if cand in inst:
+                    cfg.llm.model = cand
+                    cfg.engine.fast_model = cand
+                    break
+            for vcand in ("qwen3-vl:4b", "gemma4:e2b", "gemma4:e4b"):
+                if vcand in inst:
+                    cfg.engine.vision_model = vcand
+                    cfg.engine.smart_routing = True
+                    break
+            label = f"Portátil Gama Baja ({cfg.llm.model}, num_ctx=2560, think=off, STT base/tiny, visión bajo demanda)"
+        elif profile == "laptop":
             cfg.llm.num_ctx = 4096
             cfg.llm.think = False
             cfg.llm.num_predict = 384
@@ -6610,7 +6636,13 @@ class JarvisChatWindow:
             cfg.voice.stt.model_size = "base"
             cfg.voice.stt.wake_model_size = "tiny"
             cfg.voice.stt.beam_size = 1
-            label = "Portátil CPU (rápido, num_ctx=4096, think=off, keep_alive=25m, STT base/tiny beam=1)"
+            inst = {m.get("name", "") for m in self.app.llm.list_models()}
+            if "qwen3:1.7b" in inst and "vl" in (cfg.llm.model or "").lower():
+                cfg.engine.vision_model = cfg.llm.model
+                cfg.llm.model = "qwen3:1.7b"
+                cfg.engine.fast_model = "qwen3:1.7b"
+                cfg.engine.smart_routing = True
+            label = f"Portátil CPU ({cfg.llm.model}, num_ctx=4096, think=off, keep_alive=25m, STT base/tiny)"
         else:
             cfg.llm.num_ctx = 12288
             cfg.llm.think = False

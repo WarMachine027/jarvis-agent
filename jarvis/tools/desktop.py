@@ -924,6 +924,14 @@ def whatsapp_write_message(
     msg = message.strip()
     if not msg:
         return ToolResult(ok=False, output="El mensaje está vacío.")
+    if re.search(r"\[(?:tu\s+nombre|tu\s+profesi|lista\s+de|tema\s+o|mensaje\s+de|texto\s+aqu|escribe\s+aqu)[^\]]{0,50}\]", msg, re.IGNORECASE):
+        return ToolResult(
+            ok=False,
+            output=(
+                "Envío bloqueado: el texto contiene marcadores de plantilla sin rellenar como '[Tu Nombre]' o '[Lista de...]'. "
+                "Reescribe el mensaje completo con texto real natural (sin corchetes de plantilla) y vuelve a llamar whatsapp_write_message."
+            ),
+        )
 
     if not focus_window("WhatsApp").ok:
         open_app("WhatsApp")

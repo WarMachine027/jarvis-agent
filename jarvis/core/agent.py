@@ -141,8 +141,15 @@ def _select_relevant_tool_schemas(
         _add(["spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"])
 
     q_no_remote = q.replace("escritorio remoto de chrome", "escritorio remoto").replace("chrome remote desktop", "escritorio remoto")
-    wants_web_nav = any(k in q_no_remote for k in ("web", "página", "pagina", "url", "http", "www", "google", "youtube", "correo", "gmail", "outlook", "email", "precio", "compra", "carrito", "amazon", "mercado libre", "busca", "buscar", "internet", "navega"))
-    if wants_web_nav:
+    wants_interactive_browser = any(
+        k in q_no_remote
+        for k in ("página", "pagina", "url", "http", "www", "correo", "gmail", "outlook", "email", "carrito", "compra", "amazon", "mercado libre", "navega", "abre en edge", "youtube")
+    )
+    wants_quick_search = any(
+        k in q_no_remote
+        for k in ("busca", "buscar", "internet", "google", "web", "precio", "cuántos son", "cuantos son", "cuánto es", "cuanto es", "a pesos", "a dólares", "a dolares", "tipo de cambio", "tasa de cambio", "yenes", "yuanes", "euros")
+    )
+    if wants_interactive_browser:
         _add([
             "open_in_my_edge",
             "web_search",
@@ -156,6 +163,8 @@ def _select_relevant_tool_schemas(
             "browser_scroll",
             "browser_send_email",
         ])
+    elif wants_quick_search:
+        _add(["web_search", "fetch_url", "calc_math", "convert_units"])
     elif any(k in q_no_remote for k in ("edge", "navegador", "chrome")):
         _add(["open_in_my_edge"])
 
@@ -695,8 +704,11 @@ class JarvisAgent:
         turn_ok = True
         loop_guard = LoopGuard(max_identical_calls=3, max_calls_per_tool=7, warn_before_block=True)
         orig_cfg_model = self.config.llm.model
+        orig_num_predict = self.config.llm.num_predict
         orig_eng_mode = getattr(getattr(self.config, "engine", None), "mode", "local")
         max_chars_budget = max(8000, int(self.config.llm.num_ctx * 2.6))
+        # Presupuesto duro de tiempo por turno en portátil CPU para jamás quedar colgado 5–6 minutos
+        turn_budget_sec = 95.0 if self.config.llm.num_ctx <= 6144 else 220.0
 
         # Guardia de privacidad visual (estilo OpenUltron 1.1): si hay imágenes/capturas y el motor apunta fuera del PC, forzar Ollama local si hay respaldo
         eng_cfg = getattr(self.config, "engine", None)
@@ -729,6 +741,13 @@ class JarvisAgent:
                 if self.cancel_event.is_set():
                     final_reply = "Operación cancelada."
                     break
+                if step > 1 and (time.monotonic() - turn_t0) >= turn_budget_sec:
+                    logger.warning("Presupuesto de tiempo de turno alcanzado (%.1f s); cerrando limpiamente.", time.monotonic() - turn_t0)
+                    final_reply = (
+                        "El modelo está tardando demasiado en este equipo y detuve el bucle para no bloquearte. "
+                        "En portátil sin GPU te recomiendo usar `qwen3:1.7b` (o el perfil Gama Baja) en la pestaña Modelo."
+                    )
+                    break
                 messages = compress_messages_for_context(messages, max_chars_budget=max_chars_budget)
                 logger.info("Paso agéntico %d/%d", step, max_steps)
                 self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
@@ -748,7 +767,11 @@ class JarvisAgent:
                 except Exception as exc:
                     turn_ok = False
                     logger.exception("Fallo al consultar el modelo local Ollama")
-                    return f"Tuve un problema al comunicarme con el modelo local: {exc}"
+                    # OpenUltron #509: siempre dar guía accionable cuando ninguna IA responde
+                    return (
+                        f"El modelo '{self.config.llm.model}' no respondió a tiempo ({exc}). "
+                        "Verifica que Ollama esté abierto o cambia en la pestaña Modelo a un modelo más ligero como `qwen3:1.7b`."
+                    )
 
                 total_p_tok += int(getattr(resp, "prompt_tokens", 0) or 0)
                 total_c_tok += int(getattr(resp, "completion_tokens", 0) or 0)
@@ -766,20 +789,28 @@ class JarvisAgent:
 
                 if not resp.tool_calls:
                     content = (resp.content or "").strip()
-                    if not content and step < max_steps and empty_retries < 2:
-                        # Evitar detenerse con un falso "Listo, tarea completada" si el modelo devolvió vacío
+                    if not content and step < max_steps and empty_retries < 1:
+                        # Protección anti-thinking-starvation: si el modelo (ej. qwen3-vl:4b) quemó num_predict pensando
+                        # y devolvió vacío, hacer SOLO 1 reintento con /no_think + más margen de tokens en lugar de colgar 5 min.
                         empty_retries += 1
-                        logger.warning(
-                            "El modelo devolvió respuesta vacía sin herramientas (intento %d); pidiendo continuar.",
-                            empty_retries,
-                        )
+                        starved_think = bool(resp.thinking) or int(getattr(resp, "completion_tokens", 0) or 0) >= max(128, int(self.config.llm.num_predict * 0.9))
+                        if starved_think:
+                            self.config.llm.num_predict = max(512, int(orig_num_predict * 2))
+                            logger.warning(
+                                "Detectado agotamiento de tokens pensando (%s, c_tok=%d); reintentando 1 vez con /no_think y num_predict=%d.",
+                                self.config.llm.model,
+                                int(getattr(resp, "completion_tokens", 0) or 0),
+                                self.config.llm.num_predict,
+                            )
+                        else:
+                            logger.warning("El modelo devolvió respuesta vacía sin herramientas (intento 1); pidiendo continuar.")
                         messages.append(
                             {
                                 "role": "user",
                                 "content": (
-                                    f"No devolviste ninguna acción ni respuesta final. La instrucción original del usuario es: "
-                                    f"«{user_text or 'analizar los archivos adjuntos'}». "
-                                    "Continúa ejecutando las herramientas necesarias hasta completarla y responde con el resultado real."
+                                    "/no_think\n"
+                                    f"No emitiste ninguna respuesta ni llamada a herramienta. Orden original: «{user_text or 'analizar adjuntos'}». "
+                                    "Responde directamente en 1 frase o invoca AHORA la herramienta necesaria sin monólogos internos."
                                 ),
                             }
                         )
@@ -983,6 +1014,7 @@ class JarvisAgent:
                 )
         finally:
             self.config.llm.model = orig_cfg_model
+            self.config.llm.num_predict = orig_num_predict
             if eng_cfg is not None:
                 eng_cfg.mode = orig_eng_mode
             if getattr(getattr(self.config, "telemetry", None), "enabled", True):

@@ -249,17 +249,23 @@ class OpenAICompatClient:
             return f"{base}{suffix}"
         return f"{base}/v1{suffix}"
 
-    def ping(self, timeout: float = 3.0) -> tuple[bool, list[str], str]:
+    def ping(self, timeout: Optional[float] = None) -> tuple[bool, list[str], str]:
         if not self.base_url:
             return False, [], "URL no configurada"
+        # OpenUltron #530: dar 10 s de conexión a proveedores en internet en vez de 2–3 s para evitar fallos espurios
+        eff_timeout = float(timeout) if timeout is not None else (3.0 if self.is_local else 10.0)
         try:
-            r = httpx.get(self._endpoint("/models"), headers=self._headers(), timeout=timeout)
+            r = httpx.get(self._endpoint("/models"), headers=self._headers(), timeout=eff_timeout)
             r.raise_for_status()
             data = r.json()
             ids = [str(m.get("id", "")) for m in (data.get("data") or []) if m.get("id")]
             return True, ids, ""
         except Exception as exc:
             return False, [], str(exc)
+
+    def _http_timeout(self) -> httpx.Timeout:
+        connect_s = 4.0 if self.is_local else 10.0
+        return httpx.Timeout(timeout=float(self.timeout_seconds), connect=connect_s)
 
     def chat(
         self,
@@ -288,7 +294,7 @@ class OpenAICompatClient:
         url = self._endpoint("/chat/completions")
 
         if on_token is None:
-            r = httpx.post(url, headers=self._headers(), json=payload, timeout=self.timeout_seconds)
+            r = httpx.post(url, headers=self._headers(), json=payload, timeout=self._http_timeout())
             r.raise_for_status()
             data = r.json()
             choice = (data.get("choices") or [{}])[0]
@@ -310,7 +316,7 @@ class OpenAICompatClient:
         prompt_tokens = 0
         completion_tokens = 0
 
-        with httpx.stream("POST", url, headers=self._headers(), json=payload, timeout=self.timeout_seconds) as resp:
+        with httpx.stream("POST", url, headers=self._headers(), json=payload, timeout=self._http_timeout()) as resp:
             resp.raise_for_status()
             for raw_line in resp.iter_lines():
                 if cancel_event is not None and cancel_event.is_set():

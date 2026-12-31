@@ -67,9 +67,17 @@ class MemoryManager:
     # ---- Perfil y contexto del usuario ----
 
     def get_user_profile_summary(self, max_chars: int = 1600) -> str:
+        """Devuelve el perfil del usuario omitiendo líneas de plantilla sin rellenar (ej. '[Tu Nombre]')."""
         if not self.profile_file.exists():
             return ""
-        txt = self.profile_file.read_text(encoding="utf-8", errors="replace").strip()
+        raw_lines = self.profile_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        cleaned: list[str] = []
+        placeholder_re = re.compile(r"\[(?:tu\s+|lista\s+de|escribe\s+|tema\s+|ejemplo|opcional)[^\]]{0,60}\]", re.IGNORECASE)
+        for ln in raw_lines:
+            if placeholder_re.search(ln):
+                continue
+            cleaned.append(ln)
+        txt = "\n".join(cleaned).strip()
         if len(txt) > max_chars:
             txt = txt[:max_chars] + "\n..."
         return txt

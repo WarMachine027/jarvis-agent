@@ -96,12 +96,15 @@ def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
     if not norm:
         return None
 
-    # 1. Coincidencia exacta por palabra/frase (de más larga a más corta)
+    # 1. Coincidencia exacta por palabra/frase SOLO al inicio (máximo 2 palabras previas como 'oye'/'hey'/'hola'),
+    #    para que frases aleatorias de TV con la palabra en medio ('¿Qué te andará a Ultrón?') jamás disparen.
     sorted_kw = sorted({_normalize_text(k) for k in keywords if k.strip()}, key=len, reverse=True)
     for kw in sorted_kw:
         m = re.search(rf"\b{re.escape(kw)}\b", norm)
         if m:
-            return norm[m.end() :].strip()
+            prefix_words = norm[: m.start()].strip().split()
+            if len(prefix_words) <= 2:
+                return norm[m.end() :].strip()
 
     # 2. Coincidencia difusa tolerante a leves cambios ortográficos de Whisper (ej. 'cortanna', 'ultran', 'yarbis')
     words = norm.split()
@@ -110,7 +113,7 @@ def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
         if len(w) < 3:
             continue
         for kw in single_kws:
-            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.80:
+            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.82:
                 return " ".join(words[idx + 1 :]).strip()
     return None
 
@@ -310,17 +313,25 @@ class WakeWordDetector:
             sp_cfg = getattr(self.voice_config, "speaker_id", None)
             if not sp_cfg or not sp_cfg.enabled:
                 return True
+            margin = float(getattr(sp_cfg, "short_margin", 0.08))
+            eff_show = max(0.60, float(sp_cfg.threshold) - min(0.10, max(0.0, margin)))
             ok_spk, sim = verify_speaker(
                 clip_pcm,
                 sample_rate=self.voice_config.sample_rate,
                 threshold=sp_cfg.threshold,
                 short_utterance=True,
-                short_margin=float(getattr(sp_cfg, "short_margin", 0.18)),
+                short_margin=margin,
             )
             if not ok_spk:
-                logger.info("Wake word ignorada por Voice ID (source=%s, similitud=%.3f < %.2f ajustado)", src, sim, sp_cfg.threshold)
+                logger.info(
+                    "Wake word ignorada por Voice ID (source=%s, similitud=%.3f < %.2f efectivo [base %.2f])",
+                    src, sim, eff_show, sp_cfg.threshold,
+                )
                 return False
-            logger.info("Wake word aceptada por Voice ID (source=%s, similitud=%.3f, umbral_base=%.2f)", src, sim, sp_cfg.threshold)
+            logger.info(
+                "Wake word aceptada por Voice ID (source=%s, similitud=%.3f >= %.2f efectivo [base %.2f])",
+                src, sim, eff_show, sp_cfg.threshold,
+            )
             return True
 
         last_cfg_poll = time.monotonic()
@@ -456,9 +467,8 @@ class WakeWordDetector:
                                 silence_frames = 0
                                 continue
                             # 2) En ráfagas largas (>2.6 s, ~62% de falsos positivos de charla/TV), evaluar primero
-                            #    la cabeza de 2.0 s con tiny; solo correr el resto si la wake word apareció al inicio.
+                            #    la cabeza de 2.0 s con tiny SIN initial_prompt sesgado (evita que invente 'Ultrón.' sobre ruido).
                             sr = int(self.voice_config.sample_rate)
-                            prompt_kws = f"{self.assistant_name}."
                             clip_sec = len(clip) / float(sr)
                             eval_clip = clip[: int(sr * 2.0)] if clip_sec > 2.6 else clip
                             logger.info(
@@ -471,12 +481,12 @@ class WakeWordDetector:
                             transcript = self.stt.transcribe_wake_pcm(
                                 eval_clip,
                                 sample_rate=sr,
-                                initial_prompt=prompt_kws,
+                                initial_prompt=None,
                             )
                             cmd = extract_wake_command(transcript, effective_kws)
                             if cmd is not None and len(eval_clip) < len(clip):
                                 # Re-evaluar el clip completo para no cortar comandos inline ("Ultrón, abre Spotify")
-                                transcript = self.stt.transcribe_wake_pcm(clip, sample_rate=sr, initial_prompt=prompt_kws)
+                                transcript = self.stt.transcribe_wake_pcm(clip, sample_rate=sr, initial_prompt=None)
                                 cmd = extract_wake_command(transcript, effective_kws)
                             wake_ms = int((time.monotonic() - t_wake) * 1000)
                             cmd = extract_wake_command(transcript, effective_kws)

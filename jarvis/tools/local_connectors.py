@@ -123,7 +123,17 @@ def news_briefing(topic_or_rss_url: str = "", max_items: int = 6) -> ToolResult:
                 elif ctag == "link":
                     link = (child.text or child.attrib.get("href") or "").strip()
                 elif ctag in ("pubdate", "published", "updated") and child.text:
-                    pub = child.text.strip()
+                    raw_pub = child.text.strip()
+                    # OpenJarvis #1563: normalizar fechas RSS/Atom a UTC ISO consistente
+                    try:
+                        from email.utils import parsedate_to_datetime
+                        from datetime import timezone
+                        dt = parsedate_to_datetime(raw_pub)
+                        if dt.tzinfo is None:
+                            dt = dt.replace(tzinfo=timezone.utc)
+                        pub = dt.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                    except Exception:
+                        pub = raw_pub
             if title:
                 items.append({"title": title, "url": link, "published": pub})
                 if len(items) >= limit:

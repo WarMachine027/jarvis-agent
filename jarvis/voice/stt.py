@@ -83,19 +83,56 @@ class LocalSTT:
     def wake_model_label(self) -> str:
         return self._wake_model_name or getattr(self.config, "wake_model_size", "") or self.config.model_size
 
+    @staticmethod
+    def _is_repetitive_hallucination(text: str) -> bool:
+        """Detecta bucles clásicos de Whisper en ruido/TV (ej. 'Si, si, si, si...' o 'no no no no')."""
+        import re
+        words = re.findall(r"[a-záéíóúñ0-9]+", (text or "").lower())
+        if len(words) >= 4:
+            unique_ratio = len(set(words)) / float(len(words))
+            if unique_ratio <= 0.34:
+                return True
+        return False
+
+    @staticmethod
+    def _filter_segments(segments: Any, *, strict_wake: bool = False) -> str:
+        """Descarta segmentos con alta probabilidad de silencio/alucinación según métricas nativas de Whisper."""
+        kept: list[str] = []
+        max_no_speech = 0.58 if strict_wake else 0.70
+        min_logprob = -1.05 if strict_wake else -1.25
+        max_comp = 2.1 if strict_wake else 2.35
+        for seg in segments:
+            txt = (getattr(seg, "text", "") or "").strip()
+            if not txt:
+                continue
+            nsp = float(getattr(seg, "no_speech_prob", 0.0) or 0.0)
+            alp = float(getattr(seg, "avg_logprob", 0.0) or 0.0)
+            cr = float(getattr(seg, "compression_ratio", 1.0) or 1.0)
+            if nsp > max_no_speech or alp < min_logprob or cr > max_comp:
+                logger.debug(
+                    "Descartado segmento Whisper baja confianza '%s' (no_speech=%.2f, logprob=%.2f, comp=%.2f)",
+                    txt[:40], nsp, alp, cr,
+                )
+                continue
+            kept.append(txt)
+        return " ".join(kept).strip()
+
     def transcribe_wake_pcm(
         self,
         audio_int16: np.ndarray,
         sample_rate: int = 16000,
         initial_prompt: Optional[str] = None,
     ) -> str:
-        """Transcripción ultrarrápida optimizada exclusivamente para clips cortos de wake word (1–3 s)."""
+        """Transcripción ultrarrápida optimizada exclusivamente para clips cortos de wake word (1–3 s).
+
+        NOTA ANTI-ALUCINACIÓN: NO inyectamos el nombre como `initial_prompt` por defecto en `tiny` porque
+        sesga al modelo a inventar 'Ultrón.' sobre toses/ruido/TV; usamos aliases fonéticos + fuzzy match.
+        """
         if audio_int16.size < int(sample_rate * 0.25):
             return ""
         model = self.load_wake()
         assert model is not None
         audio_f32 = audio_int16.astype(np.float32) / 32768.0
-        prompt = initial_prompt or f"{(self.assistant_name or 'Jarvis').strip()}."
         segments, _info = model.transcribe(
             audio_f32,
             language=self.language,
@@ -105,10 +142,17 @@ class LocalSTT:
             vad_filter=False,
             without_timestamps=True,
             condition_on_previous_text=False,
-            initial_prompt=prompt,
-            max_new_tokens=28,
+            no_speech_threshold=0.58,
+            log_prob_threshold=-1.05,
+            compression_ratio_threshold=2.1,
+            initial_prompt=initial_prompt,
+            max_new_tokens=24,
         )
-        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+        text = self._filter_segments(segments, strict_wake=True)
+        if not text or self._is_repetitive_hallucination(text):
+            if text:
+                logger.debug("Descartada alucinación repetitiva wake Whisper: '%s'", text[:60])
+            return ""
         low = text.lower().strip(" .!¡¿?,")
         hallucinations = (
             "subtítulos por la comunidad de amara",
@@ -204,10 +248,16 @@ class LocalSTT:
                 without_timestamps=fast_decode,
                 vad_filter=use_vad,
                 vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 400} if use_vad else None,
+                no_speech_threshold=0.68,
+                compression_ratio_threshold=2.3,
                 initial_prompt=prompt,
                 condition_on_previous_text=False,
             )
-            return " ".join(seg.text.strip() for seg in segments if seg.text.strip()).strip()
+            txt = self._filter_segments(segments, strict_wake=False)
+            if txt and self._is_repetitive_hallucination(txt):
+                logger.info("Descartada transcripción repetitiva de ruido/TV: '%s'", txt[:60])
+                return ""
+            return txt
         try:
             text = _run_transcribe(self._model)
         except Exception as exc:
