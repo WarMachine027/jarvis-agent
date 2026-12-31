@@ -8788,7 +8788,7 @@ class JarvisChatWindow:
             # reemplazando solo las wake words propias del personaje anterior por las del nuevo personaje.
             all_preset_kws = {
                 w.strip().lower()
-                for pr in CHARACTER_PROFILES.values()
+                for pr in CHARACTER_PRESETS.values()
                 for w in (pr.wake_words or ())
             }
             cur_kws = [k.strip().lower() for k in self.wake_words_var.get().split(",") if k.strip()]
