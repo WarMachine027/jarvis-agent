@@ -7684,12 +7684,21 @@ class JarvisChatWindow:
         cal_val = vp.get("calibrated_threshold")
         cal_s = f" · cal {cal_val:.2f}" if isinstance(cal_val, (int, float)) and vp.get("enrolled") else ""
         vp_txt = f"Huella: {vp['samples']} muestra(s) ({vp['backend'].upper()}{cal_s})" if vp.get("enrolled") else "Huella: sin registrar"
-        trained = wt.get("trained_words") or {}
-        if trained:
+        trained_counts = wt.get("trained_counts")
+        trained = wt.get("trained_words") or []
+        if isinstance(trained_counts, dict) and trained_counts:
+            wt_items = ", ".join(f"'{k}'({v})" for k, v in list(trained_counts.items())[:3])
+            if len(trained_counts) > 3:
+                wt_items += f" +{len(trained_counts) - 3}"
+            wt_txt = f"Wake DTW: {wt_items}"
+        elif isinstance(trained, dict) and trained:
             wt_items = ", ".join(f"'{k}'({v})" for k, v in list(trained.items())[:3])
+            wt_txt = f"Wake DTW: {wt_items}"
+        elif isinstance(trained, list) and trained:
+            wt_items = ", ".join(f"'{k}'" for k in trained[:3])
             if len(trained) > 3:
                 wt_items += f" +{len(trained) - 3}"
-            wt_txt = f"Wake DTW: {wt_items}"
+            wt_txt = f"Wake DTW: {wt_items} ({wt.get('count', 0)} tomas)"
         elif wt.get("enrolled"):
             wt_txt = f"Wake DTW: {wt['count']}× '{wt['wake_word']}'"
         else:
@@ -8006,10 +8015,16 @@ class JarvisChatWindow:
             if not win.winfo_exists():
                 return
             wt_i = get_wake_templates_info()
-            tw = wt_i.get("trained_words") or {}
-            if tw:
+            tc = wt_i.get("trained_counts")
+            tw = wt_i.get("trained_words") or []
+            if isinstance(tc, dict) and tc:
                 w_trained_lbl.config(
-                    text="Entrenadas: " + ", ".join(f"«{k}» ({v})" for k, v in tw.items()),
+                    text="Entrenadas: " + ", ".join(f"«{k}» ({v})" for k, v in tc.items()),
+                    fg=GREEN,
+                )
+            elif isinstance(tw, list) and tw:
+                w_trained_lbl.config(
+                    text="Entrenadas: " + ", ".join(f"«{k}»" for k in tw),
                     fg=GREEN,
                 )
             else:

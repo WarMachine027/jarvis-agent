@@ -434,10 +434,15 @@ def get_learned_wake_aliases(
 def get_wake_templates_info() -> dict[str, Any]:
     doc = _load_templates_doc()
     if doc is None:
-        return {"enrolled": False, "wake_word": "", "count": 0, "threshold": 0.34, "learned_aliases": [], "trained_words": []}
+        return {"enrolled": False, "wake_word": "", "count": 0, "threshold": 0.34, "learned_aliases": [], "trained_words": [], "trained_counts": {}}
     by_wake = doc.get("by_wake") if isinstance(doc.get("by_wake"), dict) else {}
     trained = sorted(by_wake.keys()) if by_wake else ([str(doc.get("wake_word"))] if doc.get("wake_word") else [])
-    total_cnt = sum(int(v.get("count", len(v.get("templates") or []))) for v in by_wake.values() if isinstance(v, dict)) if by_wake else int(doc.get("count", len(doc.get("templates") or [])))
+    trained_counts = (
+        {k: int(v.get("count", len(v.get("templates") or []))) for k, v in sorted(by_wake.items()) if isinstance(v, dict)}
+        if by_wake
+        else ({str(doc.get("wake_word")): int(doc.get("count", len(doc.get("templates") or [])))} if doc.get("wake_word") else {})
+    )
+    total_cnt = sum(trained_counts.values()) if trained_counts else int(doc.get("count", len(doc.get("templates") or [])))
     return {
         "enrolled": bool(doc.get("templates") or by_wake),
         "wake_word": str(doc.get("wake_word") or ""),
@@ -446,6 +451,7 @@ def get_wake_templates_info() -> dict[str, Any]:
         "threshold": float(doc.get("threshold", 0.34)),
         "learned_aliases": list(doc.get("learned_aliases") or []),
         "trained_words": trained,
+        "trained_counts": trained_counts,
     }
 
 
