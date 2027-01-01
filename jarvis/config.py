@@ -66,7 +66,7 @@ class TTSConfig(BaseModel):
     engine: str = "rvc"  # "rvc" | "kokoro" | "piper" | "sapi" | "edge" | "clone" | "elevenlabs" | "openai_tts"
     rvc_voice: str = "char_jarvis"
     rvc_pitch_shift: int = 0
-    rvc_index_rate: float = 0.80
+    rvc_index_rate: Optional[float] = None  # None = usar index_rate calibrado de cada personaje
     rvc_donor: str = "piper"  # "piper" (100% offline es_MX) | "edge" (neural Microsoft -> RVC local)
     kokoro_model: str = "models/kokoro/kokoro-v1.0.int8.onnx"
     kokoro_voices: str = "models/kokoro/voices-v1.0.bin"
@@ -132,6 +132,7 @@ class CapabilitiesConfig(BaseModel):
     allow_whatsapp: bool = True
     allow_webcam: bool = True
     allow_connectors: bool = True
+    allow_mcp: bool = True
     protect_sensitive_files: bool = True
 
 
@@ -305,10 +306,24 @@ def load_config(config_path: str | Path | None = None) -> JarvisConfig:
 
 
 def save_config(config: JarvisConfig, config_path: str | Path | None = None) -> Path:
-    """Guarda la configuración actual en config.yaml conservando una estructura limpia."""
+    """Guarda la configuración actual en config.yaml de forma atómica (.tmp -> os.replace)."""
+    import os
+    import threading
+
     path = Path(config_path) if config_path else PROJECT_ROOT / "config.yaml"
     data = config.model_dump(mode="python")
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8") as f:
+            yaml.safe_dump(data, f, allow_unicode=True, sort_keys=False, default_flow_style=False)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
     return path

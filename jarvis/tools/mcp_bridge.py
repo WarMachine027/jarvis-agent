@@ -12,6 +12,7 @@ para que el modelo local (Gemma 4 / cualquier modelo de Ollama) las invoque de f
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -21,6 +22,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from jarvis.config import PROJECT_ROOT, MCPConfig
+from jarvis.core.redact import build_scrubbed_env
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -56,9 +58,12 @@ class MCPBridge:
         self._stop_event: Optional[asyncio.Event] = None
         self._ready_event = threading.Event()
         self._servers_status: dict[str, dict[str, Any]] = {}
+        self._server_configs: dict[str, dict[str, Any]] = {}
         self._sessions: dict[str, Any] = {}
+        self._stacks: dict[str, Any] = {}
         self._tool_defs: list[tuple[str, str, str, dict[str, Any]]] = []  # (server, orig_name, desc, schema)
         self._registered_tool_names: list[str] = []
+        self._registry: Optional[ToolRegistry] = None
 
     def _collect_server_configs(self) -> dict[str, dict[str, Any]]:
         merged: dict[str, dict[str, Any]] = {}
@@ -82,11 +87,14 @@ class MCPBridge:
 
     def start_and_register(self, registry: ToolRegistry) -> int:
         """Conecta a los servidores MCP configurados y registra sus herramientas en ToolRegistry."""
+        self._unregister_all(registry)
         self.close()
+        self._registry = registry
         if not self.config.enabled:
             return 0
 
         servers = self._collect_server_configs()
+        self._server_configs = dict(servers)
         if not servers:
             logger.info("MCPBridge: no hay servidores MCP configurados (mcp_config.json vacío o ausente).")
             return 0
@@ -117,9 +125,10 @@ class MCPBridge:
             safe_srv = _sanitize_name(server_name)
             safe_tool = _sanitize_name(orig_tool)
             full_name = f"mcp_{safe_srv}_{safe_tool}"
-            # Ollama / OpenAI tool name limit safety (64 chars)
+            # Ollama / OpenAI tool name limit safety (64 chars con hash único para evitar colisiones)
             if len(full_name) > 64:
-                full_name = full_name[:64]
+                digest = hashlib.sha1(f"{server_name}:{orig_tool}".encode("utf-8")).hexdigest()[:8]
+                full_name = f"{full_name[:55]}_{digest}"
 
             params = input_schema if isinstance(input_schema, dict) else {"type": "object", "properties": {}}
             if "type" not in params:
@@ -145,6 +154,14 @@ class MCPBridge:
         logger.info("MCPBridge registró %d herramientas de %d servidores.", registered, len(self._sessions))
         return registered
 
+    def _unregister_all(self, registry: Optional[ToolRegistry]) -> None:
+        if registry is None:
+            self._registered_tool_names.clear()
+            return
+        for tname in list(self._registered_tool_names):
+            registry.unregister(tname)
+        self._registered_tool_names.clear()
+
     def _run_loop(self, servers: dict[str, dict[str, Any]]) -> None:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
@@ -163,48 +180,114 @@ class MCPBridge:
 
         self._stop_event = asyncio.Event()
         self._sessions.clear()
+        self._stacks.clear()
         self._tool_defs.clear()
         self._servers_status.clear()
 
-        async with AsyncExitStack() as stack:
-            for srv_name, cfg in servers.items():
-                if cfg.get("disabled"):
-                    self._servers_status[srv_name] = {"connected": False, "error": "Deshabilitado", "tools": 0}
-                    continue
-                try:
-                    session = await asyncio.wait_for(
-                        self._connect_one(stack, srv_name, cfg),
-                        timeout=self.config.connect_timeout_sec,
+        for srv_name, cfg in servers.items():
+            if cfg.get("disabled"):
+                self._servers_status[srv_name] = {"connected": False, "error": "Deshabilitado", "tools": 0}
+                continue
+            srv_stack = AsyncExitStack()
+            try:
+                session = await asyncio.wait_for(
+                    self._connect_one(srv_stack, srv_name, cfg),
+                    timeout=self.config.connect_timeout_sec,
+                )
+                tools_resp = await session.list_tools()
+                t_list = getattr(tools_resp, "tools", []) or []
+                for t in t_list:
+                    schema = getattr(t, "inputSchema", None) or getattr(t, "input_schema", None) or {}
+                    self._tool_defs.append(
+                        (srv_name, t.name, getattr(t, "description", "") or "", dict(schema))
                     )
-                    tools_resp = await session.list_tools()
-                    t_list = getattr(tools_resp, "tools", []) or []
-                    for t in t_list:
-                        schema = getattr(t, "inputSchema", None) or getattr(t, "input_schema", None) or {}
-                        self._tool_defs.append(
-                            (srv_name, t.name, getattr(t, "description", "") or "", dict(schema))
-                        )
-                    self._sessions[srv_name] = session
-                    self._servers_status[srv_name] = {
-                        "connected": True,
-                        "tools": len(t_list),
-                        "tool_names": [t.name for t in t_list[:20]],
-                    }
-                    logger.info("MCP conectado: %s (%d herramientas)", srv_name, len(t_list))
-                except Exception as exc:
-                    logger.warning("No se pudo conectar al servidor MCP '%s': %s", srv_name, exc)
-                    self._servers_status[srv_name] = {"connected": False, "error": str(exc), "tools": 0}
+                self._stacks[srv_name] = srv_stack
+                self._sessions[srv_name] = session
+                self._servers_status[srv_name] = {
+                    "connected": True,
+                    "tools": len(t_list),
+                    "tool_names": [t.name for t in t_list[:20]],
+                }
+                logger.info("MCP conectado: %s (%d herramientas)", srv_name, len(t_list))
+            except Exception as exc:
+                await srv_stack.aclose()
+                logger.warning("No se pudo conectar al servidor MCP '%s': %s", srv_name, exc)
+                self._servers_status[srv_name] = {"connected": False, "error": str(exc), "tools": 0}
 
-            self._ready_event.set()
-            await self._stop_event.wait()
+        self._ready_event.set()
+        await self._stop_event.wait()
+
+        # Cerrar cada stack individualmente al salir
+        for s_stack in list(self._stacks.values()):
+            try:
+                await s_stack.aclose()
+            except Exception:
+                pass
+        self._stacks.clear()
+
+    async def _reconnect_server(self, srv_name: str) -> Any:
+        from contextlib import AsyncExitStack
+
+        cfg = self._server_configs.get(srv_name)
+        if not cfg:
+            return None
+        old_stack = self._stacks.pop(srv_name, None)
+        if old_stack is not None:
+            try:
+                await old_stack.aclose()
+            except Exception:
+                pass
+        self._sessions.pop(srv_name, None)
+        new_stack = AsyncExitStack()
+        try:
+            session = await asyncio.wait_for(
+                self._connect_one(new_stack, srv_name, cfg),
+                timeout=self.config.connect_timeout_sec,
+            )
+            self._stacks[srv_name] = new_stack
+            self._sessions[srv_name] = session
+            logger.info("MCP reconectado automáticamente: %s", srv_name)
+            return session
+        except Exception as exc:
+            await new_stack.aclose()
+            logger.warning("Fallo al reconectar MCP '%s': %s", srv_name, exc)
+            return None
 
     async def _connect_one(self, stack: Any, srv_name: str, cfg: dict[str, Any]) -> Any:
         from mcp import ClientSession
 
         url = cfg.get("url") or cfg.get("serverUrl")
         if url:
-            from mcp.client.streamable_http import streamablehttp_client
+            url_s = str(url)
+            headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
+            transport = str(cfg.get("transport") or "").lower()
 
-            read_s, write_s, _ = await stack.enter_async_context(streamablehttp_client(str(url)))
+            if transport == "sse":
+                from mcp.client.sse import sse_client
+
+                read_s, write_s = await stack.enter_async_context(sse_client(url_s, headers=headers or None))
+            else:
+                try:
+                    # mcp >= 2.0 (retorna tupla de 2: read, write)
+                    from mcp.client.streamable_http import streamable_http_client
+
+                    http_client = None
+                    if headers:
+                        import httpx
+
+                        http_client = await stack.enter_async_context(httpx.AsyncClient(headers=headers))
+                    streams = await stack.enter_async_context(
+                        streamable_http_client(url_s, http_client=http_client)
+                    )
+                    read_s, write_s = streams[0], streams[1]
+                except ImportError:
+                    # mcp 1.x legado (retorna tupla de 3)
+                    from mcp.client.streamable_http import streamablehttp_client  # type: ignore[attr-defined]
+
+                    streams = await stack.enter_async_context(
+                        streamablehttp_client(url_s, headers=headers or None)
+                    )
+                    read_s, write_s = streams[0], streams[1]
             session = await stack.enter_async_context(ClientSession(read_s, write_s))
             await session.initialize()
             return session
@@ -217,7 +300,7 @@ class MCPBridge:
         from mcp.client.stdio import stdio_client
 
         args = [str(a) for a in (cfg.get("args") or [])]
-        merged_env = dict(os.environ)
+        merged_env = build_scrubbed_env()
         for k, v in (cfg.get("env") or {}).items():
             merged_env[str(k)] = str(v)
 
@@ -232,11 +315,20 @@ class MCPBridge:
         if session is None or self._loop is None:
             return ToolResult(ok=False, output=f"Servidor MCP '{server_name}' no está conectado.")
 
-        async def _call():
-            return await session.call_tool(tool_name, arguments=arguments)
+        async def _call_with_retry():
+            cur = self._sessions.get(server_name)
+            try:
+                return await cur.call_tool(tool_name, arguments=arguments)
+            except Exception as first_exc:
+                msg = str(first_exc).lower()
+                if any(tok in msg for tok in ("404", "session not found", "sessionnotfound", "closed", "terminated")):
+                    reconn = await self._reconnect_server(server_name)
+                    if reconn is not None:
+                        return await reconn.call_tool(tool_name, arguments=arguments)
+                raise
 
         try:
-            fut = asyncio.run_coroutine_threadsafe(_call(), self._loop)
+            fut = asyncio.run_coroutine_threadsafe(_call_with_retry(), self._loop)
             res = fut.result(timeout=45.0)
             is_err = bool(getattr(res, "isError", False))
             chunks: list[str] = []
@@ -251,6 +343,51 @@ class MCPBridge:
         except Exception as exc:
             return ToolResult(ok=False, output=f"Error llamando herramienta MCP {server_name}.{tool_name}: {exc}")
 
+    def list_resources_sync(self, server_name: str) -> ToolResult:
+        session = self._sessions.get(server_name)
+        if session is None or self._loop is None:
+            return ToolResult(ok=False, output=f"Servidor MCP '{server_name}' no está conectado.")
+        try:
+            fut = asyncio.run_coroutine_threadsafe(session.list_resources(), self._loop)
+            resp = fut.result(timeout=20.0)
+            items = [
+                {"uri": str(getattr(r, "uri", "")), "name": str(getattr(r, "name", "")), "description": str(getattr(r, "description", "") or "")}
+                for r in (getattr(resp, "resources", []) or [])
+            ]
+            return ToolResult(ok=True, output={"server": server_name, "resources": items})
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"Error listando recursos MCP de '{server_name}': {exc}")
+
+    def read_resource_sync(self, server_name: str, uri: str) -> ToolResult:
+        session = self._sessions.get(server_name)
+        if session is None or self._loop is None:
+            return ToolResult(ok=False, output=f"Servidor MCP '{server_name}' no está conectado.")
+        try:
+            fut = asyncio.run_coroutine_threadsafe(session.read_resource(uri), self._loop)
+            resp = fut.result(timeout=25.0)
+            parts = []
+            for item in (getattr(resp, "contents", []) or []):
+                txt = getattr(item, "text", None)
+                parts.append(str(txt) if txt is not None else f"[contenido binario {getattr(item, 'mimeType', '')}]")
+            return ToolResult(ok=True, output="\n".join(parts)[:10000] or "(vacío)")
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"Error leyendo recurso MCP '{uri}': {exc}")
+
+    def list_prompts_sync(self, server_name: str) -> ToolResult:
+        session = self._sessions.get(server_name)
+        if session is None or self._loop is None:
+            return ToolResult(ok=False, output=f"Servidor MCP '{server_name}' no está conectado.")
+        try:
+            fut = asyncio.run_coroutine_threadsafe(session.list_prompts(), self._loop)
+            resp = fut.result(timeout=20.0)
+            items = [
+                {"name": str(getattr(p, "name", "")), "description": str(getattr(p, "description", "") or "")}
+                for p in (getattr(resp, "prompts", []) or [])
+            ]
+            return ToolResult(ok=True, output={"server": server_name, "prompts": items})
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"Error listando prompts MCP de '{server_name}': {exc}")
+
     def close(self) -> None:
         if self._loop is not None and self._stop_event is not None:
             try:
@@ -261,8 +398,8 @@ class MCPBridge:
             self._thread.join(timeout=3.0)
         self._thread = None
         self._sessions.clear()
+        self._stacks.clear()
         self._tool_defs.clear()
-        self._registered_tool_names.clear()
 
 
 def register_mcp_meta_tools(registry: ToolRegistry, bridge: MCPBridge) -> None:
@@ -275,11 +412,51 @@ def register_mcp_meta_tools(registry: ToolRegistry, bridge: MCPBridge) -> None:
             )
         return ToolResult(ok=True, output={"servers": status, "tools_loaded": bridge.connected_tools_count})
 
+    def _mcp_reload() -> ToolResult:
+        count = bridge.start_and_register(registry)
+        return ToolResult(ok=True, output={"reloaded": True, "tools_loaded": count, "servers": bridge.get_status()})
+
     registry.register(
         ToolSpec(
             name="mcp_list_servers",
             description="Muestra los servidores MCP conectados a Jarvis y cuántas herramientas expone cada uno.",
             parameters={"type": "object", "properties": {}, "required": []},
             handler=_mcp_status,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="mcp_list_resources",
+            description="Lista los recursos disponibles en un servidor MCP conectado.",
+            parameters={"type": "object", "properties": {"server_name": {"type": "string"}}, "required": ["server_name"]},
+            handler=lambda server_name: bridge.list_resources_sync(server_name),
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="mcp_read_resource",
+            description="Lee el contenido de un recurso por URI en un servidor MCP conectado.",
+            parameters={
+                "type": "object",
+                "properties": {"server_name": {"type": "string"}, "uri": {"type": "string"}},
+                "required": ["server_name", "uri"],
+            },
+            handler=lambda server_name, uri: bridge.read_resource_sync(server_name, uri),
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="mcp_list_prompts",
+            description="Lista las plantillas de prompts expuestas por un servidor MCP conectado.",
+            parameters={"type": "object", "properties": {"server_name": {"type": "string"}}, "required": ["server_name"]},
+            handler=lambda server_name: bridge.list_prompts_sync(server_name),
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="mcp_reload_servers",
+            description="Recarga en caliente la configuración mcp_config.json y actualiza las herramientas MCP registradas.",
+            parameters={"type": "object", "properties": {}, "required": []},
+            handler=_mcp_reload,
         )
     )

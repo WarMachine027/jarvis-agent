@@ -19,7 +19,7 @@ import httpx
 import ollama
 
 from jarvis.config import EngineConfig, LLMConfig
-from jarvis.core.engine import OpenAICompatClient
+from jarvis.core.engine import OpenAICompatClient, classify_llm_error
 from jarvis.core.model_catalog import MODEL_CATALOG
 
 logger = logging.getLogger(__name__)
@@ -237,7 +237,12 @@ class LocalLLMClient:
         if not target:
             return ModelCapabilities()
         if not refresh and target in self._caps_cache:
-            return self._caps_cache[target]
+            cached = self._caps_cache[target]
+            if cached.source == "ollama":
+                return cached
+            ts_map = getattr(self, "_caps_fallback_ts", None)
+            if ts_map and (time.monotonic() - ts_map.get(target, 0.0)) < 15.0:
+                return cached
 
         # 1. Consultar /api/show en el servidor Ollama local
         try:
@@ -264,7 +269,11 @@ class LocalLLMClient:
         except Exception as exc:
             logger.debug("No se pudo consultar /api/show para %s: %s", target, exc)
 
-        # 2. Respaldo con MODEL_CATALOG
+        if not hasattr(self, "_caps_fallback_ts"):
+            self._caps_fallback_ts: dict[str, float] = {}
+        self._caps_fallback_ts[target] = time.monotonic()
+
+        # 2. Respaldo con MODEL_CATALOG (con TTL corto para reintentar /api/show cuando Ollama vuelva)
         base = target.split(":", 1)[0]
         match = next((m for m in MODEL_CATALOG if m.tag == target), None) or next(
             (m for m in MODEL_CATALOG if m.tag.split(":", 1)[0] == base), None
@@ -336,12 +345,13 @@ class LocalLLMClient:
         self,
         num_ctx: Optional[int] = None,
         temperature: Optional[float] = None,
+        num_predict: Optional[int] = None,
     ) -> dict[str, Any]:
         """Construye opciones de muestreo completas para Ollama (OpenJarvis #1588)."""
         opts: dict[str, Any] = {
             "num_ctx": num_ctx or self.config.num_ctx,
             "temperature": self.config.temperature if temperature is None else temperature,
-            "num_predict": self.config.num_predict,
+            "num_predict": self.config.num_predict if num_predict is None else int(num_predict),
         }
         top_p = getattr(self.config, "top_p", None)
         if top_p is not None and 0.0 < float(top_p) <= 1.0:
@@ -453,16 +463,21 @@ class LocalLLMClient:
         tools: Optional[list[dict[str, Any]]] = None,
         temperature: Optional[float] = None,
         num_ctx: Optional[int] = None,
+        model_override: Optional[str] = None,
+        num_predict_override: Optional[int] = None,
+        force_local: bool = False,
     ) -> LLMResponse:
         """Envía una conversación al motor activo (Ollama local o OpenAI-compatible con respaldo local)."""
-        oai = self._build_openai_compat()
+        eff_model = (model_override or self.config.model).strip()
+        eff_predict = self.config.num_predict if num_predict_override is None else int(num_predict_override)
+        oai = None if force_local else self._build_openai_compat()
         if oai is not None:
             try:
                 data = oai.chat(
                     messages=messages,
                     tools=tools,
                     temperature=self.config.temperature if temperature is None else temperature,
-                    max_tokens=self.config.num_predict,
+                    max_tokens=eff_predict,
                 )
                 return self._parse_oai_response(data, oai)
             except Exception as exc:
@@ -471,8 +486,8 @@ class LocalLLMClient:
                 logger.warning("Backend '%s' falló (%s); usando respaldo automático Ollama local.", oai.base_url, exc)
 
         t0 = time.monotonic()
-        caps = self.get_capabilities(self.config.model)
-        options = self._build_ollama_options(num_ctx=num_ctx, temperature=temperature)
+        caps = self.get_capabilities(eff_model)
+        options = self._build_ollama_options(num_ctx=num_ctx, temperature=temperature, num_predict=eff_predict)
 
         if caps.vision:
             safe_messages = messages
@@ -480,7 +495,7 @@ class LocalLLMClient:
             safe_messages = [{k: v for k, v in m.items() if k != "images"} for m in messages]
 
         kwargs: dict[str, Any] = {
-            "model": self.config.model,
+            "model": eff_model,
             "messages": safe_messages,
             "options": options,
             "keep_alive": self.config.keep_alive,
@@ -493,7 +508,7 @@ class LocalLLMClient:
 
         logger.debug(
             "Llamando a Ollama (%s, num_ctx=%d, msgs=%d, tools=%d, caps=%s)",
-            self.config.model,
+            eff_model,
             options["num_ctx"],
             len(safe_messages),
             len(kwargs.get("tools") or []),
@@ -501,30 +516,34 @@ class LocalLLMClient:
         )
 
         response = None
-        for _attempt in range(3):
+        last_exc: Optional[Exception] = None
+        for _attempt in range(4):
             try:
                 response = self.client.chat(**kwargs)
                 break
             except Exception as exc:
+                last_exc = exc
                 err_l = str(exc).lower()
                 if "does not support thinking" in err_l and "think" in kwargs:
-                    logger.warning("Modelo %s no soporta 'thinking'; desactivando parámetro y reintentando.", self.config.model)
+                    logger.warning("Modelo %s no soporta 'thinking'; desactivando parámetro y reintentando.", eff_model)
                     caps.thinking = False
                     kwargs.pop("think", None)
                     continue
                 if "does not support tools" in err_l and "tools" in kwargs:
-                    logger.warning("Modelo %s no soporta 'tools'; cambiando a modo solo chat y reintentando.", self.config.model)
+                    logger.warning("Modelo %s no soporta 'tools'; cambiando a modo solo chat y reintentando.", eff_model)
                     caps.tools = False
                     kwargs.pop("tools", None)
                     continue
-                if ("image" in err_l or "vision" in err_l) and "does not support" in err_l:
-                    logger.warning("Modelo %s no soporta visión; omitiendo imágenes y reintentando.", self.config.model)
-                    caps.vision = False
-                    kwargs["messages"] = [{k: v for k, v in m.items() if k != "images"} for m in kwargs["messages"]]
-                    continue
+                if ("image" in err_l or "vision" in err_l) and ("does not support" in err_l or "missing" in err_l):
+                    if any(m.get("images") for m in kwargs["messages"]):
+                        logger.warning("Modelo %s no soporta visión; omitiendo imágenes y reintentando.", eff_model)
+                        caps.vision = False
+                        kwargs["messages"] = [{k: v for k, v in m.items() if k != "images"} for m in kwargs["messages"]]
+                        continue
                 raise
 
-        assert response is not None
+        if response is None:
+            raise last_exc or RuntimeError(f"Ollama no devolvió respuesta para {eff_model}.")
         msg = response.message
 
         parsed_calls: list[ToolCallRequest] = []
@@ -599,16 +618,21 @@ class LocalLLMClient:
         num_ctx: Optional[int] = None,
         on_token: Optional[Any] = None,
         cancel_event: Optional[Any] = None,
+        model_override: Optional[str] = None,
+        num_predict_override: Optional[int] = None,
+        force_local: bool = False,
     ) -> LLMResponse:
         """Envía una conversación en modo streaming (stream=True) reportando cada token en vivo y soportando cancelación."""
-        oai = self._build_openai_compat()
+        eff_model = (model_override or self.config.model).strip()
+        eff_predict = self.config.num_predict if num_predict_override is None else int(num_predict_override)
+        oai = None if force_local else self._build_openai_compat()
         if oai is not None:
             try:
                 data = oai.chat(
                     messages=messages,
                     tools=tools,
                     temperature=self.config.temperature if temperature is None else temperature,
-                    max_tokens=self.config.num_predict,
+                    max_tokens=eff_predict,
                     on_token=on_token,
                     cancel_event=cancel_event,
                 )
@@ -619,11 +643,11 @@ class LocalLLMClient:
                 logger.warning("Backend streaming '%s' falló (%s); usando respaldo automático Ollama local.", oai.base_url, exc)
 
         t0 = time.monotonic()
-        caps = self.get_capabilities(self.config.model)
-        options = self._build_ollama_options(num_ctx=num_ctx, temperature=temperature)
+        caps = self.get_capabilities(eff_model)
+        options = self._build_ollama_options(num_ctx=num_ctx, temperature=temperature, num_predict=eff_predict)
         safe_messages = messages if caps.vision else [{k: v for k, v in m.items() if k != "images"} for m in messages]
         kwargs: dict[str, Any] = {
-            "model": self.config.model,
+            "model": eff_model,
             "messages": safe_messages,
             "options": options,
             "keep_alive": self.config.keep_alive,
@@ -639,12 +663,25 @@ class LocalLLMClient:
         raw_calls: list[Any] = []
         p_tok = 0
         c_tok = 0
+        last_exc: Optional[Exception] = None
+        completed = False
 
-        for _attempt in range(3):
+        for _attempt in range(4):
+            content_parts.clear()
+            think_parts.clear()
+            raw_calls.clear()
+            p_tok = 0
+            c_tok = 0
+            stream = None
             try:
                 stream = self.client.chat(**kwargs)
                 for chunk in stream:
                     if cancel_event is not None and cancel_event.is_set():
+                        if hasattr(stream, "close"):
+                            try:
+                                stream.close()
+                            except Exception:
+                                pass
                         break
                     pe = getattr(chunk, "prompt_eval_count", None)
                     ev = getattr(chunk, "eval_count", None)
@@ -669,8 +706,10 @@ class LocalLLMClient:
                     tc_list = getattr(msg, "tool_calls", None) or []
                     if tc_list:
                         raw_calls.extend(tc_list)
+                completed = True
                 break
             except Exception as exc:
+                last_exc = exc
                 err_l = str(exc).lower()
                 if "does not support thinking" in err_l and "think" in kwargs:
                     caps.thinking = False
@@ -680,11 +719,21 @@ class LocalLLMClient:
                     caps.tools = False
                     kwargs.pop("tools", None)
                     continue
-                if ("image" in err_l or "vision" in err_l) and "does not support" in err_l:
-                    caps.vision = False
-                    kwargs["messages"] = [{k: v for k, v in m.items() if k != "images"} for m in kwargs["messages"]]
-                    continue
+                if ("image" in err_l or "vision" in err_l) and ("does not support" in err_l or "missing" in err_l):
+                    if any(m.get("images") for m in kwargs["messages"]):
+                        caps.vision = False
+                        kwargs["messages"] = [{k: v for k, v in m.items() if k != "images"} for m in kwargs["messages"]]
+                        continue
                 raise
+            finally:
+                if stream is not None and hasattr(stream, "close"):
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+
+        if not completed and last_exc is not None:
+            raise last_exc
 
         parsed_calls: list[ToolCallRequest] = []
         for idx, tc in enumerate(raw_calls):

@@ -9,8 +9,10 @@ Mejoras de precisión visual y seguridad:
 
 from __future__ import annotations
 
-import hashlib
+import ctypes
+import ctypes.wintypes as wintypes
 import difflib
+import hashlib
 import logging
 import re
 import tempfile
@@ -22,10 +24,12 @@ from typing import Any, Optional
 import mss
 import pyautogui
 import pyperclip
+import win32con
 import win32gui
 from PIL import Image, ImageDraw, ImageFont
 
 from jarvis.core.redact import is_sensitive_window
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.windows_apps import _enum_visible_windows, focus_window, open_app
 from jarvis.ui.pilot_hud import get_global_pilot_monitor, smooth_move_cursor
@@ -87,8 +91,15 @@ def _norm(text: str) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
-def _draw_coordinate_grid(img: Image.Image, orig_w: int, orig_h: int, step_px: int = 200) -> Image.Image:
-    """Superpone una cuadrícula sutil con etiquetas en píxeles REALES de pantalla para precisión de clic."""
+def _draw_coordinate_grid(
+    img: Image.Image,
+    orig_w: int,
+    orig_h: int,
+    step_px: int = 200,
+    origin_x: int = 0,
+    origin_y: int = 0,
+) -> Image.Image:
+    """Superpone una cuadrícula sutil con etiquetas en píxeles REALES de escritorio virtual (soporta multimonitor)."""
     base = img.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
@@ -101,21 +112,173 @@ def _draw_coordinate_grid(img: Image.Image, orig_w: int, orig_h: int, step_px: i
     except Exception:
         font = ImageFont.load_default()
 
-    # Líneas verticales (X real)
+    # Líneas verticales (X real incluyendo offset del monitor)
     for rx in range(step_px, orig_w, step_px):
         ix = int(rx * sx)
         draw.line([(ix, 0), (ix, h)], fill=(255, 60, 60, 95), width=1)
-        draw.rectangle([(ix + 2, 2), (ix + 40, 18)], fill=(0, 0, 0, 170))
-        draw.text((ix + 4, 3), str(rx), fill=(255, 230, 80, 240), font=font)
+        draw.rectangle([(ix + 2, 2), (ix + 48, 18)], fill=(0, 0, 0, 170))
+        draw.text((ix + 4, 3), str(origin_x + rx), fill=(255, 230, 80, 240), font=font)
 
-    # Líneas horizontales (Y real)
+    # Líneas horizontales (Y real incluyendo offset del monitor)
     for ry in range(step_px, orig_h, step_px):
         iy = int(ry * sy)
         draw.line([(0, iy), (w, iy)], fill=(255, 60, 60, 95), width=1)
-        draw.rectangle([(2, iy + 2), (42, iy + 18)], fill=(0, 0, 0, 170))
-        draw.text((4, iy + 3), str(ry), fill=(255, 230, 80, 240), font=font)
+        draw.rectangle([(2, iy + 2), (48, iy + 18)], fill=(0, 0, 0, 170))
+        draw.text((4, iy + 3), str(origin_y + ry), fill=(255, 230, 80, 240), font=font)
 
     return Image.alpha_composite(base, overlay).convert("RGB")
+
+
+def _prune_desktop_screenshots(out_dir: Path, keep: int = 10) -> None:
+    try:
+        files = sorted(out_dir.glob("screen_*.jpg"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in files[keep:]:
+            old.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+# ---- Ventanas y Mosaico nativo Win32 (OpenUltron #572) ----
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def _get_monitor_work_area(hwnd: int) -> tuple[int, int, int, int]:
+    user32 = ctypes.windll.user32
+    hmon = user32.MonitorFromWindow(wintypes.HWND(hwnd), 2)  # MONITOR_DEFAULTTONEAREST
+    mi = _MONITORINFO()
+    mi.cbSize = ctypes.sizeof(_MONITORINFO)
+    if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+        r = mi.rcWork
+        return int(r.left), int(r.top), int(r.right), int(r.bottom)
+    return 0, 0, int(user32.GetSystemMetrics(0)), int(user32.GetSystemMetrics(1))
+
+
+def _get_dwm_border_insets(hwnd: int) -> tuple[int, int, int, int]:
+    """Compensa el borde invisible de sombra de Windows 11 usando DWMWA_EXTENDED_FRAME_BOUNDS."""
+    try:
+        win_r = win32gui.GetWindowRect(hwnd)
+        ext = wintypes.RECT()
+        res = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd),
+            wintypes.DWORD(9),  # DWMWA_EXTENDED_FRAME_BOUNDS
+            ctypes.byref(ext),
+            ctypes.sizeof(ext),
+        )
+        if res == 0:
+            return (
+                ext.left - win_r[0],
+                ext.top - win_r[1],
+                win_r[2] - ext.right,
+                win_r[3] - ext.bottom,
+            )
+    except Exception:
+        pass
+    return 0, 0, 0, 0
+
+
+def _find_window_hwnd(title_or_app: str) -> Optional[int]:
+    q = _norm(title_or_app)
+    if not q:
+        hwnd = win32gui.GetForegroundWindow()
+        return int(hwnd) if hwnd else None
+    for w in _enum_visible_windows():
+        if q in _norm(w["title"]) or q in _norm(w["process"]):
+            return int(w["hwnd"])
+    return None
+
+
+def _place_window_in_rect(hwnd: int, left: int, top: int, right: int, bottom: int) -> None:
+    try:
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+    except Exception:
+        pass
+    il, it, ir, ib = _get_dwm_border_insets(hwnd)
+    x = int(left - il)
+    y = int(top - it)
+    w = max(240, int((right - left) + il + ir))
+    h = max(180, int((bottom - top) + it + ib))
+    win32gui.SetWindowPos(hwnd, 0, x, y, w, h, win32con.SWP_NOZORDER | win32con.SWP_SHOWWINDOW)
+
+
+def desktop_tile_window(position: str, title_or_app: str = "") -> ToolResult:
+    """Alinea una ventana con precisión al área útil del monitor (left/right/top/bottom/cuadrantes/maximize/center)."""
+    hwnd = _find_window_hwnd(title_or_app)
+    if not hwnd:
+        return ToolResult(ok=False, output=f"No encontré la ventana '{title_or_app or 'activa'}'.")
+    pos = (position or "left").strip().lower()
+    wl, wt, wr, wb = _get_monitor_work_area(hwnd)
+    ww, wh = wr - wl, wb - wt
+    mx, my = wl + ww // 2, wt + wh // 2
+
+    if pos in ("maximize", "max", "maximizar"):
+        win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+        return ToolResult(ok=True, output=f"Ventana '{win32gui.GetWindowText(hwnd)}' maximizada.")
+
+    rects = {
+        "left": (wl, wt, mx, wb),
+        "izquierda": (wl, wt, mx, wb),
+        "right": (mx, wt, wr, wb),
+        "derecha": (mx, wt, wr, wb),
+        "top": (wl, wt, wr, my),
+        "arriba": (wl, wt, wr, my),
+        "bottom": (wl, my, wr, wb),
+        "abajo": (wl, my, wr, wb),
+        "top_left": (wl, wt, mx, my),
+        "top_right": (mx, wt, wr, my),
+        "bottom_left": (wl, my, mx, wb),
+        "bottom_right": (mx, my, wr, wb),
+        "center": (wl + int(ww * 0.12), wt + int(wh * 0.10), wr - int(ww * 0.12), wb - int(wh * 0.10)),
+        "centro": (wl + int(ww * 0.12), wt + int(wh * 0.10), wr - int(ww * 0.12), wb - int(wh * 0.10)),
+    }
+    if pos not in rects:
+        return ToolResult(ok=False, output=f"Posición inválida '{position}'. Usa left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center o maximize.")
+    _place_window_in_rect(hwnd, *rects[pos])
+    return ToolResult(ok=True, output=f"Ventana '{win32gui.GetWindowText(hwnd)}' posicionada en '{pos}'.")
+
+
+def desktop_arrange_windows(layout: str = "side_by_side", window_titles: Optional[list[str]] = None) -> ToolResult:
+    """Organiza 2 a 4 ventanas en mosaico automático (`side_by_side`, `grid`, `stack`)."""
+    titles = [t for t in (window_titles or []) if str(t).strip()]
+    hwnds: list[int] = []
+    if titles:
+        for t in titles[:4]:
+            h = _find_window_hwnd(str(t))
+            if h and h not in hwnds:
+                hwnds.append(h)
+    else:
+        for w in _enum_visible_windows():
+            if w["hwnd"] not in hwnds:
+                hwnds.append(int(w["hwnd"]))
+            if len(hwnds) >= (2 if layout == "side_by_side" else 4):
+                break
+    if not hwnds:
+        return ToolResult(ok=False, output="No hay ventanas disponibles para organizar.")
+
+    wl, wt, wr, wb = _get_monitor_work_area(hwnds[0])
+    ww, wh = wr - wl, wb - wt
+    n = len(hwnds)
+    mode = (layout or "side_by_side").strip().lower()
+    if mode in ("stack", "apilado"):
+        step = wh // n
+        for i, h in enumerate(hwnds):
+            _place_window_in_rect(h, wl, wt + i * step, wr, wt + (i + 1) * step)
+    elif mode in ("grid", "cuadricula") and n >= 3:
+        mx, my = wl + ww // 2, wt + wh // 2
+        slots = [(wl, wt, mx, my), (mx, wt, wr, my), (wl, my, mx, wb), (mx, my, wr, wb)]
+        for h, s in zip(hwnds, slots):
+            _place_window_in_rect(h, *s)
+    else:
+        step = ww // n
+        for i, h in enumerate(hwnds):
+            _place_window_in_rect(h, wl + i * step, wt, wl + (i + 1) * step, wb)
+    return ToolResult(ok=True, output=f"{len(hwnds)} ventanas organizadas en modo '{mode}'.")
 
 
 def desktop_list_windows() -> ToolResult:
@@ -291,7 +454,7 @@ def desktop_screenshot(window_title: str = "", show_grid: bool = True, monitor: 
             img = img.resize((max_w, int(orig_h * scale)), Image.Resampling.LANCZOS)
 
         if show_grid:
-            img = _draw_coordinate_grid(img, orig_w, orig_h, step_px=200)
+            img = _draw_coordinate_grid(img, orig_w, orig_h, step_px=200, origin_x=mon_offset[0], origin_y=mon_offset[1])
 
         active_title = ""
         try:
@@ -321,6 +484,7 @@ def desktop_screenshot(window_title: str = "", show_grid: bool = True, monitor: 
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path = out_dir / f"screen_{int(time.time() * 1000)}.jpg"
         img.save(out_path, format="JPEG", quality=90)
+        _prune_desktop_screenshots(out_dir, keep=10)
 
         return ToolResult(
             ok=True,
@@ -376,6 +540,11 @@ $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Wind
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {{
+    $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+    if ($langs.Count -gt 0) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }}
+}}
+if ($null -eq $engine) {{ Write-Output ''; exit 0 }}
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 $lines = $result.Lines | ForEach-Object {{ $_.Text }}
 Write-Output ($lines -join "`n")
@@ -388,7 +557,7 @@ Write-Output ($lines -join "`n")
             timeout=15,
             encoding="utf-8",
             errors="replace",
-            creationflags=0x08000000,
+            **hidden_subprocess_kwargs(),
         )
         txt = (proc.stdout or "").strip()
         if len(txt) > max_chars:
@@ -425,6 +594,11 @@ $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Wind
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {{
+    $langs = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages
+    if ($langs.Count -gt 0) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langs[0]) }}
+}}
+if ($null -eq $engine) {{ Write-Output '[]'; exit 0 }}
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 $items = @()
 foreach ($ln in $result.Lines) {{
@@ -449,7 +623,7 @@ ConvertTo-Json -InputObject $items -Compress
             timeout=15,
             encoding="utf-8",
             errors="replace",
-            creationflags=0x08000000,
+            **hidden_subprocess_kwargs(),
         )
         raw = (proc.stdout or "").strip()
         if not raw:
@@ -705,7 +879,10 @@ def desktop_click(
                         target_win = w
                         break
             if target_win is not None:
+                deadline = time.monotonic() + 4.5
                 for elem in target_win.descendants():
+                    if time.monotonic() > deadline:
+                        break
                     try:
                         name = (elem.window_text() or "").strip()
                         if name and q_elem in _norm(name):
@@ -713,6 +890,10 @@ def desktop_click(
                             if rect.width() > 0 and rect.height() > 0:
                                 cx = int((rect.left + rect.right) / 2)
                                 cy = int((rect.top + rect.bottom) / 2)
+                                scr_hash = _quick_monitor_hash(1)
+                                allowed, attempt_n = _check_click_retry_guard(f"{window_title}:{name}", scr_hash)
+                                if not allowed:
+                                    return ToolResult(ok=False, output=f"Límite de seguridad Pilot: '{name}' pulsado {attempt_n - 1} veces sin cambios.")
                                 smooth_move_cursor(cx, cy, duration=0.16)
                                 pyautogui.click(x=cx, y=cy, clicks=clicks, button=button)
                                 return ToolResult(ok=True, output=f"Clic en control '{name}' ({cx}, {cy}).")
@@ -725,7 +906,20 @@ def desktop_click(
     if x is None or y is None:
         return ToolResult(ok=False, output="Debes proporcionar coordenadas (x, y) o element_name.")
 
+    active_title = ""
     try:
+        active_title = win32gui.GetWindowText(win32gui.GetForegroundWindow())
+    except Exception:
+        pass
+    sens = is_sensitive_window(active_title)
+    if sens:
+        return ToolResult(ok=False, output=f"Clic automático bloqueado por privacidad en ventana sensible ({sens}: '{active_title}').")
+
+    try:
+        scr_hash = _quick_monitor_hash(1)
+        allowed, attempt_n = _check_click_retry_guard(f"xy:{int(x)},{int(y)}", scr_hash)
+        if not allowed:
+            return ToolResult(ok=False, output=f"Límite de seguridad Pilot: ({x}, {y}) pulsado {attempt_n - 1} veces sin cambios.")
         smooth_move_cursor(int(x), int(y), duration=0.16)
         pyautogui.click(x=int(x), y=int(y), clicks=int(clicks), button=button)
         return ToolResult(ok=True, output=f"Clic ({button}, x{clicks}) en ({x}, {y}).")
@@ -755,7 +949,7 @@ def desktop_type(text: str, press_enter: bool = False) -> ToolResult:
         pyperclip.copy(text)
         time.sleep(0.05)
         pyautogui.hotkey("ctrl", "v")
-        time.sleep(0.08)
+        time.sleep(0.22)
 
         if press_enter:
             pyautogui.press("enter")
@@ -805,10 +999,16 @@ def desktop_scroll(clicks: int, x: Optional[int] = None, y: Optional[int] = None
 def desktop_drag(start_x: int, start_y: int, end_x: int, end_y: int, duration: float = 0.4) -> ToolResult:
     """Arrastra el ratón desde (start_x, start_y) hasta (end_x, end_y)."""
     try:
-        pyautogui.moveTo(int(start_x), int(start_y))
-        pyautogui.dragTo(int(end_x), int(end_y), duration=max(0.1, float(duration)), button="left")
+        smooth_move_cursor(int(start_x), int(start_y), duration=0.12)
+        pyautogui.mouseDown(button="left")
+        smooth_move_cursor(int(end_x), int(end_y), duration=max(0.12, float(duration)))
+        pyautogui.mouseUp(button="left")
         return ToolResult(ok=True, output=f"Arrastre realizado de ({start_x},{start_y}) a ({end_x},{end_y}).")
     except Exception as exc:
+        try:
+            pyautogui.mouseUp(button="left")
+        except Exception:
+            pass
         return ToolResult(ok=False, output=f"Error al arrastrar: {exc}")
 
 
@@ -831,8 +1031,94 @@ def _get_whatsapp_rect() -> Optional[tuple[int, int, int, int]]:
     return None
 
 
+def _wa_uia_verify_and_composer(expected_contact: str = "") -> tuple[Optional[bool], Optional[tuple[int, int]], str]:
+    """Verifica por UIA el encabezado del chat activo y ubica el cuadro Edit compositor."""
+    header_texts: list[str] = []
+    composer_xy: Optional[tuple[int, int]] = None
+    try:
+        from pywinauto import Desktop
+
+        desktop = Desktop(backend="uia")
+        wa_win = None
+        for w in desktop.windows():
+            try:
+                if "whatsapp" in (w.window_text() or "").lower():
+                    wa_win = w
+                    break
+            except Exception:
+                continue
+        if wa_win is None:
+            return None, None, ""
+        wrect = wa_win.rectangle()
+        mid_x = wrect.left + (wrect.right - wrect.left) * 0.35
+        top_band = wrect.top + 140
+        bot_band = wrect.bottom - 130
+        deadline = time.monotonic() + 2.5
+        for elem in wa_win.descendants():
+            if time.monotonic() > deadline:
+                break
+            try:
+                ctype = elem.element_info.control_type
+                r = elem.rectangle()
+                if r.left < mid_x:
+                    continue
+                if ctype == "Edit" and r.top >= bot_band and r.width() > 80:
+                    composer_xy = (int((r.left + r.right) / 2), int((r.top + r.bottom) / 2))
+                elif ctype in ("Text", "Button") and wrect.top <= r.top <= top_band:
+                    txt = (elem.window_text() or "").strip()
+                    if txt and len(txt) <= 80:
+                        header_texts.append(txt)
+            except Exception:
+                continue
+    except Exception:
+        return None, None, ""
+
+    matched_header = ""
+    if expected_contact.strip():
+        qn = _norm(expected_contact)
+        best_sc = 0.0
+        for h in header_texts:
+            sc = _fuzzy_ui_score(qn, h)
+            if sc > best_sc:
+                best_sc = sc
+                matched_header = h
+        if header_texts:
+            return best_sc >= 0.62, composer_xy, matched_header
+        return None, composer_xy, ""
+    return None, composer_xy, header_texts[0] if header_texts else ""
+
+
+def _wa_extract_visible_messages_uia() -> list[str]:
+    msgs: list[str] = []
+    try:
+        from pywinauto import Desktop
+
+        desktop = Desktop(backend="uia")
+        wa_win = next((w for w in desktop.windows() if "whatsapp" in (w.window_text() or "").lower()), None)
+        if wa_win is None:
+            return []
+        wrect = wa_win.rectangle()
+        mid_x = wrect.left + (wrect.right - wrect.left) * 0.35
+        deadline = time.monotonic() + 2.5
+        for elem in wa_win.descendants():
+            if time.monotonic() > deadline or len(msgs) >= 40:
+                break
+            try:
+                if elem.element_info.control_type in ("ListItem", "Text"):
+                    r = elem.rectangle()
+                    if r.left >= mid_x and wrect.top + 100 < r.top < wrect.bottom - 100:
+                        t = (elem.window_text() or "").strip()
+                        if t and len(t) > 1 and t not in msgs:
+                            msgs.append(t[:300])
+            except Exception:
+                continue
+    except Exception:
+        return []
+    return msgs
+
+
 def whatsapp_open_chat(contact_name: str, capture_screen: bool = True) -> ToolResult:
-    """Abre WhatsApp Desktop, selecciona rápidamente el chat de `contact_name` usando Ctrl+F y opcionalmente captura la pantalla para leerlo."""
+    """Abre WhatsApp Desktop, selecciona el chat de `contact_name` y verifica el encabezado por UIA."""
     contact = contact_name.strip()
     if not contact:
         return ToolResult(ok=False, output="Indica el nombre del contacto en WhatsApp.")
@@ -848,7 +1134,6 @@ def whatsapp_open_chat(contact_name: str, capture_screen: bool = True) -> ToolRe
         return ToolResult(ok=False, output="No pude encontrar la ventana de WhatsApp abierta.")
 
     left, top, right, bottom = rect
-    # 1. Usar el buscador nativo de WhatsApp (Ctrl+F) -> limpiar -> escribir contacto -> seleccionar primer resultado
     pyautogui.hotkey("ctrl", "f")
     time.sleep(0.35)
     pyautogui.hotkey("ctrl", "a")
@@ -861,9 +1146,9 @@ def whatsapp_open_chat(contact_name: str, capture_screen: bool = True) -> ToolRe
     pyautogui.press("enter")
     time.sleep(0.45)
 
-    # Enfocar el compositor de mensajes (abajo a la derecha)
-    cx = int(left + (right - left) * 0.62)
-    cy = int(bottom - 52)
+    verified, composer_xy, header_txt = _wa_uia_verify_and_composer(contact)
+    cx, cy = composer_xy if composer_xy else (int(left + (right - left) * 0.62), int(bottom - 52))
+    smooth_move_cursor(cx, cy, duration=0.14)
     pyautogui.click(cx, cy)
     time.sleep(0.2)
 
@@ -873,18 +1158,26 @@ def whatsapp_open_chat(contact_name: str, capture_screen: bool = True) -> ToolRe
         if shot.ok and shot.image_path:
             img_path = shot.image_path
 
+    if verified is False:
+        return ToolResult(
+            ok=False,
+            output=f"El chat abierto ('{header_txt}') no parece coincidir con '{contact}'. No enviaré nada a ciegas.",
+            image_path=img_path,
+            requires_followup_vision=bool(img_path),
+        )
+
     return ToolResult(
         ok=True,
-        output=f"Chat de '{contact}' abierto en WhatsApp (caja de mensaje enfocada).",
+        output=f"Chat de '{contact}' abierto en WhatsApp (verificado_uia={verified}, header='{header_txt}').",
         image_path=img_path,
         requires_followup_vision=bool(img_path),
     )
 
 
-def whatsapp_read_chat(contact_name: str = "") -> ToolResult:
-    """Abre/enfoca WhatsApp (cambiando al chat de `contact_name` si se indica) y toma una captura nítida para leer los mensajes visibles con visión."""
+def whatsapp_read_chat(contact_name: str = "", capture_screen: bool = False) -> ToolResult:
+    """Lee mensajes de WhatsApp por UIA (rápido) y solo captura pantalla si UIA no devuelve mensajes o se pide explícitamente."""
     if contact_name.strip():
-        res = whatsapp_open_chat(contact_name)
+        res = whatsapp_open_chat(contact_name, capture_screen=False)
         if not res.ok:
             return res
         time.sleep(0.35)
@@ -895,14 +1188,26 @@ def whatsapp_read_chat(contact_name: str = "") -> ToolResult:
             focus_window("WhatsApp")
         time.sleep(0.25)
 
+    uia_msgs = _wa_extract_visible_messages_uia()
+    if uia_msgs and not capture_screen:
+        return ToolResult(
+            ok=True,
+            output={
+                "source": "uia",
+                "contact": contact_name or "(chat actual)",
+                "messages": uia_msgs[-25:],
+            },
+        )
+
     shot = desktop_screenshot(window_title="WhatsApp", show_grid=True)
     if not shot.ok:
         return shot
     return ToolResult(
         ok=True,
         output={
+            "source": "vision",
             "message": f"Captura de WhatsApp lista para leer el chat{' de ' + contact_name if contact_name.strip() else ' actual'}.",
-            "note": "Lee directamente los mensajes visibles en la imagen adjunta y continúa con lo que pidió el usuario (responder, adaptar, reenviar o resumir).",
+            "note": "Lee directamente los mensajes visibles en la imagen adjunta y continúa con lo que pidió el usuario.",
         },
         image_path=shot.image_path,
         requires_followup_vision=True,
@@ -915,12 +1220,7 @@ def whatsapp_write_message(
     already_open: bool = False,
     send: bool = True,
 ) -> ToolResult:
-    """Escribe (y opcionalmente envía) un mensaje en WhatsApp Desktop de forma rápida y fiable.
-
-    - Si `already_open=True` o `contact_name` está vacío: escribe DIRECTAMENTE en el chat que ya está visible
-      en WhatsApp sin buscar contactos ni bloquear.
-    - Si `contact_name` se especifica y `already_open=False`: cambia primero al chat de `contact_name` con Ctrl+F.
-    """
+    """Escribe (y opcionalmente envía) un mensaje en WhatsApp Desktop verificando el chat activo por UIA."""
     msg = message.strip()
     if not msg:
         return ToolResult(ok=False, output="El mensaje está vacío.")
@@ -944,11 +1244,18 @@ def whatsapp_write_message(
         if not open_res.ok:
             return open_res
     else:
-        # Chat ya abierto frente a los ojos del usuario: enfocar directamente la caja de mensaje abajo a la derecha
+        _ver, composer_xy, _hdr = _wa_uia_verify_and_composer("")
         rect = _get_whatsapp_rect()
-        if rect is not None:
+        if composer_xy is not None:
+            cx, cy = composer_xy
+            smooth_move_cursor(cx, cy, duration=0.14)
+            pyautogui.click(cx, cy)
+            time.sleep(0.2)
+        elif rect is not None:
             left, top, right, bottom = rect
-            pyautogui.click(int(left + (right - left) * 0.62), int(bottom - 52))
+            cx, cy = int(left + (right - left) * 0.62), int(bottom - 52)
+            smooth_move_cursor(cx, cy, duration=0.14)
+            pyautogui.click(cx, cy)
             time.sleep(0.2)
 
     type_res = desktop_type(msg, press_enter=send)
@@ -967,6 +1274,39 @@ def register_desktop_tools(registry: ToolRegistry) -> None:
             description="Lista las ventanas visibles abiertas en Windows con sus títulos y procesos.",
             parameters={"type": "object", "properties": {}, "required": []},
             handler=desktop_list_windows,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="desktop_tile_window",
+            description="Posiciona y ajusta una ventana con precisión al área útil del monitor (left, right, top, bottom, top_left, top_right, bottom_left, bottom_right, center o maximize).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "position": {
+                        "type": "string",
+                        "enum": ["left", "right", "top", "bottom", "top_left", "top_right", "bottom_left", "bottom_right", "center", "maximize"],
+                    },
+                    "title_or_app": {"type": "string", "description": "Ventana objetivo (vacío = ventana activa)."},
+                },
+                "required": ["position"],
+            },
+            handler=desktop_tile_window,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="desktop_arrange_windows",
+            description="Organiza 2 a 4 ventanas en mosaico automático (`side_by_side`, `grid` o `stack`).",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "layout": {"type": "string", "enum": ["side_by_side", "grid", "stack"]},
+                    "window_titles": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": [],
+            },
+            handler=desktop_arrange_windows,
         )
     )
     registry.register(

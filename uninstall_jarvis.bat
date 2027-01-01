@@ -9,12 +9,14 @@ echo ========================================================
 echo.
 
 echo [1/4] Deteniendo procesos activos de Asistente de IA Local...
-powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' -or $_.Name -eq 'AsistenteIALocal-UI.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 
-echo [2/4] Quitando inicio automatico con Windows...
+echo [2/4] Quitando inicio automatico y entrada de Programas instalados...
 reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "JarvisLocalAssistant" /f >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\AsistenteIALocal" /f >nul 2>&1
 
-echo [3/4] Eliminando accesos directos del Escritorio...
+echo [3/4] Eliminando accesos directos del Escritorio y Menu Inicio...
+powershell -NoProfile -Command "$d = [Environment]::GetFolderPath('Desktop'); $p = [Environment]::GetFolderPath('Programs'); foreach ($n in @('Asistente de IA Local.lnk','Jarvis.lnk','Jarvis Chat.lnk','Jarvis Studio.lnk','Jarvis Local Agent.lnk')) { Remove-Item -LiteralPath (Join-Path $d $n) -Force -ErrorAction SilentlyContinue; Remove-Item -LiteralPath (Join-Path $p $n) -Force -ErrorAction SilentlyContinue }"
 if exist "%USERPROFILE%\Desktop\Asistente de IA Local.lnk" del /F /Q "%USERPROFILE%\Desktop\Asistente de IA Local.lnk"
 if exist "%USERPROFILE%\Desktop\Jarvis.lnk" del /F /Q "%USERPROFILE%\Desktop\Jarvis.lnk"
 if exist "%USERPROFILE%\Desktop\Jarvis Chat.lnk" del /F /Q "%USERPROFILE%\Desktop\Jarvis Chat.lnk"
@@ -35,10 +37,11 @@ if /I "%DEL_DATA%"=="s" (
     echo   - Datos locales eliminados.
 )
 
-set /p DEL_OLLAMA="¿Eliminar tambien modelos pesados de Ollama (gemma4:e4b, gemma4:e2b)? [s/N]: "
+set /p DEL_OLLAMA="¿Eliminar tambien modelos pesados de Ollama (gemma4:e4b, gemma4:e2b, qwen3:1.7b)? [s/N]: "
 if /I "%DEL_OLLAMA%"=="s" (
     ollama rm gemma4:e4b >nul 2>&1
     ollama rm gemma4:e2b >nul 2>&1
+    ollama rm qwen3:1.7b >nul 2>&1
     echo   - Modelos de Ollama indicados eliminados (usa 'ollama list' para ver si quedan otros).
 )
 

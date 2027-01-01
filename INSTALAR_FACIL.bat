@@ -41,7 +41,7 @@ if not defined PY_CMD (
         py -3.13 -c "import sys" >nul 2>nul
         if not errorlevel 1 set "PY_CMD=py -3.13"
         if not defined PY_CMD (
-            if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" set "PY_CMD="%LOCALAPPDATA%\Programs\Python\Python313\python.exe""
+            if exist "%LOCALAPPDATA%\Programs\Python\Python313\python.exe" set PY_CMD="%LOCALAPPDATA%\Programs\Python\Python313\python.exe"
         )
     )
 )
@@ -106,6 +106,11 @@ if not exist ".venv\Scripts\python.exe" (
 set "VENV_PY=.venv\Scripts\python.exe"
 "%VENV_PY%" -m pip install --upgrade pip wheel setuptools
 "%VENV_PY%" -m pip install -r requirements.txt
+if errorlevel 1 (
+    echo   [ERROR] Fallo la instalacion de requirements.txt. Revisa tu conexion e intentalo de nuevo.
+    pause
+    exit /b 1
+)
 "%VENV_PY%" -m pip install openwakeword --no-deps
 echo   OK: Librerias listas.
 
@@ -143,7 +148,8 @@ if "!MODEL_CHOICE!"=="2" set "CHOSEN_MODEL=gemma4:e4b"
 if "!MODEL_CHOICE!"=="3" set "CHOSEN_MODEL=gemma4:e2b"
 
 echo.
-echo   Descargando modelo !CHOSEN_MODEL! en Ollama (si ya lo tienes, sera instantaneo)...
+echo   Iniciando Ollama y descargando modelo !CHOSEN_MODEL! (si ya lo tienes, sera instantaneo)...
+powershell -NoProfile -Command "try { Invoke-RestMethod http://127.0.0.1:11434/api/tags -TimeoutSec 2 | Out-Null } catch { Start-Process -FilePath 'ollama' -ArgumentList 'serve' -WindowStyle Hidden; Start-Sleep -Seconds 3 }"
 ollama pull !CHOSEN_MODEL!
 
 echo.

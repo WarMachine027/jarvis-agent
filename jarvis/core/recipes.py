@@ -104,8 +104,20 @@ def load_recipes() -> list[AgentRecipe]:
 
 
 def save_recipes(recipes: list[AgentRecipe]) -> None:
+    import os
+    import threading
+
     RECIPES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    RECIPES_FILE.write_text(
-        json.dumps([asdict(r) for r in recipes], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    tmp = RECIPES_FILE.with_name(f"{RECIPES_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps([asdict(r) for r in recipes], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp, RECIPES_FILE)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass

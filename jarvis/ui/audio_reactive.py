@@ -12,6 +12,7 @@ el proceso de voz 24/7 en segundo plano con la ventana gráfica de Studio.
 
 from __future__ import annotations
 
+import atexit
 import logging
 import struct
 import threading
@@ -29,6 +30,9 @@ SHM_NAME = "JarvisNeuralAudioBusV1"
 # Layout binario compacto: double timestamp (8B) + float rms (4B) + byte source_id (1B) + 3B pad + 24 floats (96B) = 112 bytes
 _SHM_FMT = "<dfB3x24f"
 _SHM_SIZE = struct.calcsize(_SHM_FMT)
+_FFT_SIZE = 512
+_HANN_WIN = np.hanning(_FFT_SIZE).astype(np.float32)
+_BIN_EDGES_CACHE: dict[int, np.ndarray] = {}
 
 SOURCE_IDLE = 0
 SOURCE_TTS = 1
@@ -56,22 +60,24 @@ def compute_spectrum_24(samples_f32: np.ndarray, sample_rate: int) -> tuple[floa
     # Ganancia suave tipo compresor para voz humana y pulsos sci-fi
     norm_rms = min(1.0, (rms * 4.2) ** 0.72)
 
-    n_fft = 512
+    n_fft = _FFT_SIZE
     if seg.size >= n_fft:
         frame = seg[:n_fft]
     else:
         frame = np.pad(seg, (0, n_fft - seg.size))
-    win = np.hanning(n_fft).astype(np.float32)
-    mag = np.abs(np.fft.rfft(frame * win)) / (n_fft * 0.25)
+    mag = np.abs(np.fft.rfft(frame * _HANN_WIN)) / (n_fft * 0.25)
 
-    n_bins = mag.size
-    lo_bin = max(1, int(65.0 * n_fft / max(4000, sample_rate)))
-    hi_bin = min(n_bins - 1, int(7200.0 * n_fft / max(4000, sample_rate)))
-    if hi_bin <= lo_bin + 4:
-        hi_bin = n_bins - 1
-        lo_bin = 1
-
-    edges = np.geomspace(lo_bin, hi_bin, NUM_BANDS + 1).astype(int)
+    sr_key = max(4000, int(sample_rate))
+    edges = _BIN_EDGES_CACHE.get(sr_key)
+    if edges is None:
+        n_bins = mag.size
+        lo_bin = max(1, int(65.0 * n_fft / sr_key))
+        hi_bin = min(n_bins - 1, int(7200.0 * n_fft / sr_key))
+        if hi_bin <= lo_bin + 4:
+            hi_bin = n_bins - 1
+            lo_bin = 1
+        edges = np.geomspace(lo_bin, hi_bin, NUM_BANDS + 1).astype(int)
+        _BIN_EDGES_CACHE[sr_key] = edges
     bands = np.zeros(NUM_BANDS, dtype=np.float32)
     for b in range(NUM_BANDS):
         i0 = edges[b]
@@ -103,25 +109,48 @@ class AudioReactiveBus:
         self._smooth_rms: float = 0.0
         self._smooth_bands: np.ndarray = np.zeros(NUM_BANDS, dtype=np.float32)
         self._shm: Optional[shared_memory.SharedMemory] = None
+        self._shm_owner: bool = False
+        self._shm_lock = threading.Lock()
         self._shm_init_tried = False
         self._pub_gen: int = 0
+        atexit.register(self.close)
+
+    def close(self) -> None:
+        with self._shm_lock:
+            shm = self._shm
+            owner = self._shm_owner
+            self._shm = None
+            self._shm_owner = False
+        if shm is not None:
+            try:
+                shm.close()
+            except Exception:
+                pass
+            if owner:
+                try:
+                    shm.unlink()
+                except Exception:
+                    pass
 
     def _get_shm(self) -> Optional[shared_memory.SharedMemory]:
-        if self._shm is not None:
-            return self._shm
-        if self._shm_init_tried:
-            return None
-        self._shm_init_tried = True
-        try:
-            self._shm = shared_memory.SharedMemory(name=SHM_NAME, create=True, size=_SHM_SIZE)
-        except FileExistsError:
+        with self._shm_lock:
+            if self._shm is not None:
+                return self._shm
+            if self._shm_init_tried:
+                return None
+            self._shm_init_tried = True
             try:
-                self._shm = shared_memory.SharedMemory(name=SHM_NAME, create=False, size=_SHM_SIZE)
+                self._shm = shared_memory.SharedMemory(name=SHM_NAME, create=True, size=_SHM_SIZE)
+                self._shm_owner = True
+            except FileExistsError:
+                try:
+                    self._shm = shared_memory.SharedMemory(name=SHM_NAME, create=False, size=_SHM_SIZE)
+                    self._shm_owner = False
+                except Exception:
+                    self._shm = None
             except Exception:
                 self._shm = None
-        except Exception:
-            self._shm = None
-        return self._shm
+            return self._shm
 
     def _write_shm(self, ts: float, rms: float, src_id: int, bands: np.ndarray) -> None:
         shm = self._get_shm()

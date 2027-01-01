@@ -1,7 +1,7 @@
 //! Motor matemático audio-reactivo 1:1 en Rust puro (`egui::Painter` GPU/OpenGL).
 //! Implementa los 18 `MANDALA_MODES` de `jarvis/ui/neural_mandala.py` con cero Chromium y ~1-3% CPU.
 
-use egui::{Color32, Painter, Pos2, Stroke, Vec2};
+use egui::{Color32, Painter, Pos2, Stroke};
 use std::f32::consts::{PI, TAU};
 
 pub const MANDALA_MODES: &[(&str, &str)] = &[
@@ -288,7 +288,7 @@ impl MandalaEngine {
             let r0 = ring_r * 1.03;
             let r1 = r0 + ring_r * (0.045 + amp * 0.34);
             let col = self.key_col(if amp > 0.38 { 0 } else { 1 }, a * if amp > 0.38 { 0.92 } else { 0.72 });
-            painter.line_segment([Pos2::new(c.x + ca * r0, c.y + sa * r0), Pos2::new(c.x + ca * r1, c.y + sa * r1)], Stroke::new(2.0, col));
+            painter.line_segment([Pos2::new(c.x + ca * r0, c.y + sa * r0), Pos2::new(c.x + ca * r1, c.y + sa * r1)], Stroke::new(2.0_f32, col));
         }
     }
 
@@ -341,17 +341,20 @@ impl MandalaEngine {
             _ => self.draw_jarvis_ultron(painter, c, r, a, is_thinking, now),
         }
 
-        self.rms *= 0.92;
-        for b in &mut self.bands { *b *= 0.90; }
+        // Decaimiento independiente de FPS (equivalente a 0.92 / 0.90 a 60 FPS)
+        let rms_decay = 0.0067_f32.powf(dt);
+        let band_decay = 0.0018_f32.powf(dt);
+        self.rms *= rms_decay;
+        for b in &mut self.bands { *b *= band_decay; }
     }
 
     fn draw_jarvis_ultron(&self, p: &Painter, c: Pos2, r: f32, a: f32, is_thinking: bool, now: f32) {
-        p.circle_stroke(c, r * 1.25, Stroke::new(1.0, self.key_col(3, a * 0.22)));
-        p.circle_stroke(c, r * 0.98, Stroke::new(1.0, self.key_col(1, a * 0.34)));
+        p.circle_stroke(c, r * 1.25, Stroke::new(1.0_f32, self.key_col(3, a * 0.22)));
+        p.circle_stroke(c, r * 0.98, Stroke::new(1.0_f32, self.key_col(1, a * 0.34)));
         for q in 0..4 {
             let qa = q as f32 * PI * 0.5;
-            Self::arc_poly(p, c, r * 1.01, self.p1 + qa, self.p1 + qa + 0.77, 14, Stroke::new(2.0, self.key_col(1, a * 0.65)));
-            Self::arc_poly(p, c, r * 0.80, self.p2 * 1.4 + qa + 0.38, self.p2 * 1.4 + qa + 1.29, 14, Stroke::new(2.0, self.key_col(2, a * 0.58)));
+            Self::arc_poly(p, c, r * 1.01, self.p1 + qa, self.p1 + qa + 0.77, 14, Stroke::new(2.0_f32, self.key_col(1, a * 0.65)));
+            Self::arc_poly(p, c, r * 0.80, self.p2 * 1.4 + qa + 0.38, self.p2 * 1.4 + qa + 1.29, 14, Stroke::new(2.0_f32, self.key_col(2, a * 0.58)));
         }
         self.eq_ring(p, c, r, a, self.p1);
         let b_boost = self.mean_band(0, 8) * 0.18;
@@ -362,7 +365,7 @@ impl MandalaEngine {
                 let rr = r * rm * md;
                 Pos2::new(c.x + (th + ph * 0.4).cos() * rr, c.y + (th + ph * 0.4).sin() * rr)
             }).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(1.0, self.key_col(ck, a * al))));
+            p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, self.key_col(ck, a * al))));
         }
         let fold = 1.0 - self.cur_fold * 0.45;
         let scaled: Vec<[f32; 3]> = self.sphere_pts.iter().map(|v| [v[0] * fold, v[1] * fold, v[2] * fold]).collect();
@@ -373,7 +376,7 @@ impl MandalaEngine {
             let za = 0.5 * (rot[i][2] + rot[j][2]);
             let firing = ei == pidx || (is_thinking && ei % 7 == pidx % 7);
             let col = if firing { self.key_col(0, a * 0.95) } else if za > 0.12 { self.key_col(1, a * (0.62 + self.rms * 0.3)) } else { self.key_col(3, a * 0.30) };
-            p.line_segment([Pos2::new(c.x + rot[i][0] * nr, c.y + rot[i][1] * nr), Pos2::new(c.x + rot[j][0] * nr, c.y + rot[j][1] * nr)], Stroke::new(if firing { 2.0 } else { 1.0 }, col));
+            p.line_segment([Pos2::new(c.x + rot[i][0] * nr, c.y + rot[i][1] * nr), Pos2::new(c.x + rot[j][0] * nr, c.y + rot[j][1] * nr)], Stroke::new(if firing { 2.0_f32 } else { 1.0_f32 }, col));
         }
         for v in &rot {
             let rad = if v[2] > 0.25 { 2.6 } else { 1.5 };
@@ -385,7 +388,7 @@ impl MandalaEngine {
     fn draw_classic_logo(&self, p: &Painter, c: Pos2, r: f32, a: f32, is_thinking: bool, now: f32) {
         for (rm, ns, ph, ck, al) in [(1.16, 12usize, self.p1 * 0.5, 3u8, 0.58), (1.04, 9, -self.p2 * 0.65, 1, 0.66), (0.84, 12, self.p1 * 0.8, 2, 0.52)] {
             let span = (TAU / ns as f32) * 0.54;
-            let lw = if rm > 1.0 { 2.0 } else { 1.0 };
+            let lw = if rm > 1.0 { 2.0_f32 } else { 1.0_f32 };
             for s in 0..ns {
                 let rd = r * rm * (1.0 + self.bands[(s * 2) % 24] * 0.06);
                 let a0 = ph + s as f32 * (TAU / ns as f32);
@@ -400,7 +403,7 @@ impl MandalaEngine {
                     let ang = (((comp + m * k) % np) as f32 / np as f32) * TAU + rot;
                     Pos2::new(c.x + ang.cos() * rad, c.y + ang.sin() * rad)
                 }).collect();
-                p.add(egui::Shape::line(pts, Stroke::new(1.0, self.key_col(ck, a * al))));
+                p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, self.key_col(ck, a * al))));
             }
         };
         let (bass, mid, treb) = (self.mean_band(0, 6), self.mean_band(6, 15), self.mean_band(15, 24));
@@ -413,7 +416,7 @@ impl MandalaEngine {
             let rr = if i % 2 == 0 { r * (0.36 + self.rms * 0.10) } else { r * 0.19 };
             Pos2::new(c.x + ang.cos() * rr, c.y + ang.sin() * rr)
         }).collect();
-        p.add(egui::Shape::closed_line(lotus, Stroke::new(1.2, self.key_col(0, a * 0.92))));
+        p.add(egui::Shape::closed_line(lotus, Stroke::new(1.2_f32, self.key_col(0, a * 0.92))));
         for (i, &(a0, rad0, sz, ck)) in self.sparkles.iter().enumerate() {
             let b = self.bands[i % 24];
             let ang = a0 + self.p1 * 0.30 * if i % 2 == 0 { 1.0 } else { -0.7 };
@@ -441,7 +444,7 @@ impl MandalaEngine {
                     Pos2::new(c.x + am.cos() * r_out, c.y + am.sin() * r_out),
                     Pos2::new(c.x + (am + sp).cos() * r_mid, c.y + (am + sp).sin() * r_mid),
                 ];
-                p.add(egui::Shape::convex_polygon(pts, self.key_col(*ck, a * 0.08), Stroke::new(1.0, self.key_col(*ck, a * (0.55 + idx as f32 * 0.10)))));
+                p.add(egui::Shape::convex_polygon(pts, self.key_col(*ck, a * 0.08), Stroke::new(1.0_f32, self.key_col(*ck, a * (0.55 + idx as f32 * 0.10)))));
             }
         }
         let star: Vec<Pos2> = (0..n_sym * 2).map(|i| {
@@ -449,7 +452,7 @@ impl MandalaEngine {
             let rad = if i % 2 == 0 { r * (0.26 + self.rms * 0.15) } else { r * 0.12 };
             Pos2::new(c.x + ang.cos() * rad, c.y + ang.sin() * rad)
         }).collect();
-        p.add(egui::Shape::closed_line(star, Stroke::new(1.2, self.key_col(0, a * 0.85))));
+        p.add(egui::Shape::closed_line(star, Stroke::new(1.2_f32, self.key_col(0, a * 0.85))));
     }
 
     fn draw_neural_orb(&self, p: &Painter, c: Pos2, r: f32, a: f32, is_exec: bool, now: f32) {
@@ -464,7 +467,7 @@ impl MandalaEngine {
                 let ry = th.sin() * r * 1.12 * tilt.sin();
                 Pos2::new(c.x + rx * (tilt * 0.7).cos() - ry * (tilt * 0.7).sin(), c.y + rx * (tilt * 0.7).sin() + ry * (tilt * 0.7).cos())
             }).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(1.0, self.key_col(ck, ra))));
+            p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, self.key_col(ck, ra))));
         }
         let mut ord: Vec<(usize, [f32; 3])> = rot.into_iter().enumerate().collect();
         ord.sort_by(|x, y| x.1[2].partial_cmp(&y.1[2]).unwrap_or(std::cmp::Ordering::Equal));
@@ -498,7 +501,7 @@ impl MandalaEngine {
             let dh = (st as isize - head as isize).unsigned_abs().min(n - (st as isize - head as isize).unsigned_abs());
             let pulse = dh < chunk * 2;
             let ck = if pulse { 0 } else if zm > 0.0 { 1 } else { 2 };
-            p.add(egui::Shape::line(pts, Stroke::new(if pulse { 2.0 } else { 1.0 }, self.key_col(ck, a * if pulse { 0.96 } else if zm > 0.0 { 0.72 } else { 0.38 }))));
+            p.add(egui::Shape::line(pts, Stroke::new(if pulse { 2.0_f32 } else { 1.0_f32 }, self.key_col(ck, a * if pulse { 0.96 } else if zm > 0.0 { 0.72 } else { 0.38 }))));
         }
         for (off, ck) in [(0usize, 0u8), (n / 2, 2)] {
             let v = rot[(head + off) % n];
@@ -510,16 +513,16 @@ impl MandalaEngine {
 
     fn draw_lissajous(&self, p: &Painter, c: Pos2, r: f32, a: f32, now: f32) {
         let (bass, mid, treb) = (self.mean_band(0, 6), self.mean_band(6, 15), self.mean_band(15, 24));
-        p.circle_stroke(c, r * 1.08, Stroke::new(1.0, self.key_col(3, a * 0.32)));
+        p.circle_stroke(c, r * 1.08, Stroke::new(1.0_f32, self.key_col(3, a * 0.32)));
         for i in 0..24 {
             let ang = (i as f32 / 24.0) * TAU + self.p1 * 0.15;
             let r0 = r * 1.08;
             let r1 = r * (1.13 + self.bands[i] * 0.20);
-            p.line_segment([Pos2::new(c.x + ang.cos() * r0, c.y + ang.sin() * r0), Pos2::new(c.x + ang.cos() * r1, c.y + ang.sin() * r1)], Stroke::new(2.0, self.key_col(1, a * 0.65)));
+            p.line_segment([Pos2::new(c.x + ang.cos() * r0, c.y + ang.sin() * r0), Pos2::new(c.x + ang.cos() * r1, c.y + ang.sin() * r1)], Stroke::new(2.0_f32, self.key_col(1, a * 0.65)));
         }
         let (cg, sg) = ((self.p1 * 0.22).cos(), (self.p1 * 0.22).sin());
         for (fa, fb, del, am, ck, al, lw, ns) in [
-            (3.0, 2.0, self.p1 * 1.3, 0.96 + bass * 0.14, 3u8, 0.55, 1.0, 140usize),
+            (3.0, 2.0, self.p1 * 1.3, 0.96 + bass * 0.14, 3u8, 0.55, 1.0_f32, 140usize),
             (5.0, 4.0, -self.p2 * 1.5, 0.84 + mid * 0.16, 1, 0.78, 2.0, 180),
             (7.0, 6.0, self.p3 * 1.1, 0.66 + treb * 0.18, 0, 0.88, 1.0, 200),
         ] {
@@ -547,15 +550,15 @@ impl MandalaEngine {
                 let y = ((rb - rs) * t.sin() - da * (ratio * t).sin()) / norm;
                 Pos2::new(c.x + (x * ca - y * sa) * r * 0.94, c.y + (x * sa + y * ca) * r * 0.94)
             }).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(1.0, self.key_col(ck, a * al))));
+            p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, self.key_col(ck, a * al))));
         }
         let (mut ex, mut ey) = (c.x, c.y);
         for (rf, f, ph0, ck) in [(0.42, 1.0, self.p1 * 1.6, 2u8), (0.24 + bass * 0.1, -3.0, self.p2 * 2.0, 1), (0.14 + treb * 0.08, 5.0, self.p3 * 1.8, 0), (0.07 + self.rms * 0.06, -7.0, self.p1 * 3.0, 0)] {
             let er = r * rf;
             let ang = f * now * 0.9 + ph0;
             let (nx, ny) = (ex + ang.cos() * er, ey + ang.sin() * er);
-            p.circle_stroke(Pos2::new(ex, ey), er, Stroke::new(1.0, self.key_col(ck, a * 0.42)));
-            p.line_segment([Pos2::new(ex, ey), Pos2::new(nx, ny)], Stroke::new(2.0, self.key_col(ck, a * 0.85)));
+            p.circle_stroke(Pos2::new(ex, ey), er, Stroke::new(1.0_f32, self.key_col(ck, a * 0.42)));
+            p.line_segment([Pos2::new(ex, ey), Pos2::new(nx, ny)], Stroke::new(2.0_f32, self.key_col(ck, a * 0.85)));
             p.circle_filled(Pos2::new(nx, ny), 2.5, self.key_col(0, a * 0.95));
             ex = nx; ey = ny;
         }
@@ -589,11 +592,11 @@ impl MandalaEngine {
             let wa: f32 = g[iu].iter().map(|x| x.1).sum::<f32>() / nv as f32;
             let ck = if wa > 0.35 { 0 } else if wa > -0.1 { 1 } else { 3 };
             let pts: Vec<Pos2> = (0..=nv).map(|iv| g[iu][iv % nv].0).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(1.0, self.key_col(ck, a * 0.56))));
+            p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, self.key_col(ck, a * 0.56))));
         }
         for iv in (0..nv).step_by(2) {
             let pts: Vec<Pos2> = (0..=nu).map(|iu| g[iu % nu][iv].0).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(1.0, self.key_col(2, a * 0.44))));
+            p.add(egui::Shape::line(pts, Stroke::new(1.0_f32, self.key_col(2, a * 0.44))));
         }
         self.glow_core(p, c, r * 0.72, a, now);
     }
@@ -615,7 +618,7 @@ impl MandalaEngine {
         for (step, ck, al) in [(13usize, 1u8, 0.48), (21, 2, 0.36)] {
             for s in 0..step {
                 let line: Vec<Pos2> = (s..n).step_by(step).map(|k| pts[k]).collect();
-                if line.len() >= 2 { p.add(egui::Shape::line(line, Stroke::new(1.0, self.key_col(ck, a * al)))); }
+                if line.len() >= 2 { p.add(egui::Shape::line(line, Stroke::new(1.0_f32, self.key_col(ck, a * al)))); }
             }
         }
         for i in 0..n {
@@ -629,7 +632,7 @@ impl MandalaEngine {
     fn draw_chladni(&self, p: &Painter, c: Pos2, r: f32, a: f32, now: f32) {
         let (bass, mid, treb) = (self.mean_band(0, 6), self.mean_band(6, 15), self.mean_band(15, 24));
         for (rk, n1, n2, amp, ck, al, lw) in [
-            (1.08_f32, 6.0_f32, 12.0_f32, bass, 3u8, 0.48, 1.0),
+            (1.08_f32, 6.0_f32, 12.0_f32, bass, 3u8, 0.48, 1.0_f32),
             (0.92, 8.0, 16.0, mid, 1, 0.72, 2.0),
             (0.75, 5.0, 10.0, bass * 0.7 + mid * 0.5, 2, 0.68, 1.0),
             (0.58, 10.0, 20.0, treb, 1, 0.78, 1.0),
@@ -649,7 +652,7 @@ impl MandalaEngine {
         for k in 0..12 {
             let ang = (k as f32 / 12.0) * TAU + self.p2 * 0.15;
             let rr = r * (1.05 + self.bands[(k * 2) % 24] * 0.18);
-            p.line_segment([Pos2::new(c.x + ang.cos() * r * 0.18, c.y + ang.sin() * r * 0.18), Pos2::new(c.x + ang.cos() * rr, c.y + ang.sin() * rr)], Stroke::new(1.0, self.key_col(3, a * 0.26)));
+            p.line_segment([Pos2::new(c.x + ang.cos() * r * 0.18, c.y + ang.sin() * r * 0.18), Pos2::new(c.x + ang.cos() * rr, c.y + ang.sin() * rr)], Stroke::new(1.0_f32, self.key_col(3, a * 0.26)));
         }
         self.glow_core(p, c, r * 0.75, a, now);
     }
@@ -657,12 +660,12 @@ impl MandalaEngine {
     fn draw_merkaba(&self, p: &Painter, c: Pos2, r: f32, a: f32, is_thinking: bool, now: f32) {
         self.eq_ring(p, c, r * 1.02, a * 0.78, self.p1);
         let rs = r * 0.48;
-        p.circle_stroke(c, rs, Stroke::new(1.0, self.key_col(3, a * 0.40)));
+        p.circle_stroke(c, rs, Stroke::new(1.0_f32, self.key_col(3, a * 0.40)));
         for k in 0..6 {
             let ang = (k as f32 / 6.0) * TAU + self.p2 * 0.22;
-            p.circle_stroke(Pos2::new(c.x + ang.cos() * rs, c.y + ang.sin() * rs), rs, Stroke::new(1.0, self.key_col(3, a * 0.40)));
+            p.circle_stroke(Pos2::new(c.x + ang.cos() * rs, c.y + ang.sin() * rs), rs, Stroke::new(1.0_f32, self.key_col(3, a * 0.40)));
         }
-        p.circle_stroke(c, rs * 2.0, Stroke::new(1.0, self.key_col(1, a * 0.36)));
+        p.circle_stroke(c, rs * 2.0, Stroke::new(1.0_f32, self.key_col(1, a * 0.36)));
         let s3 = 1.0 / 3.0_f32.sqrt();
         let tet_a = [[s3, s3, s3], [s3, -s3, -s3], [-s3, s3, -s3], [-s3, -s3, s3]];
         let tet_b: Vec<[f32; 3]> = tet_a.iter().map(|v| [-v[0], -v[1], -v[2]]).collect();
@@ -672,7 +675,7 @@ impl MandalaEngine {
         let rb = rot3(&tet_b, -self.p1 * 0.85, -self.p2 * 1.05, self.p3 * 0.5);
         for (pts, ck, al) in [(ra, 1u8, 0.90), (rb, 2, 0.86)] {
             for &(i, j) in &edges {
-                p.line_segment([Pos2::new(c.x + pts[i][0] * sc, c.y + pts[i][1] * sc), Pos2::new(c.x + pts[j][0] * sc, c.y + pts[j][1] * sc)], Stroke::new(2.0, self.key_col(ck, a * al)));
+                p.line_segment([Pos2::new(c.x + pts[i][0] * sc, c.y + pts[i][1] * sc), Pos2::new(c.x + pts[j][0] * sc, c.y + pts[j][1] * sc)], Stroke::new(2.0_f32, self.key_col(ck, a * al)));
             }
             for v in &pts { p.circle_filled(Pos2::new(c.x + v[0] * sc, c.y + v[1] * sc), 3.2 + self.rms * 2.0, self.key_col(0, a * 0.96)); }
         }
@@ -680,9 +683,9 @@ impl MandalaEngine {
     }
 
     fn draw_arc_reactor(&self, p: &Painter, c: Pos2, r: f32, a: f32, is_thinking: bool, now: f32) {
-        p.circle_stroke(c, r * 1.15, Stroke::new(2.0, self.key_col(3, a * 0.55)));
-        p.circle_stroke(c, r * 1.02, Stroke::new(2.0, self.key_col(1, a * 0.72)));
-        p.circle_stroke(c, r * 0.68, Stroke::new(2.0, self.key_col(2, a * 0.68)));
+        p.circle_stroke(c, r * 1.15, Stroke::new(2.0_f32, self.key_col(3, a * 0.55)));
+        p.circle_stroke(c, r * 1.02, Stroke::new(2.0_f32, self.key_col(1, a * 0.72)));
+        p.circle_stroke(c, r * 0.68, Stroke::new(2.0_f32, self.key_col(2, a * 0.68)));
         for i in 0..10 {
             let ang = (i as f32 / 10.0) * TAU + self.p1 * 0.25;
             let b = self.bands[(i * 2) % 24];
@@ -694,9 +697,9 @@ impl MandalaEngine {
                 Pos2::new(c.x + ar.cos() * ri, c.y + ar.sin() * ri),
             ];
             let ck = if b > 0.35 || is_thinking { 0 } else { 1 };
-            p.add(egui::Shape::convex_polygon(pts, self.key_col(1, a * (0.14 + b * 0.25)), Stroke::new(1.0, self.key_col(ck, a * (0.58 + b * 0.38)))));
+            p.add(egui::Shape::convex_polygon(pts, self.key_col(1, a * (0.14 + b * 0.25)), Stroke::new(1.0_f32, self.key_col(ck, a * (0.58 + b * 0.38)))));
         }
-        for (m, ph, ck, lw) in [(0.62 + self.rms * 0.08, -self.p2 * 0.45, 0u8, 2.0), (0.46 + self.rms * 0.05, self.p1 * 0.6, 2, 1.0)] {
+        for (m, ph, ck, lw) in [(0.62 + self.rms * 0.08, -self.p2 * 0.45, 0u8, 2.0_f32), (0.46 + self.rms * 0.05, self.p1 * 0.6, 2, 1.0)] {
             let tri: Vec<Pos2> = (0..3).map(|k| {
                 let ang = (k as f32 / 3.0) * TAU + PI * 0.5 + ph;
                 Pos2::new(c.x + ang.cos() * r * m, c.y + ang.sin() * r * m)
@@ -729,7 +732,7 @@ impl MandalaEngine {
                 if diff != 1 { continue; }
                 let wa = 0.5 * (proj[i].1 + proj[j].1);
                 let ck = if wa > 0.55 { 0 } else if wa > 0.25 { 1 } else { 2 };
-                p.line_segment([proj[i].0, proj[j].0], Stroke::new(if wa > 0.25 { 2.0 } else { 1.0 }, self.key_col(ck, a * if wa > 0.55 { 0.92 } else if wa > 0.25 { 0.72 } else { 0.42 })));
+                p.line_segment([proj[i].0, proj[j].0], Stroke::new(if wa > 0.25 { 2.0_f32 } else { 1.0_f32 }, self.key_col(ck, a * if wa > 0.55 { 0.92 } else if wa > 0.25 { 0.72 } else { 0.42 })));
             }
         }
         for &(pt, w) in &proj {
@@ -744,12 +747,12 @@ impl MandalaEngine {
         let p1 = Pos2::new(c.x + (rot - PI * 0.5).cos() * rad, c.y + (rot - PI * 0.5).sin() * rad);
         let p2 = Pos2::new(c.x + (rot - PI * 0.5 + TAU / 3.0).cos() * rad, c.y + (rot - PI * 0.5 + TAU / 3.0).sin() * rad);
         let p3 = Pos2::new(c.x + (rot - PI * 0.5 + 2.0 * TAU / 3.0).cos() * rad, c.y + (rot - PI * 0.5 + 2.0 * TAU / 3.0).sin() * rad);
-        p.circle_stroke(c, rad, Stroke::new(1.0, self.key_col(3, a * 0.42)));
+        p.circle_stroke(c, rad, Stroke::new(1.0_f32, self.key_col(3, a * 0.42)));
         fn sub(me: &MandalaEngine, p: &Painter, x: Pos2, y: Pos2, z: Pos2, d: u8, seed: usize, a: f32) {
             if d == 0 {
                 let b = me.bands[seed % 24];
                 let ck = if b > 0.42 { 0 } else if seed % 2 == 0 { 1 } else { 2 };
-                p.add(egui::Shape::convex_polygon(vec![x, y, z], me.key_col(ck, a * (0.08 + b * 0.22)), Stroke::new(1.0, me.key_col(ck, a * (0.58 + b * 0.35)))));
+                p.add(egui::Shape::convex_polygon(vec![x, y, z], me.key_col(ck, a * (0.08 + b * 0.22)), Stroke::new(1.0_f32, me.key_col(ck, a * (0.58 + b * 0.35)))));
                 return;
             }
             let ab = Pos2::new((x.x + y.x) * 0.5, (x.y + y.y) * 0.5);
@@ -773,18 +776,18 @@ impl MandalaEngine {
             let rr = rad * (6.0 * ang).sin();
             Pos2::new(c.x + (ang + rot).cos() * rr, c.y + (ang + rot).sin() * rr)
         }).collect();
-        p.add(egui::Shape::line(web, Stroke::new(1.0, self.key_col(2, a * 0.52))));
+        p.add(egui::Shape::line(web, Stroke::new(1.0_f32, self.key_col(2, a * 0.52))));
         let rose: Vec<Pos2> = (0..=180).map(|s| {
             let ang = (s as f32 / 180.0) * TAU;
             let rr = rad * (6.0 * ang).sin();
             Pos2::new(c.x + (ang + rot).cos() * rr, c.y + (ang + rot).sin() * rr)
         }).collect();
-        p.add(egui::Shape::line(rose, Stroke::new(2.0, self.key_col(0, a * 0.88))));
+        p.add(egui::Shape::line(rose, Stroke::new(2.0_f32, self.key_col(0, a * 0.88))));
         self.glow_core(p, c, r * 0.60, a, now);
     }
 
     fn draw_quantum(&self, p: &Painter, c: Pos2, r: f32, a: f32, is_thinking: bool, now: f32) {
-        p.circle_stroke(c, r * 1.12, Stroke::new(1.0, self.key_col(3, a * 0.30)));
+        p.circle_stroke(c, r * 1.12, Stroke::new(1.0_f32, self.key_col(3, a * 0.30)));
         for (i, &(td, ck, sm)) in [(0.0_f32, 1u8, 1.0_f32), (60.0, 2, -1.35), (120.0, 0, 1.65)].iter().enumerate() {
             let bv = self.bands[(i * 6) % 24];
             let ar = r * (1.04 + bv * 0.14);
@@ -796,7 +799,7 @@ impl MandalaEngine {
                 let (ex, ey) = (th.cos() * ar, th.sin() * br);
                 Pos2::new(c.x + ex * ct - ey * st, c.y + ex * st + ey * ct)
             }).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(2.0, self.key_col(ck, a * 0.72))));
+            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, self.key_col(ck, a * 0.72))));
             let eth = now * if is_thinking { 3.6 } else { 2.1 } * sm + i as f32 * 2.1;
             let (ex, ey) = (eth.cos() * ar, eth.sin() * br);
             let ep = Pos2::new(c.x + ex * ct - ey * st, c.y + ex * st + ey * ct);
@@ -822,39 +825,39 @@ impl MandalaEngine {
         for i in 0..nu {
             let (p0, p1) = (rot[i * 2], rot[i * 2 + 1]);
             let za = 0.5 * (p0[2] + p1[2]);
-            p.line_segment([Pos2::new(c.x + p0[0] * sc, c.y + p0[1] * sc), Pos2::new(c.x + p1[0] * sc, c.y + p1[1] * sc)], Stroke::new(1.0, self.key_col(if za > 0.0 { 1 } else { 3 }, a * if za > 0.0 { 0.48 } else { 0.26 })));
+            p.line_segment([Pos2::new(c.x + p0[0] * sc, c.y + p0[1] * sc), Pos2::new(c.x + p1[0] * sc, c.y + p1[1] * sc)], Stroke::new(1.0_f32, self.key_col(if za > 0.0 { 1 } else { 3 }, a * if za > 0.0 { 0.48 } else { 0.26 })));
         }
         for (side, ck) in [(0usize, 0u8), (1, 2)] {
             let mut pts: Vec<Pos2> = (0..nu).map(|i| { let v = rot[i * 2 + side]; Pos2::new(c.x + v[0] * sc, c.y + v[1] * sc) }).collect();
             let v_end = rot[1 - side];
             pts.push(Pos2::new(c.x + v_end[0] * sc, c.y + v_end[1] * sc));
-            p.add(egui::Shape::line(pts, Stroke::new(2.0, self.key_col(ck, a * 0.88))));
+            p.add(egui::Shape::line(pts, Stroke::new(2.0_f32, self.key_col(ck, a * 0.88))));
         }
         self.glow_core(p, c, r * 0.56, a, now);
     }
 
-    pub fn draw_orb(&self, p: &Painter, rect: egui::Rect, now: f32) {
+    pub fn draw_orb(&self, p: &Painter, rect: egui::Rect, now: f32, state_col: Color32) {
         let c = rect.center();
         let s = rect.width().min(rect.height());
         let active = self.agent_state.contains("think") || self.agent_state.contains("exec") || self.agent_state.contains("record") || self.agent_state.contains("speak");
         let extra = if active { (now * 4.5).sin() * 1.8 } else { 0.0 };
         let ro = s * 0.44 + extra * 0.4;
         p.circle_filled(c, ro, Color32::from_rgb(9, 11, 16));
-        p.circle_stroke(c, ro, Stroke::new(3.0, self.key_col(1, 0.95)));
+        p.circle_stroke(c, ro, Stroke::new(3.0_f32, state_col));
         p.circle_filled(c, s * 0.31, Color32::from_rgb(13, 19, 31));
-        p.circle_stroke(c, s * 0.31, Stroke::new(2.0, self.key_col(2, 0.9)));
-        p.circle_filled(c, 7.0, self.key_col(0, 1.0));
+        p.circle_stroke(c, s * 0.31, Stroke::new(2.0_f32, self.key_col(1, 0.9)));
+        p.circle_filled(c, 7.0, state_col);
     }
 
     pub fn draw_pilot_pill(&self, p: &Painter, rect: egui::Rect, status: &str, now: f32) {
         let acc = self.key_col(1, 1.0);
         p.rect_filled(rect, 21.0, Color32::from_rgba_unmultiplied(12, 15, 22, 240));
-        p.rect_stroke(rect, 21.0, Stroke::new(1.5, acc), egui::StrokeKind::Inside);
+        p.rect_stroke(rect, 21.0, Stroke::new(1.5_f32, acc), egui::StrokeKind::Inside);
         let rc = Pos2::new(rect.left() + 24.0, rect.center().y);
         let spin = now * 3.0;
         for q in 0..4 {
             let a0 = spin + q as f32 * PI * 0.5 + 0.25;
-            Self::arc_poly(p, rc, 10.0, a0, a0 + 1.05, 8, Stroke::new(1.8, acc));
+            Self::arc_poly(p, rc, 10.0, a0, a0 + 1.05, 8, Stroke::new(1.8_f32, acc));
         }
         p.circle_filled(rc, 2.8, acc);
         p.text(Pos2::new(rect.left() + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, "PILOTO", egui::FontId::proportional(11.5), Color32::WHITE);
@@ -862,5 +865,3 @@ impl MandalaEngine {
         p.text(Pos2::new(rect.right() - 16.0, rect.center().y), egui::Align2::RIGHT_CENTER, "ESC×2", egui::FontId::monospace(9.5), Color32::from_rgb(130, 138, 152));
     }
 }
-
-pub fn _unused_vec2(_: Vec2) {}

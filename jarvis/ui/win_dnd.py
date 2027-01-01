@@ -36,8 +36,8 @@ class Win32DropTarget:
             return True
         try:
             self.window.update_idletasks()
-            user32 = ctypes.windll.user32
-            shell32 = ctypes.windll.shell32
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 
             user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
             user32.GetAncestor.restype = wintypes.HWND
@@ -122,8 +122,10 @@ class Win32DropTarget:
         if not hook:
             return
         try:
-            user32 = ctypes.windll.user32
-            shell32 = ctypes.windll.shell32
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+            shell32.DragAcceptFiles.argtypes = [wintypes.HWND, wintypes.BOOL]
+            shell32.DragAcceptFiles.restype = None
             shell32.DragAcceptFiles(self.hwnd, False)
             set_wnd_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
             set_wnd_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]

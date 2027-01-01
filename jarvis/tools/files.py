@@ -13,6 +13,8 @@ import winreg
 from pathlib import Path
 from typing import Any
 
+from jarvis.config import PROJECT_ROOT
+from jarvis.core.known_folders import get_known_folder, get_user_search_roots, resolve_path_accent_insensitive
 from jarvis.core.redact import is_sensitive_file, redact_secrets
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
@@ -130,11 +132,13 @@ def _get_windows_recent_files(limit: int = 50) -> list[dict[str, Any]]:
     if not recent_dir.exists():
         return []
 
-    lnks = sorted(
-        (p for p in recent_dir.glob("*.lnk")),
-        key=lambda p: p.stat().st_mtime if p.exists() else 0,
-        reverse=True,
-    )[:limit]
+    def _safe_mtime(p: Path) -> float:
+        try:
+            return p.stat().st_mtime
+        except OSError:
+            return 0.0
+
+    lnks = sorted((p for p in recent_dir.glob("*.lnk")), key=_safe_mtime, reverse=True)[:limit]
 
     results: list[dict[str, Any]] = []
     try:
@@ -142,25 +146,31 @@ def _get_windows_recent_files(limit: int = 50) -> list[dict[str, Any]]:
         import win32com.client
 
         pythoncom.CoInitialize()
-        shell = win32com.client.Dispatch("WScript.Shell")
-        for lnk in lnks:
-            try:
-                target = shell.CreateShortcut(str(lnk)).TargetPath
-                if not target:
+        try:
+            shell = win32com.client.Dispatch("WScript.Shell")
+            for lnk in lnks:
+                try:
+                    target = shell.CreateShortcut(str(lnk)).TargetPath
+                    if not target:
+                        continue
+                    tp = Path(target)
+                    if tp.exists() and tp.is_file():
+                        results.append(
+                            {
+                                "name": tp.name,
+                                "path": str(tp),
+                                "exists": True,
+                                "source": "Windows Recent",
+                                "ext": tp.suffix.lower(),
+                            }
+                        )
+                except Exception:
                     continue
-                tp = Path(target)
-                if tp.exists() and tp.is_file():
-                    results.append(
-                        {
-                            "name": tp.name,
-                            "path": str(tp),
-                            "exists": True,
-                            "source": "Windows Recent",
-                            "ext": tp.suffix.lower(),
-                        }
-                    )
+        finally:
+            try:
+                pythoncom.CoUninitialize()
             except Exception:
-                continue
+                pass
     except Exception as exc:
         logger.debug("Error resolviendo Windows Recent: %s", exc)
     return results
@@ -234,7 +244,8 @@ def _get_vscode_recent_files(limit: int = 25) -> list[dict[str, Any]]:
     try:
         import json
 
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=2.0)
+        uri_path = urllib.parse.quote(str(db_path.resolve()).replace("\\", "/"))
+        conn = sqlite3.connect(f"file:///{uri_path}?mode=ro", uri=True, timeout=2.0)
         try:
             row = conn.execute(
                 "SELECT value FROM ItemTable WHERE key = 'history.recentlyOpenedPathsList'"
@@ -363,9 +374,9 @@ def open_file(query: str, app: str = "") -> ToolResult:
     if not q:
         return ToolResult(ok=False, output="Indica el nombre o la ruta del archivo a abrir.")
 
-    # 1. Si ya es una ruta directa existente
-    direct = Path(q).expanduser()
-    if direct.exists() and direct.is_file():
+    # 1. Si ya es una ruta directa existente (o resuelta sin acentos / OneDrive KFM)
+    direct = resolve_path_accent_insensitive(q)
+    if direct is not None and direct.exists() and direct.is_file():
         try:
             os.startfile(str(direct))  # type: ignore[attr-defined]
             return ToolResult(ok=True, output=f"Archivo abierto directamente: {direct}")
@@ -396,17 +407,9 @@ def open_file(query: str, app: str = "") -> ToolResult:
     _collect(_get_vscode_recent_files(), app_bonus=6.0 if "code" in app_l else 1.0)
     _collect(_get_windows_recent_files(limit=60), app_bonus=2.0)
 
-    # 3. Si no apareció con alta confianza en recientes, buscar en carpetas recientes y carpetas del usuario
+    # 3. Si no apareció con alta confianza en recientes, buscar en carpetas recientes y Known Folders del usuario
     if not candidates or max(c[0] for c in candidates) < 60.0:
-        search_roots = list(_get_solidworks_recent_folders()[:8]) + [
-            Path.home() / "Desktop",
-            Path.home() / "Downloads",
-            Path.home() / "Documents",
-            Path(r"G:\Mi unidad\Pontificia Universidad Javeriana"),
-        ]
-        for od in Path.home().glob("OneDrive*"):
-            if od.is_dir():
-                search_roots.append(od)
+        search_roots = list(_get_solidworks_recent_folders()[:8]) + list(get_user_search_roots())
 
         checked_dirs: set[str] = set()
         for root in search_roots:
@@ -469,23 +472,33 @@ def open_file(query: str, app: str = "") -> ToolResult:
 
 
 def list_directory(path: str = "") -> ToolResult:
-    target = Path(path).expanduser() if path.strip() else Path.home() / "Desktop"
+    if path.strip():
+        resolved = resolve_path_accent_insensitive(path)
+        target = resolved if resolved is not None else Path(path).expanduser()
+    else:
+        desk = get_known_folder("desktop")
+        target = desk if desk is not None else (Path.home() / "Desktop")
     if not target.exists() or not target.is_dir():
         return ToolResult(ok=False, output=f"La carpeta '{target}' no existe.")
     items = []
     for entry in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:60]:
+        try:
+            sz = entry.stat().st_size if entry.is_file() else None
+        except OSError:
+            sz = None
         items.append(
             {
                 "name": entry.name,
                 "type": "dir" if entry.is_dir() else "file",
-                "size_bytes": entry.stat().st_size if entry.is_file() else None,
+                "size_bytes": sz,
             }
         )
     return ToolResult(ok=True, output={"path": str(target), "items": items})
 
 
 def read_text_file(path: str, max_chars: int = 4000) -> ToolResult:
-    target = Path(path).expanduser()
+    resolved = resolve_path_accent_insensitive(path)
+    target = resolved if resolved is not None else Path(path).expanduser()
     if not target.exists() or not target.is_file():
         return ToolResult(ok=False, output=f"El archivo '{target}' no existe.")
     if is_sensitive_file(target):
@@ -493,22 +506,42 @@ def read_text_file(path: str, max_chars: int = 4000) -> ToolResult:
             ok=False,
             output=f"Lectura bloqueada por política de privacidad sobre archivo sensible: '{target.name}'.",
         )
+    limit = max(200, min(50000, int(max_chars)))
     try:
-        content = redact_secrets(target.read_text(encoding="utf-8", errors="replace"))
-        if len(content) > max_chars:
-            content = content[:max_chars] + "\n... [truncado]"
-        return ToolResult(ok=True, output={"path": str(target), "content": content})
+        # Lectura acotada en streaming (evita cargar archivos de varios GB en RAM)
+        with target.open("r", encoding="utf-8", errors="replace") as fh:
+            raw = fh.read(limit + 1)
+        truncated = len(raw) > limit
+        content = redact_secrets(raw[:limit])
+        if truncated:
+            content += "\n... [truncado]"
+        return ToolResult(ok=True, output={"path": str(target), "content": content, "truncated": truncated})
     except Exception as exc:
         return ToolResult(ok=False, output=f"No se pudo leer '{target}': {exc}")
 
 
 def delete_file(path: str) -> ToolResult:
-    """Elimina un archivo o carpeta (protegido por ConfirmationGuard obligatorio)."""
+    """Elimina un archivo o carpeta (protegido por ConfirmationGuard y raíces críticas de Windows)."""
     target = Path(path).expanduser().resolve()
     if not target.exists():
         return ToolResult(ok=False, output=f"No existe la ruta '{target}'.")
-    if len(target.parts) <= 2:
+    t_norm = os.path.normcase(str(target))
+    protected_roots = {
+        os.path.normcase(str(Path(os.environ.get("WINDIR", r"C:\Windows")).resolve())),
+        os.path.normcase(str(Path(os.environ.get("ProgramFiles", r"C:\Program Files")).resolve())),
+        os.path.normcase(str(Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")).resolve())),
+        os.path.normcase(str(Path.home().resolve())),
+        os.path.normcase(str(PROJECT_ROOT.resolve())),
+    }
+    for alias in ("desktop", "documents", "downloads", "pictures", "music", "videos"):
+        kf = get_known_folder(alias)
+        if kf is not None:
+            protected_roots.add(os.path.normcase(str(kf.resolve())))
+    if len(target.parts) <= 2 or t_norm in protected_roots:
         return ToolResult(ok=False, output=f"Operación bloqueada por seguridad sobre ruta crítica: {target}")
+    sys_dir = os.path.normcase(str(Path(os.environ.get("WINDIR", r"C:\Windows")).resolve()))
+    if t_norm.startswith(sys_dir + os.sep):
+        return ToolResult(ok=False, output=f"Operación bloqueada por seguridad dentro de Windows: {target}")
     try:
         if target.is_dir():
             shutil.rmtree(target)

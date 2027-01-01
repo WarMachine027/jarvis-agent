@@ -147,6 +147,8 @@ class JarvisTray:
         self.mandala_mode = mandala_mode
         self.assistant_name = (assistant_name or "Jarvis").strip()
         self._icon: Optional[pystray.Icon] = None
+        self._silent_cache: Optional[tuple[float, bool]] = None
+        self._autostart_cache: Optional[tuple[float, bool]] = None
         self._state_icons: dict[AgentState, Image.Image] = {
             s: render_tray_icon(s, theme=self.theme, mandala_mode=self.mandala_mode) for s in AgentState
         }
@@ -198,22 +200,42 @@ class JarvisTray:
     def _toggle_silent_mode(self, icon, item) -> None:
         try:
             from jarvis.config import load_config, save_config
+            import time
 
             cfg = load_config()
-            cfg.ui.silent_mode = not bool(getattr(cfg.ui, "silent_mode", False))
+            new_val = not bool(getattr(cfg.ui, "silent_mode", False))
+            cfg.ui.silent_mode = new_val
             save_config(cfg)
+            self._silent_cache = (time.monotonic(), new_val)
             if self._icon:
                 self._icon.update_menu()
         except Exception:
             pass
 
     def _is_silent_mode(self) -> bool:
+        import time
+
+        now = time.monotonic()
+        if self._silent_cache is not None and (now - self._silent_cache[0]) < 2.0:
+            return self._silent_cache[1]
         try:
             from jarvis.config import load_config
 
-            return bool(getattr(load_config().ui, "silent_mode", False))
+            val = bool(getattr(load_config().ui, "silent_mode", False))
+            self._silent_cache = (now, val)
+            return val
         except Exception:
             return False
+
+    def _is_autostart_cached(self) -> bool:
+        import time
+
+        now = time.monotonic()
+        if self._autostart_cache is not None and (now - self._autostart_cache[0]) < 5.0:
+            return self._autostart_cache[1]
+        val = is_autostart_enabled()
+        self._autostart_cache = (now, val)
+        return val
 
     def _talk_now(self, icon, item) -> None:
         if self.state.is_paused:
@@ -227,7 +249,11 @@ class JarvisTray:
             self._icon.update_menu()
 
     def _toggle_autostart(self, icon, item) -> None:
-        set_autostart(not is_autostart_enabled())
+        import time
+
+        new_val = not is_autostart_enabled()
+        set_autostart(new_val)
+        self._autostart_cache = (time.monotonic(), new_val)
         if self._icon:
             self._icon.update_menu()
 
@@ -247,21 +273,25 @@ class JarvisTray:
                 return
             except Exception:
                 pass
+        from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
         vbs = PROJECT_ROOT / "start_jarvis_chat.vbs"
         if vbs.exists():
-            subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT))
+            subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT), **hidden_subprocess_kwargs())
         else:
             py = PROJECT_ROOT / ".venv" / "Scripts" / "pythonw.exe"
             exe = str(py) if py.exists() else "pythonw.exe"
-            subprocess.Popen([exe, str(PROJECT_ROOT / "run_jarvis.py"), "--chat"], cwd=str(PROJECT_ROOT))
+            subprocess.Popen([exe, str(PROJECT_ROOT / "run_jarvis.py"), "--chat"], cwd=str(PROJECT_ROOT), **hidden_subprocess_kwargs())
 
     def _open_gems_folder(self, icon, item) -> None:
         subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "data" / "memory")])
 
     def _open_fast_edge(self, icon, item) -> None:
+        from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
         bat = PROJECT_ROOT / "start_edge_jarvis.bat"
         if bat.exists():
-            subprocess.Popen(["cmd", "/c", str(bat)], creationflags=0x08000000)
+            subprocess.Popen(["cmd", "/c", str(bat)], **hidden_subprocess_kwargs())
         else:
             self.on_open_browser()
 
@@ -313,7 +343,7 @@ class JarvisTray:
             pystray.MenuItem(
                 "Iniciar automáticamente con Windows",
                 self._toggle_autostart,
-                checked=lambda item: is_autostart_enabled(),
+                checked=lambda item: self._is_autostart_cached(),
             ),
             pystray.MenuItem("Ver archivo de logs", self._open_logs),
             pystray.MenuItem("Abrir carpeta del asistente", self._open_folder),
@@ -333,6 +363,7 @@ class JarvisTray:
         self._icon.run()
 
     def stop(self) -> None:
+        self.state.unsubscribe(self._on_state_change)
         if self._icon:
             try:
                 self._icon.stop()

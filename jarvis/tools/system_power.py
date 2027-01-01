@@ -17,13 +17,13 @@ import pyperclip
 
 from jarvis.core.redact import build_scrubbed_env, is_destructive_powershell, is_sensitive_file, redact_secrets
 from jarvis.core.safety import ConfirmationGuard
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
-_SAFETY_GUARD: Optional[ConfirmationGuard] = None
 
 
-def run_powershell(command: str, timeout: int = 30) -> ToolResult:
+def run_powershell(command: str, timeout: int = 30, safety_guard: Optional[ConfirmationGuard] = None) -> ToolResult:
     """Ejecuta un comando de PowerShell localmente en Windows 11 con filtro destructivo y entorno sin secretos."""
     cmd = command.strip()
     if not cmd:
@@ -31,7 +31,7 @@ def run_powershell(command: str, timeout: int = 30) -> ToolResult:
     danger = is_destructive_powershell(cmd)
     if danger:
         summary = f"Ejecutar comando PowerShell riesgoso ({danger}):\n{cmd[:220]}"
-        if _SAFETY_GUARD is None or not _SAFETY_GUARD.request_confirmation(summary):
+        if safety_guard is None or not safety_guard.request_confirmation(summary):
             return ToolResult(
                 ok=False,
                 output=f"Comando bloqueado por seguridad ({danger}). Requiere confirmación explícita.",
@@ -45,7 +45,7 @@ def run_powershell(command: str, timeout: int = 30) -> ToolResult:
             encoding="utf-8",
             errors="replace",
             env=build_scrubbed_env(),
-            creationflags=0x08000000,
+            **hidden_subprocess_kwargs(),
         )
         stdout = redact_secrets((proc.stdout or "").strip())
         stderr = redact_secrets((proc.stderr or "").strip())
@@ -90,6 +90,8 @@ def write_text_file(path: str, content: str, append: bool = False) -> ToolResult
 
 def edit_text_file(path: str, find_text: str, replace_text: str) -> ToolResult:
     """Reemplaza un fragmento de texto exacto dentro de un archivo local."""
+    if not find_text:
+        return ToolResult(ok=False, output="`find_text` no puede estar vacío.")
     target = Path(path).expanduser()
     if not target.exists() or not target.is_file():
         return ToolResult(ok=False, output=f"No existe el archivo '{target}'.")
@@ -113,6 +115,11 @@ def copy_or_move_file(source: str, destination: str, move: bool = False) -> Tool
     """Copia, mueve o renombra un archivo o carpeta local."""
     src = Path(source).expanduser()
     dst = Path(destination).expanduser()
+    if is_sensitive_file(src) or is_sensitive_file(dst):
+        return ToolResult(
+            ok=False,
+            output=f"Operación bloqueada por política de privacidad sobre archivo sensible ('{src.name}' -> '{dst.name}').",
+        )
     if not src.exists():
         return ToolResult(ok=False, output=f"No existe el origen '{src}'.")
     try:
@@ -148,8 +155,7 @@ def clipboard_set(text: str) -> ToolResult:
 
 
 def register_system_power_tools(registry: ToolRegistry) -> None:
-    global _SAFETY_GUARD
-    _SAFETY_GUARD = registry.safety_guard
+    guard = registry.safety_guard
     registry.register(
         ToolSpec(
             name="run_powershell",
@@ -162,7 +168,7 @@ def register_system_power_tools(registry: ToolRegistry) -> None:
                 },
                 "required": ["command"],
             },
-            handler=run_powershell,
+            handler=lambda command, timeout=30: run_powershell(command=command, timeout=timeout, safety_guard=guard),
         )
     )
     registry.register(

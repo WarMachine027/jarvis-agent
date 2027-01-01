@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import subprocess
+import threading
 import time
 import unicodedata
 from pathlib import Path
@@ -18,14 +19,18 @@ import win32con
 import win32gui
 import win32process
 
+from jarvis.core.known_folders import get_known_folder
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
 
 # Caché en memoria de apps del menú Inicio (escritorio + Microsoft Store + .lnk)
+_START_CACHE_LOCK = threading.Lock()
 _START_APPS_CACHE: list[dict[str, str]] = []
 _START_LNK_CACHE: list[dict[str, str]] = []
 _START_CACHE_TS: float = 0.0
+_START_CACHE_FAIL_TS: float = 0.0
 
 # Palabras de herramientas secundarias/instaladores que deben quedar detrás de la app principal
 _AUXILIARY_WORDS = {
@@ -89,71 +94,78 @@ def _compact(text: str) -> str:
 
 
 def _refresh_app_caches(force_refresh: bool = False) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
-    global _START_APPS_CACHE, _START_LNK_CACHE, _START_CACHE_TS
-    if _START_APPS_CACHE and not force_refresh and (time.time() - _START_CACHE_TS) < 300:
-        return _START_APPS_CACHE, _START_LNK_CACHE
+    global _START_APPS_CACHE, _START_LNK_CACHE, _START_CACHE_TS, _START_CACHE_FAIL_TS
+    with _START_CACHE_LOCK:
+        now = time.time()
+        if _START_APPS_CACHE and not force_refresh and (now - _START_CACHE_TS) < 300:
+            return _START_APPS_CACHE, _START_LNK_CACHE
+        if not _START_APPS_CACHE and not force_refresh and (now - _START_CACHE_FAIL_TS) < 30:
+            return _START_APPS_CACHE, _START_LNK_CACHE
 
-    # 1. Get-StartApps (incluye apps de Microsoft Store y Win32 registradas)
-    ps_cmd = "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"
-    try:
-        from jarvis.core.win_hidden import hidden_subprocess_kwargs
-
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            encoding="utf-8",
-            errors="replace",
-            **hidden_subprocess_kwargs(),
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            data = json.loads(proc.stdout)
-            if isinstance(data, dict):
-                data = [data]
-            _START_APPS_CACHE = [
-                {"name": str(item.get("Name", "")), "app_id": str(item.get("AppID", "")), "source": "startapp"}
-                for item in data
-                if item.get("Name") and item.get("AppID")
-            ]
-    except Exception as exc:
-        logger.warning("Error obteniendo Get-StartApps: %s", exc)
-
-    # 2. Accesos directos .lnk y .url del Escritorio (usuario + público) y Menú Inicio (juegos Steam/Epic/GOG y apps Win32)
-    lnk_dirs = [
-        Path.home() / "Desktop",
-        Path(r"C:\Users\Public\Desktop"),
-        Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"),
-        Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
-    ]
-    lnks: list[dict[str, str]] = []
-    seen_paths: set[str] = set()
-    for base in lnk_dirs:
-        if not base.exists():
-            continue
-        is_desktop = "desktop" in str(base).lower()
+        # 1. Get-StartApps (incluye apps de Microsoft Store y Win32 registradas)
+        ps_cmd = "Get-StartApps | Select-Object Name, AppID | ConvertTo-Json -Compress"
         try:
-            iterator = base.iterdir() if is_desktop else base.rglob("*")
-            for p in iterator:
-                if not p.is_file() or p.suffix.lower() not in (".lnk", ".url"):
-                    continue
-                sp = str(p).lower()
-                if sp in seen_paths or "\\startup\\" in sp:
-                    continue
-                seen_paths.add(sp)
-                lnks.append(
-                    {
-                        "name": p.stem,
-                        "path": str(p),
-                        "source": "desktop_shortcut" if is_desktop else "lnk",
-                    }
-                )
-        except Exception:
-            continue
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                encoding="utf-8",
+                errors="replace",
+                **hidden_subprocess_kwargs(),
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                data = json.loads(proc.stdout)
+                if isinstance(data, dict):
+                    data = [data]
+                _START_APPS_CACHE = [
+                    {"name": str(item.get("Name", "")), "app_id": str(item.get("AppID", "")), "source": "startapp"}
+                    for item in data
+                    if item.get("Name") and item.get("AppID")
+                ]
+            else:
+                _START_CACHE_FAIL_TS = time.time()
+        except Exception as exc:
+            _START_CACHE_FAIL_TS = time.time()
+            logger.warning("Error obteniendo Get-StartApps: %s", exc)
 
-    _START_LNK_CACHE = lnks
-    _START_CACHE_TS = time.time()
-    return _START_APPS_CACHE, _START_LNK_CACHE
+        # 2. Accesos directos .lnk y .url del Escritorio (incluye OneDrive) y Menú Inicio
+        desktop_kf = get_known_folder("desktop")
+        lnk_dirs = [
+            desktop_kf if desktop_kf is not None else (Path.home() / "Desktop"),
+            Path.home() / "Desktop",
+            Path(r"C:\Users\Public\Desktop"),
+            Path(r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"),
+            Path(os.environ.get("APPDATA", "")) / r"Microsoft\Windows\Start Menu\Programs",
+        ]
+        lnks: list[dict[str, str]] = []
+        seen_paths: set[str] = set()
+        for base in lnk_dirs:
+            if not base.exists():
+                continue
+            is_desktop = "desktop" in str(base).lower() or "escritorio" in str(base).lower()
+            try:
+                iterator = base.iterdir() if is_desktop else base.rglob("*")
+                for p in iterator:
+                    if not p.is_file() or p.suffix.lower() not in (".lnk", ".url"):
+                        continue
+                    sp = str(p).lower()
+                    if sp in seen_paths or "\\startup\\" in sp:
+                        continue
+                    seen_paths.add(sp)
+                    lnks.append(
+                        {
+                            "name": p.stem,
+                            "path": str(p),
+                            "source": "desktop_shortcut" if is_desktop else "lnk",
+                        }
+                    )
+            except Exception:
+                continue
+
+        _START_LNK_CACHE = lnks
+        _START_CACHE_TS = time.time()
+        return _START_APPS_CACHE, _START_LNK_CACHE
 
 
 def _score_candidate(query: str, cand_name: str, is_lnk: bool) -> float:
@@ -285,19 +297,26 @@ def open_app(app_name: str) -> ToolResult:
 
         if chosen["source"] == "startapp" and chosen.get("app_id"):
             try:
-                subprocess.Popen(
-                    ["explorer.exe", f"shell:AppsFolder\\{chosen['app_id']}"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
+                os.startfile(f"shell:AppsFolder\\{chosen['app_id']}")  # type: ignore[attr-defined]
                 time.sleep(0.9)
                 return ToolResult(
                     ok=True,
                     output=f"Aplicación '{chosen['name']}' abierta vía shell:AppsFolder.",
                 )
-            except Exception as exc:
-                logger.warning("Falló shell:AppsFolder para %s: %s", chosen["name"], exc)
-                continue
+            except Exception:
+                try:
+                    subprocess.Popen(
+                        ["explorer.exe", f"shell:AppsFolder\\{chosen['app_id']}"],
+                        **hidden_subprocess_kwargs(),
+                    )
+                    time.sleep(0.9)
+                    return ToolResult(
+                        ok=True,
+                        output=f"Aplicación '{chosen['name']}' abierta vía shell:AppsFolder.",
+                    )
+                except Exception as exc:
+                    logger.warning("Falló shell:AppsFolder para %s: %s", chosen["name"], exc)
+                    continue
 
     # Solo intentar os.startfile directo si es un comando/ejecutable real en PATH o ruta existente (NUNCA cmd /c start a ciegas)
     import shutil
@@ -355,28 +374,47 @@ def _enum_visible_windows() -> list[dict[str, Any]]:
 
 
 def focus_window(title_or_app: str) -> ToolResult:
-    """Trae al frente una ventana abierta por título o nombre de proceso."""
-    q = title_or_app.strip().lower()
+    """Trae al frente una ventana abierta (insensible a acentos; prioriza el proceso real sobre pestañas de navegador)."""
+    q = _norm_text(title_or_app)
     if not q:
         return ToolResult(ok=False, output="Especifica el nombre o título de la ventana.")
 
+    browser_procs = {"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "opera.exe"}
+    matches: list[tuple[int, dict[str, Any]]] = []
     for w in _enum_visible_windows():
-        if q in w["title"].lower() or q in w["process"].lower():
-            hwnd = w["hwnd"]
+        p_norm = _norm_text(w["process"])
+        t_norm = _norm_text(w["title"])
+        p_hit = q in p_norm
+        t_hit = q in t_norm
+        if not (p_hit or t_hit):
+            continue
+        is_browser = w["process"].lower() in browser_procs
+        # Priorizar coincidencia en nombre de proceso real > título de app nativa > pestaña de navegador
+        if p_hit:
+            prio = 30
+        elif not is_browser:
+            prio = 20
+        else:
+            prio = 5
+        matches.append((prio, w))
+
+    matches.sort(key=lambda item: item[0], reverse=True)
+    for _prio, w in matches:
+        hwnd = w["hwnd"]
+        try:
+            if win32gui.IsIconic(hwnd):
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            else:
+                win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+            win32gui.BringWindowToTop(hwnd)
             try:
-                if win32gui.IsIconic(hwnd):
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                else:
-                    win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
-                win32gui.BringWindowToTop(hwnd)
-                try:
-                    win32gui.SetForegroundWindow(hwnd)
-                except Exception:
-                    win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
-                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
-                return ToolResult(ok=True, output=f"Ventana enfocada: '{w['title']}' ({w['process']}).")
-            except Exception as exc:
-                return ToolResult(ok=False, output=f"No pude enfocar '{w['title']}': {exc}")
+                win32gui.SetForegroundWindow(hwnd)
+            except Exception:
+                win32gui.ShowWindow(hwnd, win32con.SW_MINIMIZE)
+                win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            return ToolResult(ok=True, output=f"Ventana enfocada: '{w['title']}' ({w['process']}).")
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"No pude enfocar '{w['title']}': {exc}")
 
     return ToolResult(ok=False, output=f"No encontré ninguna ventana abierta que coincida con '{title_or_app}'.")
 
@@ -430,6 +468,18 @@ def _expand_close_terms(raw_query: str) -> list[str]:
     return terms
 
 
+def _term_matches(term: str, text: str) -> bool:
+    tl = term.strip().lower()
+    tx = text.strip().lower()
+    if not tl or not tx:
+        return False
+    if tl.endswith(".exe"):
+        return tx == tl or tl in tx
+    if len(tl) <= 4:
+        return re.search(rf"\b{re.escape(tl)}\b", tx) is not None
+    return tl in tx
+
+
 def close_app(title_or_app: str, force: bool = False) -> ToolResult:
     """Cierra una ventana o aplicación abierta (soporta alias en español, ventanas en bandeja y UWP)."""
     q = title_or_app.strip().lower()
@@ -437,20 +487,26 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
         return ToolResult(ok=False, output="Especifica el nombre de la aplicación a cerrar.")
 
     terms = _expand_close_terms(q)
-    protected = {"explorer.exe", "svchost.exe", "csrss.exe", "wininit.exe", "dwm.exe", "ollama.exe", "pythonw.exe", "python.exe"}
+    protected = {
+        "explorer.exe", "svchost.exe", "csrss.exe", "wininit.exe", "dwm.exe",
+        "ollama.exe", "pythonw.exe", "python.exe", "asistenteialocal-ui.exe",
+    }
     closed: list[str] = []
     matched_hwnds: set[int] = set()
 
     # 1. Caso especial seguro: Explorador de archivos (ventanas CabinetWClass de explorer.exe)
-    #    Cierra SOLO las ventanas/pestañas abiertas del Explorador con WM_CLOSE sin matar el escritorio/barra de tareas.
-    if any(k in q for k in ("explorador", "file explorer", "carpeta", "descargas", "escritorio")):
+    #    Solo coincide si piden explícitamente el explorador o una carpeta específica
+    if any(k in q for k in ("explorador de archivos", "file explorer", "explorador")):
         exp_closed: list[str] = []
+        folder_filter = re.sub(r"\b(explorador de archivos|file explorer|explorador|carpeta|de|el|la)\b", "", q).strip()
         for w in _enum_visible_windows():
             try:
                 cls_name = win32gui.GetClassName(w["hwnd"])
             except Exception:
                 cls_name = ""
             if cls_name in ("CabinetWClass", "ExploreWClass"):
+                if folder_filter and _norm_text(folder_filter) not in _norm_text(w["title"]):
+                    continue
                 try:
                     win32gui.PostMessage(w["hwnd"], win32con.WM_CLOSE, 0, 0)
                     matched_hwnds.add(w["hwnd"])
@@ -461,7 +517,7 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
             time.sleep(0.45)
             return ToolResult(ok=True, output=f"Cerré ventana(s) del Explorador de archivos: {', '.join(exp_closed[:5])}.")
         if "explorador" in q or "file explorer" in q:
-            return ToolResult(ok=False, output="No hay ventanas abiertas del Explorador de archivos en este momento.")
+            return ToolResult(ok=False, output="No hay ventanas abiertas del Explorador de archivos que coincidan.")
 
     # 2. Cierre limpio por ventana visible (WM_CLOSE)
     for w in _enum_visible_windows():
@@ -469,7 +525,7 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
         p_low = w["process"].lower()
         if p_low in protected:
             continue
-        if any(term in t_low or term in p_low for term in terms):
+        if any(_term_matches(term, t_low) or _term_matches(term, p_low) for term in terms):
             try:
                 win32gui.PostMessage(w["hwnd"], win32con.WM_CLOSE, 0, 0)
                 matched_hwnds.add(w["hwnd"])
@@ -482,15 +538,14 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
         if not force:
             return ToolResult(ok=True, output=f"Se envió cierre a: {', '.join(closed[:5])}.")
 
-    # 2. Buscar procesos en segundo plano / bandeja del sistema / apps UWP que no tuvieron ventana visible
-    #    (o finalizar procesos si force=True y siguen vivos tras WM_CLOSE)
+    # 3. Buscar procesos en segundo plano / bandeja del sistema / apps UWP
     procs_closed: list[str] = []
     for proc in psutil.process_iter(["pid", "name"]):
         try:
             name = (proc.info.get("name") or "").lower()
             if not name or name in protected:
                 continue
-            if any(term in name for term in terms):
+            if any(_term_matches(term, name) for term in terms):
                 proc.terminate()
                 procs_closed.append(proc.info.get("name") or name)
         except (psutil.NoSuchProcess, psutil.AccessDenied):

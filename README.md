@@ -92,17 +92,24 @@ También puedes iniciar el **Servidor API local compatible con OpenAI** (estrict
 - **Guardia anti-bucles (`jarvis/core/loop_guard.py`):** detección de llamadas idénticas, ciclos *ping-pong*, compresión de contexto en 4 etapas y cancelación de eco TTS (`EchoFilter`).
 - **Enrutador inteligente, Benchmark local y Recetas (`smart_router.py`, `benchmark.py`, `recipes.py`):** enrutamiento opcional rápido/pesado/visión, benchmark de velocidad/energía (`tok/s`, `TTFT`, `tok/Wh`), minero local de rutinas y 7 recetas preconfiguradas editables.
 - **Cuidado del PC, Visión por Cámara Privada y Conectores sin API Key (`pc_care.py`, `local_connectors.py`):** volumen/brillo/bloqueo instantáneos, salud del PC, limpieza de temporales, recordatorios hablados, visión por cámara web efímera 100% local, clima Open-Meteo, noticias RSS, calendario `.ics` y Resumen Matutino.
-- **5 Voces RVC v2 de Actores Reales en Español Latino (40/48 kHz · 100% Local) + 8 Motores TTS (`jarvis/voice/rvc_engine.py`, `jarvis/voice/character_voices.py`, `jarvis/voice/tts.py`, `jarvis/voice/tts_installer.py`):**
-  - **Conversión Neuronal RVC v2 100% Offline (PyTorch + ContentVec-768 ONNX + SwiftF0 ONNX + FAISS):** combina prosodia nativa en español mexicano (`Piper es_MX`) con los modelos vocales RVC v2 de los actores de doblaje reales en 40/48 kHz y *pipeline* frase a frase sin pausa entre oraciones:
-    - **Ultrón** (*Moisés Palacios* · 40 kHz)
+- **6 Voces RVC v2 de Actores Reales en Español Latino (40 kHz · 100% Local) + 8 Motores TTS (`jarvis/voice/rvc_engine.py`, `jarvis/voice/character_voices.py`, `jarvis/voice/tts.py`, `jarvis/voice/tts_installer.py`):**
+  - **Conversión Neuronal RVC v2 100% Offline (PyTorch + ContentVec-768 ONNX + SwiftF0 ONNX + FAISS float16):** combina prosodia nativa en español latino (`Kokoro` / `Piper es_MX`) con los modelos vocales RVC v2 de los actores de doblaje reales y *pipeline* frase a frase con gate de ruido vectorizado (`103×` más rápido):
+    - **Ultrón** (*Moisés Palacios* · 40 kHz · `index_rate=0.80`)
     - **Jarvis** (*Milton Wolch* · Iron Man Español Latino · 40 kHz)
-    - **Viernes / Friday** (*Cony Madera* · MCU Español Latino · 48 kHz)
-    - **Cortana / Joyeuse / El Arma** (*Erica Edwards* + *Piper Cortana 19,669 épocas* · Halo Español Latino · 48 kHz)
+    - **Viernes / Friday** (*Cony Madera* · MCU Español Latino · 40 kHz)
+    - **Cortana / Joyeuse** (*Erica Edwards* · *Piper 19,669 épocas* integrado en `models/rvc/cortana/`)
     - **CIRC** (*Claudia Garzón* · Halo Infinite Español Latino · 40 kHz)
+    - **E.D.I.T.H.** (*Claudia Beck* · VisionQuest Español Latino · 40 kHz)
   - **Importador RVC v2 en 1 clic (`🎙 Clonar / Importar mi voz... → Opción 3`):** importa cualquier paquete `.zip` o `.pth` + `.index` de RVC v2 en `models/rvc/custom/`.
-  - **Clonación Zero-Shot ONNX en 1 segundo (`models/kokoro_tuner`)** + **Catálogo ampliado de 55+ paquetes offline** + **Edge Neural `>=7.4.3`** + conectores *opt-in* para **ElevenLabs** y **OpenAI-TTS / Fish Audio / Kokoro-FastAPI**.
-- **Mejoras Avanzadas OpenJarvis & OpenUltron 1.1 (`phone_link.py`, `openjarvis_dev.py`, `desktop.py`, `audio.py`):**
-  - **Vinculación criptográfica de teléfono + HUD Móvil Web (`/hud`):** controla tu asistente desde el navegador de tu móvil en tu Wi-Fi o Tailscale protegido con clave de 256 bits (`data/phone_pair.key`) y revocación en 1 clic (*«Desvincular todos los teléfonos»*), sin nube externa.
+  - **Clonación Zero-Shot ONNX en 1 segundo (`models/kokoro_tuner`)** + **Catálogo ampliado de 55+ paquetes offline** + **Edge Neural** + conectores *opt-in* para **ElevenLabs** y **OpenAI-TTS / Fish Audio / Kokoro-FastAPI**.
+- **Mejoras de Endurecimiento 2027 (Paridad OpenJarvis & OpenUltron · 104 herramientas locales):**
+  - **Mosaico nativo de ventanas Win32 (`desktop_tile_window`, `desktop_arrange_windows`):** compensación de bordes invisibles DWM (`DWMWA_EXTENDED_FRAME_BOUNDS`) y soporte multimonitor.
+  - **Navegador persistente multipestaña + SSRF en tiempo real (`browser_list_tabs`, `browser_new_tab`, `browser_switch_tab`, `browser_close_tab`):** bloqueo de `file://` e IPs internas/loopback en Playwright y `fetch_url`.
+  - **Audio Maestro Windows Core Audio (`_core_audio.py`) y Known Folders / OneDrive KFM (`known_folders.py`):** control exacto 0–100% de volumen/mute/unmute y resolución sin acentos.
+  - **Observadores en segundo plano (`watch_until_done`, `list_watchers`, `cancel_watcher`):** avisan por voz serializada cuando termina un proceso, una descarga o cambia una ventana.
+  - **MCP v2 + Descubrimiento completo (`mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_reload_servers`):** reconexión automática ante sesiones cerradas y limpieza de herramientas antiguas.
+  - **Seguridad proactiva (`proactive_context`), `release_all_vram()` (Ollama + RVC + TTS + STT) y clasificación clara de errores LLM (`classify_llm_error`).**
+  - **Vinculación criptográfica de teléfono + HUD Móvil Web (`/hud`):** clave de 256 bits por puerto (`data/phone_pair_<puerto>.key`) y revocación en 1 clic.
   - **Lectura Multi-Monitor (`monitor=1, 2, 0`):** capturas y OCR nativo de Windows 11 sobre tu segundo o tercer monitor (*«¿qué hay en mi segundo monitor?»*).
   - **Intérprete Python Científico Aislado (`run_python_sandbox`), Parcheo Verificado de Código (`apply_code_patch`) y Control Multimedia Universal WinRT GSMTC (`universal_media_control`):** consulta qué canción/video suena y controla YouTube Music, Spotify, Edge o VLC.
   - **Voz rápida con fin temprano + Conversación Continua en repreguntas + Modo Enfoque / TDAH (*Un paso a la vez*) + Guardia de privacidad visual local.**

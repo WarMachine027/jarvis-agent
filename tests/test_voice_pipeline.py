@@ -118,7 +118,7 @@ def run_tests() -> tuple[bool, list[str]]:
         assert extract_wake_command("Jarvis", cfg.voice.wake_word.keywords) == ""
         assert extract_wake_command("Hey Jarvis", cfg.voice.wake_word.keywords) == ""
         cmd = extract_wake_command("Jarvis, busca audífonos en Amazon", cfg.voice.wake_word.keywords)
-        assert cmd == "busca audifonos en amazon", f"Esperado comando extraído, recibido: {cmd}"
+        assert cmd == "busca audífonos en Amazon", f"Esperado comando extraído, recibido: {cmd}"
         assert extract_wake_command("Hoy hace buen clima en la ciudad", cfg.voice.wake_word.keywords) is None
         print("  Pruebas de extracción híbrida ('Jarvis' / 'Hey Jarvis' / one-shot / negativos): OK")
         notes.append(

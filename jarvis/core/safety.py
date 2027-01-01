@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import unicodedata
-from typing import Callable, Optional
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional
 
 from jarvis.config import SafetyConfig
 
@@ -115,7 +117,11 @@ ConfirmationCallback = Callable[[str], bool]
 
 
 class ConfirmationGuard:
-    """Ejecuta el protocolo de confirmación antes de acciones irreversibles."""
+    """Ejecuta el protocolo de confirmación antes de acciones irreversibles.
+
+    Incluye modo proactivo fail-closed (OpenJarvis #1638) para que tareas
+    programadas/desatendidas no ejecuten acciones sensibles sin aprobación explícita.
+    """
 
     def __init__(
         self,
@@ -124,17 +130,56 @@ class ConfirmationGuard:
     ) -> None:
         self.config = config
         self._callback: Optional[ConfirmationCallback] = confirm_callback
+        self._tls = threading.local()
+        self._pending_proactive: list[str] = []
+        self._lock = threading.RLock()
 
-    def set_callback(self, callback: ConfirmationCallback) -> None:
+    @property
+    def confirm_callback(self) -> Optional[ConfirmationCallback]:
+        return self._callback
+
+    @confirm_callback.setter
+    def confirm_callback(self, callback: Optional[ConfirmationCallback]) -> None:
         self._callback = callback
+
+    def set_callback(self, callback: Optional[ConfirmationCallback]) -> None:
+        self._callback = callback
+
+    @property
+    def is_proactive(self) -> bool:
+        return bool(getattr(self._tls, "proactive", False))
+
+    @contextmanager
+    def proactive_context(self) -> Iterator[None]:
+        prev = getattr(self._tls, "proactive", False)
+        self._tls.proactive = True
+        try:
+            yield
+        finally:
+            self._tls.proactive = prev
+
+    def pop_pending_proactive(self) -> list[str]:
+        with self._lock:
+            items = list(self._pending_proactive)
+            self._pending_proactive.clear()
+            return items
 
     def request_confirmation(self, action_summary: str) -> bool:
         """Solicita confirmación explícita al usuario.
 
-        Si require_confirmation está activo y no hay callback configurado, deniega por defecto (fail-safe).
+        Si require_confirmation está activo y no hay callback configurado, o si corre en
+        modo proactivo desatendido, deniega por defecto (fail-safe).
         """
         if not self.config.require_confirmation:
             return True
+
+        if self.is_proactive:
+            logger.warning("ACCIÓN PROACTIVA BLOQUEADA (requiere aprobación del usuario): %s", action_summary)
+            with self._lock:
+                self._pending_proactive.append(action_summary)
+                if len(self._pending_proactive) > 25:
+                    self._pending_proactive = self._pending_proactive[-25:]
+            return False
 
         logger.warning("CONFIRMACIÓN REQUERIDA: %s", action_summary)
         if self._callback is None:

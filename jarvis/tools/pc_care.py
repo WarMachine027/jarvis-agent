@@ -8,7 +8,6 @@ con una diferencia crítica de privacidad:
 
 from __future__ import annotations
 
-import base64
 import ctypes
 import json
 import logging
@@ -17,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import winreg
 from datetime import datetime, timedelta
@@ -27,11 +27,13 @@ import psutil
 
 from jarvis.config import PROJECT_ROOT
 from jarvis.core.safety import ConfirmationGuard
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
 
 REMINDERS_FILE = PROJECT_ROOT / "data" / "reminders.json"
+_REM_LOCK = threading.RLock()
 PROTECTED_PROCESSES = {
     "system", "registry", "smss", "csrss", "wininit", "winlogon", "services",
     "lsass", "svchost", "dwm", "explorer", "audiodg", "python", "pythonw",
@@ -42,7 +44,9 @@ PROTECTED_PROCESSES = {
 # ---- 1. Volumen, silencio y brillo de pantalla ----
 
 def pc_volume_brightness(action: str, level: Optional[int] = None) -> ToolResult:
-    """Controla en <0.2s el volumen del sistema (up/down/mute/set) o el brillo de pantalla (0-100)."""
+    """Controla en <0.2s el volumen del sistema (get/up/down/mute/unmute/set) vía Core Audio o brillo (0-100)."""
+    from jarvis.tools._core_audio import adjust_master_volume, get_master_volume, set_master_mute, set_master_volume
+
     act = (action or "").strip().lower()
     user32 = ctypes.windll.user32
     VK_VOLUME_MUTE = 0xAD
@@ -51,24 +55,46 @@ def pc_volume_brightness(action: str, level: Optional[int] = None) -> ToolResult
 
     def _tap_vk(vk: int, times: int = 1) -> None:
         for _ in range(max(1, times)):
-            user32.keybd_event(vk, 0, 0, 0)
-            user32.keybd_event(vk, 0, 2, 0)
+            user32.keybd_event(vk, 0, 1, 0)  # KEYEVENTF_EXTENDEDKEY
+            user32.keybd_event(vk, 0, 3, 0)  # KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP
             time.sleep(0.015)
 
-    if act in ("mute", "silencio", "unmute"):
+    if act in ("get_volume", "get", "status", "consultar_volumen"):
+        pct, muted = get_master_volume()
+        if pct is not None:
+            return ToolResult(ok=True, output={"volume_percent": pct, "muted": bool(muted)})
+        return ToolResult(ok=False, output="No pude consultar el volumen maestro vía Core Audio.")
+    if act in ("mute", "silencio", "silenciar"):
+        if set_master_mute(True) is not None:
+            return ToolResult(ok=True, output="Audio silenciado.")
         _tap_vk(VK_VOLUME_MUTE, 1)
-        return ToolResult(ok=True, output="Silencio de audio alternado.")
+        return ToolResult(ok=True, output="Silencio de audio alternado (respaldo de teclado).")
+    if act in ("unmute", "activar_audio", "quitar_silencio"):
+        if set_master_mute(False) is not None:
+            return ToolResult(ok=True, output="Silencio desactivado.")
+        _tap_vk(VK_VOLUME_MUTE, 1)
+        return ToolResult(ok=True, output="Silencio de audio alternado (respaldo de teclado).")
     if act in ("volume_up", "up", "subir_volumen"):
-        steps = max(1, min(25, int((level or 10) // 2)))
+        delta = max(2, min(50, int(level or 10)))
+        new_pct, _muted = adjust_master_volume(+delta)
+        if new_pct is not None:
+            return ToolResult(ok=True, output=f"Volumen subido a {new_pct}% (+{delta}%).")
+        steps = max(1, min(25, delta // 2))
         _tap_vk(VK_VOLUME_UP, steps)
         return ToolResult(ok=True, output=f"Volumen subido (+{steps * 2}%).")
     if act in ("volume_down", "down", "bajar_volumen"):
-        steps = max(1, min(25, int((level or 10) // 2)))
+        delta = max(2, min(50, int(level or 10)))
+        new_pct, _muted = adjust_master_volume(-delta)
+        if new_pct is not None:
+            return ToolResult(ok=True, output=f"Volumen bajado a {new_pct}% (-{delta}%).")
+        steps = max(1, min(25, delta // 2))
         _tap_vk(VK_VOLUME_DOWN, steps)
         return ToolResult(ok=True, output=f"Volumen bajado (-{steps * 2}%).")
     if act in ("set_volume", "volume") and level is not None:
         target = max(0, min(100, int(level)))
-        # Bajar a 0 y subir exactamente target//2 pasos de 2% (fiable sin dependencias extra)
+        new_pct, _muted = set_master_volume(target)
+        if new_pct is not None:
+            return ToolResult(ok=True, output=f"Volumen ajustado exactamente al {new_pct}%.")
         _tap_vk(VK_VOLUME_DOWN, 50)
         if target > 0:
             _tap_vk(VK_VOLUME_UP, max(1, round(target / 2)))
@@ -84,7 +110,7 @@ def pc_volume_brightness(action: str, level: Optional[int] = None) -> ToolResult
             capture_output=True,
             text=True,
             timeout=6,
-            creationflags=0x08000000,
+            **hidden_subprocess_kwargs(),
         )
         if proc.returncode == 0:
             return ToolResult(ok=True, output=f"Brillo de pantalla ajustado al {val}%.")
@@ -92,7 +118,10 @@ def pc_volume_brightness(action: str, level: Optional[int] = None) -> ToolResult
             ok=False,
             output="No se pudo cambiar el brillo por WMI (común en monitores de escritorio externos sin DDC/CI).",
         )
-    return ToolResult(ok=False, output=f"Acción no reconocida: '{action}'. Usa mute, volume_up, volume_down, set_volume o set_brightness.")
+    return ToolResult(
+        ok=False,
+        output=f"Acción no reconocida: '{action}'. Usa get_volume, mute, unmute, volume_up, volume_down, set_volume o set_brightness.",
+    )
 
 
 # ---- 2. Estado de salud del PC, apps al inicio y limpieza de temporales ----
@@ -187,12 +216,13 @@ def pc_clean_temp_files(safety_guard: Optional[ConfirmationGuard] = None, min_ag
     if not candidates:
         return ToolResult(ok=True, output=f"No hay archivos temporales antiguos (>{min_age_hours} h) por limpiar.")
 
-    if safety_guard is not None:
-        ok = safety_guard.request_confirmation(
-            f"Voy a eliminar {len(candidates)} archivos temporales antiguos ({mb} MB) de tu carpeta Temp. ¿Confirmas que proceda?"
-        )
-        if not ok:
-            return ToolResult(ok=False, output=f"Limpieza temporal cancelada ({mb} MB conservados).")
+    if safety_guard is None:
+        return ToolResult(ok=False, output="Limpieza temporal bloqueada: no hay guardia de confirmación activa.")
+    ok = safety_guard.request_confirmation(
+        f"Voy a eliminar {len(candidates)} archivos temporales antiguos ({mb} MB) de tu carpeta Temp. ¿Confirmas que proceda?"
+    )
+    if not ok:
+        return ToolResult(ok=False, output=f"Limpieza temporal cancelada ({mb} MB conservados).")
 
     deleted = 0
     freed = 0
@@ -217,8 +247,8 @@ def pc_lock_or_power(action: str, safety_guard: Optional[ConfirmationGuard] = No
         return ToolResult(ok=True, output="Equipo bloqueado.")
 
     labels = {
-        "sleep": ("suspender el equipo", ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]),
-        "suspender": ("suspender el equipo", ["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"]),
+        "sleep": ("suspender el equipo", None),
+        "suspender": ("suspender el equipo", None),
         "restart": ("reiniciar Windows", ["shutdown", "/r", "/t", "5"]),
         "reiniciar": ("reiniciar Windows", ["shutdown", "/r", "/t", "5"]),
         "shutdown": ("apagar Windows", ["shutdown", "/s", "/t", "5"]),
@@ -228,10 +258,17 @@ def pc_lock_or_power(action: str, safety_guard: Optional[ConfirmationGuard] = No
         return ToolResult(ok=False, output="Acción inválida. Usa: lock, sleep, restart o shutdown.")
 
     desc, cmd = labels[act]
-    if safety_guard is not None and not safety_guard.request_confirmation(f"Voy a {desc}. ¿Confirmas que proceda?"):
+    if safety_guard is None:
+        return ToolResult(ok=False, output=f"Acción '{desc}' bloqueada: no hay guardia de confirmación activa.")
+    if not safety_guard.request_confirmation(f"Voy a {desc}. ¿Confirmas que proceda?"):
         return ToolResult(ok=False, output=f"Acción '{desc}' cancelada por el usuario.")
 
-    subprocess.Popen(cmd, creationflags=0x08000000)
+    if cmd is None:
+        # API nativa Win32 (evita que rundll32 SetSuspendState hiberne en vez de suspender)
+        ok_sleep = bool(ctypes.windll.powrprof.SetSuspendState(0, 0, 0))
+        return ToolResult(ok=ok_sleep, output=f"Ejecutando: {desc}." if ok_sleep else "No se pudo suspender el equipo.")
+
+    subprocess.Popen(cmd, **hidden_subprocess_kwargs())
     return ToolResult(ok=True, output=f"Ejecutando: {desc}.")
 
 
@@ -249,7 +286,12 @@ def _load_reminders() -> list[dict[str, Any]]:
 
 def _save_reminders(items: list[dict[str, Any]]) -> None:
     REMINDERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    REMINDERS_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = REMINDERS_FILE.with_name(f"{REMINDERS_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(items, ensure_ascii=False, indent=2))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, REMINDERS_FILE)
 
 
 def set_reminder(text: str, in_minutes: Optional[int] = None, at_time: str = "") -> ToolResult:
@@ -280,21 +322,23 @@ def set_reminder(text: str, in_minutes: Optional[int] = None, at_time: str = "")
     if due is None:
         return ToolResult(ok=False, output="Indica `in_minutes` (ej. 15) o `at_time` (ej. '18:30' o '2026-12-27 09:00').")
 
-    items = _load_reminders()
-    rid = f"rem_{int(time.time() * 1000) % 1000000}"
-    entry = {
-        "id": rid,
-        "text": msg,
-        "due_iso": due.isoformat(timespec="seconds"),
-        "fired": False,
-    }
-    items.append(entry)
-    _save_reminders(items[-100:])
+    with _REM_LOCK:
+        items = _load_reminders()
+        rid = f"rem_{int(time.time() * 1000) % 1000000}"
+        entry = {
+            "id": rid,
+            "text": msg,
+            "due_iso": due.isoformat(timespec="seconds"),
+            "fired": False,
+        }
+        items.append(entry)
+        _save_reminders(items[-100:])
     return ToolResult(ok=True, output=f"Recordatorio guardado para {due.strftime('%Y-%m-%d %H:%M')}: '{msg}' (id={rid}).")
 
 
 def list_reminders() -> ToolResult:
-    items = [r for r in _load_reminders() if not r.get("fired")]
+    with _REM_LOCK:
+        items = [r for r in _load_reminders() if not r.get("fired")]
     return ToolResult(ok=True, output={"count": len(items), "reminders": items})
 
 
@@ -302,35 +346,37 @@ def cancel_reminder(id_or_text: str) -> ToolResult:
     q = (id_or_text or "").strip().lower()
     if not q:
         return ToolResult(ok=False, output="Indica el ID o texto del recordatorio a cancelar.")
-    items = _load_reminders()
-    kept = [r for r in items if not (q == str(r.get("id", "")).lower() or q in str(r.get("text", "")).lower())]
-    removed = len(items) - len(kept)
-    if removed:
-        _save_reminders(kept)
-        return ToolResult(ok=True, output=f"Cancelados {removed} recordatorio(s).")
+    with _REM_LOCK:
+        items = _load_reminders()
+        kept = [r for r in items if not (q == str(r.get("id", "")).lower() or q in str(r.get("text", "")).lower())]
+        removed = len(items) - len(kept)
+        if removed:
+            _save_reminders(kept)
+            return ToolResult(ok=True, output=f"Cancelados {removed} recordatorio(s).")
     return ToolResult(ok=False, output=f"No encontré ningún recordatorio que coincida con '{id_or_text}'.")
 
 
 def pop_due_reminders(now: Optional[datetime] = None) -> list[dict[str, Any]]:
     """Extrae y marca como disparados los recordatorios vencidos (llamado por BackgroundScheduler)."""
     ts = now or datetime.now()
-    items = _load_reminders()
-    fired: list[dict[str, Any]] = []
-    changed = False
-    for r in items:
-        if r.get("fired"):
-            continue
-        try:
-            due = datetime.fromisoformat(str(r["due_iso"]))
-            if ts >= due:
-                r["fired"] = True
-                fired.append(r)
-                changed = True
-        except Exception:
-            continue
-    if changed:
-        _save_reminders([r for r in items if not r.get("fired")][-60:])
-    return fired
+    with _REM_LOCK:
+        items = _load_reminders()
+        fired: list[dict[str, Any]] = []
+        changed = False
+        for r in items:
+            if r.get("fired"):
+                continue
+            try:
+                due = datetime.fromisoformat(str(r["due_iso"]))
+                if ts >= due:
+                    r["fired"] = True
+                    fired.append(r)
+                    changed = True
+            except Exception:
+                continue
+        if changed:
+            _save_reminders([r for r in items if not r.get("fired")][-60:])
+        return fired
 
 
 # ---- 4. Visión privada 100% local por cámara web (sin nube, fotograma efímero) ----
@@ -342,15 +388,17 @@ def _capture_webcam_jpeg_bytes() -> tuple[Optional[bytes], str]:
         import cv2  # type: ignore
 
         cap = cv2.VideoCapture(0, cv2.CAP_DSHOW)
-        if cap.isOpened():
-            for _ in range(4):
-                cap.read()  # Estabilizar exposición automática
-            ok, frame = cap.read()
+        try:
+            if cap.isOpened():
+                for _ in range(4):
+                    cap.read()  # Estabilizar exposición automática
+                ok, frame = cap.read()
+                if ok and frame is not None:
+                    ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+                    if ok_enc:
+                        return bytes(buf.tobytes()), ""
+        finally:
             cap.release()
-            if ok and frame is not None:
-                ok_enc, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
-                if ok_enc:
-                    return bytes(buf.tobytes()), ""
     except Exception:
         pass
 
@@ -364,7 +412,7 @@ def _capture_webcam_jpeg_bytes() -> tuple[Optional[bytes], str]:
                 capture_output=True,
                 text=True,
                 timeout=5,
-                creationflags=0x08000000,
+                **hidden_subprocess_kwargs(),
             )
             stderr_txt = (dev_list.stderr or "") + (dev_list.stdout or "")
             m = re.search(r'"([^"]+)"\s*\(video\)', stderr_txt)
@@ -374,7 +422,7 @@ def _capture_webcam_jpeg_bytes() -> tuple[Optional[bytes], str]:
                     [ffmpeg_bin, "-y", "-f", "dshow", "-i", f"video={cam_name}", "-frames:v", "1", str(tmp_jpg)],
                     capture_output=True,
                     timeout=8,
-                    creationflags=0x08000000,
+                    **hidden_subprocess_kwargs(),
                 )
                 if tmp_jpg.exists() and tmp_jpg.stat().st_size > 500:
                     data = tmp_jpg.read_bytes()
@@ -416,13 +464,13 @@ def register_pc_care_tools(
     registry.register(
         ToolSpec(
             name="pc_volume_brightness",
-            description="Controla el volumen de Windows (mute, volume_up, volume_down, set_volume con level 0-100) o el brillo de pantalla (set_brightness con level 0-100).",
+            description="Consulta o controla el volumen de Windows vía Core Audio (get_volume, mute, unmute, volume_up, volume_down, set_volume con level 0-100) o brillo de pantalla (set_brightness con level 0-100).",
             parameters={
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["mute", "volume_up", "volume_down", "set_volume", "set_brightness"],
+                        "enum": ["get_volume", "mute", "unmute", "volume_up", "volume_down", "set_volume", "set_brightness"],
                     },
                     "level": {"type": "integer", "description": "Nivel 0-100 (para set_volume o set_brightness)."},
                 },

@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urljoin
 
 import httpx
 
@@ -26,6 +26,37 @@ from jarvis.tools.pc_care import list_reminders, pc_system_health
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_http_get(url: str, timeout: float = 12.0, max_bytes: int = 2 * 1024 * 1024, headers: Optional[dict[str, str]] = None) -> bytes:
+    """Descarga HTTP/HTTPS con verificación SSRF en cada salto de redirección y límite de bytes."""
+    ok_u, reason = validate_public_url(url, resolve_dns=True)
+    if not ok_u:
+        raise ValueError(f"URL bloqueada por seguridad SSRF: {reason}")
+    current = url
+    with httpx.Client(headers=headers or {"User-Agent": "Mozilla/5.0"}, timeout=timeout, follow_redirects=False) as client:
+        for _ in range(6):
+            with client.stream("GET", current) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = (resp.headers.get("location") or "").strip()
+                    if not loc:
+                        break
+                    nxt = urljoin(current, loc)
+                    ok_hop, reason_hop = validate_public_url(nxt, resolve_dns=True)
+                    if not ok_hop:
+                        raise ValueError(f"Redirección bloqueada por seguridad SSRF: {reason_hop}")
+                    current = nxt
+                    continue
+                resp.raise_for_status()
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in resp.iter_bytes():
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise ValueError(f"La respuesta excede el límite seguro de {max_bytes // 1024} KB.")
+                    chunks.append(chunk)
+                return b"".join(chunks)
+    raise ValueError("Demasiadas redirecciones HTTP.")
 
 _WMO_ES = {
     0: "despejado", 1: "mayormente despejado", 2: "parcialmente nublado", 3: "nublado",
@@ -102,9 +133,8 @@ def news_briefing(topic_or_rss_url: str = "", max_items: int = 6) -> ToolResult:
         return ToolResult(ok=False, output=f"Feed RSS bloqueado por seguridad SSRF: {reason}")
 
     try:
-        r = httpx.get(feed_url, timeout=12.0, headers={"User-Agent": "Mozilla/5.0"}, follow_redirects=True)
-        r.raise_for_status()
-        root = ET.fromstring(r.content)
+        raw_bytes = _safe_http_get(feed_url, timeout=12.0, headers={"User-Agent": "Mozilla/5.0"})
+        root = ET.fromstring(raw_bytes)
         items: list[dict[str, str]] = []
         limit = max(1, min(15, int(max_items)))
 
@@ -199,12 +229,7 @@ def calendar_ics_events(ics_source: str = "", day: str = "today", days: int = 2)
 
     try:
         if src.startswith(("http://", "https://")):
-            ok_u, reason = validate_public_url(src, resolve_dns=True)
-            if not ok_u:
-                return ToolResult(ok=False, output=f"URL de calendario bloqueada por SSRF: {reason}")
-            r = httpx.get(src, timeout=12.0, follow_redirects=True)
-            r.raise_for_status()
-            raw_ics = r.text
+            raw_ics = _safe_http_get(src, timeout=12.0).decode("utf-8", errors="replace")
         else:
             p = Path(src).expanduser()
             if not p.exists():
@@ -282,36 +307,40 @@ class LocalTelegramBridge:
 
     def stop(self) -> None:
         self._stop_ev.set()
+        t = self._thread
         self._thread = None
+        if t is not None and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=2.0)
 
     def _poll_loop(self, token: str) -> None:
         logging.getLogger("httpx").setLevel(logging.WARNING)
         base = f"https://api.telegram.org/bot{token}"
-        while not self._stop_ev.is_set():
-            try:
-                r = httpx.get(
-                    f"{base}/getUpdates",
-                    params={"offset": self._offset, "timeout": 15},
-                    timeout=22.0,
-                )
-                if r.status_code != 200:
-                    self._stop_ev.wait(5.0)
-                    continue
-                for upd in r.json().get("result") or []:
-                    self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
-                    msg = upd.get("message") or {}
-                    chat_id = str((msg.get("chat") or {}).get("id") or "")
-                    text = (msg.get("text") or "").strip()
-                    if not text or chat_id not in self.allowed_chat_ids:
-                        continue
-                    reply = redact_secrets(self.on_message(text) or "Listo.")
-                    httpx.post(
-                        f"{base}/sendMessage",
-                        json={"chat_id": chat_id, "text": reply[:3900]},
-                        timeout=12.0,
+        with httpx.Client(timeout=22.0) as client:
+            while not self._stop_ev.is_set():
+                try:
+                    r = client.get(
+                        f"{base}/getUpdates",
+                        params={"offset": self._offset, "timeout": 15},
                     )
-            except Exception:
-                self._stop_ev.wait(4.0)
+                    if r.status_code != 200:
+                        self._stop_ev.wait(5.0)
+                        continue
+                    for upd in r.json().get("result") or []:
+                        self._offset = max(self._offset, int(upd.get("update_id", 0)) + 1)
+                        msg = upd.get("message") or {}
+                        chat_id = str((msg.get("chat") or {}).get("id") or "")
+                        text = (msg.get("text") or "").strip()
+                        if not text or chat_id not in self.allowed_chat_ids:
+                            continue
+                        reply = redact_secrets(self.on_message(text) or "Listo.")
+                        client.post(
+                            f"{base}/sendMessage",
+                            json={"chat_id": chat_id, "text": reply[:3900]},
+                            timeout=12.0,
+                        )
+                except Exception as exc:
+                    logger.debug("Error en polling Telegram: %s", redact_secrets(str(exc)))
+                    self._stop_ev.wait(4.0)
 
 
 def register_local_connector_tools(

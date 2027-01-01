@@ -19,7 +19,8 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from jarvis.core.redact import is_sensitive_file, redact_secrets
+from jarvis.core.redact import build_scrubbed_env, is_sensitive_file, redact_secrets
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -34,6 +35,42 @@ _BLOCKED_CODE_PATTERNS = (
     "os.remove(",
     "shutil.rmtree(",
 )
+_BLOCKED_IMPORTS = {
+    "ctypes",
+    "winreg",
+    "subprocess",
+    "socket",
+    "http",
+    "urllib",
+    "ftplib",
+    "paramiko",
+}
+_BLOCKED_CALLS = {
+    ("os", "system"),
+    ("os", "popen"),
+    ("os", "remove"),
+    ("os", "unlink"),
+    ("shutil", "rmtree"),
+}
+
+
+def _check_sandbox_ast(tree: ast.AST) -> Optional[str]:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root_mod = alias.name.split(".", 1)[0]
+                if root_mod in _BLOCKED_IMPORTS:
+                    return f"Import bloqueado en sandbox: '{alias.name}'."
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            root_mod = node.module.split(".", 1)[0]
+            if root_mod in _BLOCKED_IMPORTS:
+                return f"Import bloqueado en sandbox: '{node.module}'."
+        elif isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Attribute) and isinstance(fn.value, ast.Name):
+                if (fn.value.id, fn.attr) in _BLOCKED_CALLS:
+                    return f"Llamada bloqueada en sandbox: '{fn.value.id}.{fn.attr}()'."
+    return None
 
 
 def run_python_sandbox(code: str, timeout_sec: int = 15) -> ToolResult:
@@ -49,9 +86,12 @@ def run_python_sandbox(code: str, timeout_sec: int = 15) -> ToolResult:
                 output=f"Bloqueado por política de seguridad local: patrón restringido '{pat}' en sandbox.",
             )
     try:
-        ast.parse(script)
+        tree = ast.parse(script)
     except SyntaxError as exc:
         return ToolResult(ok=False, output=f"Error de sintaxis en Python (línea {exc.lineno}): {exc.msg}")
+    ast_err = _check_sandbox_ast(tree)
+    if ast_err:
+        return ToolResult(ok=False, output=f"Bloqueado por política de seguridad local: {ast_err}")
 
     timeout = max(2, min(45, int(timeout_sec or 15)))
     with tempfile.NamedTemporaryFile("w", suffix=".py", encoding="utf-8", delete=False) as tf:
@@ -65,7 +105,8 @@ def run_python_sandbox(code: str, timeout_sec: int = 15) -> ToolResult:
             timeout=timeout,
             encoding="utf-8",
             errors="replace",
-            creationflags=0x08000000,
+            env=build_scrubbed_env(),
+            **hidden_subprocess_kwargs(),
         )
         stdout = redact_secrets((proc.stdout or "").strip())[:6000]
         stderr = redact_secrets((proc.stderr or "").strip())[:3000]
@@ -109,7 +150,8 @@ def apply_code_patch(
     if not old_text:
         return ToolResult(ok=False, output="`old_text` no puede estar vacío.")
 
-    content = target.read_text(encoding="utf-8", errors="replace")
+    with open(target, "r", encoding="utf-8", errors="replace", newline="") as fh:
+        content = fh.read()
     # Normalizar saltos CRLF/LF si hace falta
     use_crlf = "\r\n" in content and "\r\n" not in old_text
     needle = old_text.replace("\n", "\r\n") if use_crlf else old_text
@@ -134,7 +176,8 @@ def apply_code_patch(
                 output=f"Parche rechazado para evitar romper el archivo Python (SyntaxError línea {exc.lineno}: {exc.msg}).",
             )
 
-    target.write_text(updated, encoding="utf-8")
+    with open(target, "w", encoding="utf-8", newline="") as fh:
+        fh.write(updated)
     return ToolResult(
         ok=True,
         output={
@@ -184,7 +227,7 @@ $out | ConvertTo-Json -Compress
             timeout=5,
             encoding="utf-8",
             errors="replace",
-            creationflags=0x08000000,
+            **hidden_subprocess_kwargs(),
         )
         raw = (proc.stdout or "").strip()
         if raw.startswith("{"):
@@ -211,11 +254,10 @@ def universal_media_control(action: str = "now_playing") -> ToolResult:
     if act in vk_map:
         vk = vk_map[act]
         user32 = ctypes.windll.user32
-        user32.keybd_event(vk, 0, 0, 0)
-        user32.keybd_event(vk, 0, 2, 0)
-        time.sleep(0.18)
-        info = _query_windows_now_playing()
-        return ToolResult(ok=True, output={"action": act, "now_playing": info})
+        # KEYEVENTF_EXTENDEDKEY = 0x0001 | KEYEVENTF_KEYUP = 0x0002 (instantáneo sin lanzar PowerShell WinRT)
+        user32.keybd_event(vk, 0, 1, 0)
+        user32.keybd_event(vk, 0, 3, 0)
+        return ToolResult(ok=True, output={"action": act, "dispatched": True})
 
     if act in ("now_playing", "status", "info", "que_suena"):
         info = _query_windows_now_playing()

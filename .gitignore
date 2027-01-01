@@ -35,4 +35,14 @@ bin/
 config.yaml.gpu_bak
 data/knowledge.db
 data/schedules.json
+data/recipes.json
+data/traces.jsonl
+data/command_history.json
+data/reminders.json
+data/routines.json
+data/phone_pair*.key
+data/voice_id/
+data/.show_panel_signal
+data/.cancel_signal
+data/memory/session_summaries.json
 dist/

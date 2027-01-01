@@ -84,12 +84,13 @@ class LocalOpenAIAPIServer:
                 return False
             return verify_phone_key(supplied, port=self.port)
 
-        expected = self.studio_token or os.environ.get(self.api_key_env, "").strip()
-        if not expected:
+        env_key = os.environ.get(self.api_key_env, "").strip()
+        allowed_keys = [k for k in (self.studio_token, env_key) if k]
+        if not allowed_keys:
             return True
         if not supplied:
             return False
-        return hmac.compare_digest(supplied, expected) or verify_phone_key(supplied, port=self.port)
+        return any(hmac.compare_digest(supplied, k) for k in allowed_keys) or verify_phone_key(supplied, port=self.port)
 
     def start(self) -> tuple[bool, str]:
         if self.is_running:
@@ -112,8 +113,18 @@ class LocalOpenAIAPIServer:
                 logger.debug("API %s - %s", self.address_string(), redact_secrets(fmt % args))
 
             def _cors_headers(self) -> None:
+                from urllib.parse import urlparse
+
                 origin = (self.headers.get("Origin") or "").strip()
-                if origin in ("http://tauri.localhost", "https://tauri.localhost", "tauri://localhost") or origin.startswith("http://127.0.0.1") or origin.startswith("http://localhost"):
+                if not origin:
+                    return
+                try:
+                    parsed = urlparse(origin)
+                    host = (parsed.hostname or "").lower()
+                    scheme = (parsed.scheme or "").lower()
+                except Exception:
+                    return
+                if (scheme in ("http", "https", "tauri") and host in ("127.0.0.1", "localhost", "::1", "tauri.localhost")):
                     self.send_header("Access-Control-Allow-Origin", origin)
                     self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Phone-Key")
                     self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -222,11 +233,15 @@ class LocalOpenAIAPIServer:
                         try:
                             self.wfile.write(b": connected\n\n")
                             self.wfile.flush()
-                            while True:
+                            while not getattr(parent, "_stopping", False):
                                 try:
-                                    msg = q.get(timeout=15.0)
+                                    msg = q.get(timeout=5.0)
+                                    if msg is None:
+                                        break
                                     self.wfile.write(msg.encode("utf-8"))
                                 except Exception:
+                                    if getattr(parent, "_stopping", False):
+                                        break
                                     self.wfile.write(b": ping\n\n")
                                 self.wfile.flush()
                         except (BrokenPipeError, ConnectionResetError, OSError):
@@ -296,6 +311,12 @@ class LocalOpenAIAPIServer:
                         return
                     try:
                         length = int(self.headers.get("Content-Length") or "0")
+                    except ValueError:
+                        length = -1
+                    if length < 0 or length > 262_144:
+                        self._send_json(413, {"error": {"message": "Cuerpo demasiado grande (máx 256 KB)."}})
+                        return
+                    try:
                         body = json.loads(self.rfile.read(length).decode("utf-8") or "{}") if length > 0 else {}
                     except Exception as exc:
                         self._send_json(400, {"error": {"message": f"JSON inválido: {exc}"}})
@@ -370,7 +391,16 @@ class LocalOpenAIAPIServer:
                         for m in reversed(messages):
                             if m.get("role") == "user":
                                 c = m.get("content")
-                                user_msg = c if isinstance(c, str) else str(c)
+                                if isinstance(c, str):
+                                    user_msg = c
+                                elif isinstance(c, list):
+                                    user_msg = "\n".join(
+                                        str(p.get("text") or "")
+                                        for p in c
+                                        if isinstance(p, dict) and p.get("type") == "text"
+                                    )
+                                else:
+                                    user_msg = str(c or "")
                                 break
                         if stream:
                             self.send_response(200)
@@ -461,8 +491,10 @@ class LocalOpenAIAPIServer:
                         self._send_json(500, {"error": {"message": redact_secrets(str(exc))}})
 
         try:
+            self._stopping = False
             ThreadingHTTPServer.allow_reuse_address = True
             srv = ThreadingHTTPServer((self.host, self.port), _Handler)
+            srv.daemon_threads = True
             self._server = srv
             self._thread = threading.Thread(target=srv.serve_forever, name="JarvisLocalAPIServer", daemon=True)
             self._thread.start()
@@ -474,6 +506,7 @@ class LocalOpenAIAPIServer:
             return False, msg
 
     def stop(self) -> None:
+        self._stopping = True
         if self.studio is not None:
             try:
                 self.studio.stop()

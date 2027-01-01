@@ -177,14 +177,16 @@ def validate_public_url(url: str, resolve_dns: bool = True) -> tuple[bool, str]:
             addr_str = str(info[4][0]).split("%", 1)[0]
             try:
                 ip_obj = ipaddress.ip_address(addr_str)
+                if getattr(ip_obj, "ipv4_mapped", None) is not None:
+                    ip_obj = ip_obj.ipv4_mapped
                 if _is_forbidden_ip(ip_obj):
                     return False, f"El dominio '{host}' resuelve a una IP privada/interna bloqueada ({ip_obj})."
             except ValueError:
                 continue
     except socket.gaierror:
         return False, f"No se pudo resolver el dominio '{host}'."
-    except Exception:
-        return True, ""
+    except Exception as exc:
+        return False, f"Error validando destino DNS '{host}' (bloqueado por seguridad SSRF): {exc}"
     return True, ""
 
 
@@ -192,14 +194,19 @@ def validate_public_url(url: str, resolve_dns: bool = True) -> tuple[bool, str]:
 
 _DESTRUCTIVE_PS_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bRemove-Item\b.*\s-(?:Recurse|r)\b", re.I), "eliminar recursivamente archivos o carpetas (Remove-Item -Recurse)"),
+    (re.compile(r"\b(?:Remove-Item|ri)\b", re.I), "eliminar archivos o elementos (Remove-Item)"),
+    (re.compile(r"\bClear-Content\b|\[(?:System\.)?IO\.File\]::Delete", re.I), "borrar o vaciar archivos directamente"),
     (re.compile(r"\b(?:rm|del|erase)\s+.*(?:-rf|/s|/q)\b", re.I), "eliminar archivos/carpetas de forma masiva"),
     (re.compile(r"\b(?:rmdir|rd)\s+/s\b", re.I), "eliminar directorios completos (rmdir /s)"),
     (re.compile(r"\b(?:Format-Volume|Clear-Disk|Initialize-Disk|Remove-Partition)\b", re.I), "formatear o borrar discos/particiones"),
     (re.compile(r"\b(?:Stop-Computer|Restart-Computer|shutdown\s+/[sr])\b", re.I), "apagar o reiniciar el equipo"),
-    (re.compile(r"\breg\s+delete\b", re.I), "eliminar claves del registro de Windows"),
+    (re.compile(r"\breg\s+(?:delete|add)\b", re.I), "modificar o eliminar claves del registro de Windows"),
+    (re.compile(r"\b(?:schtasks|icacls)\b", re.I), "modificar tareas programadas o permisos ACL de Windows"),
     (re.compile(r"\b(?:bcdedit|diskpart|cipher\s+/w)\b", re.I), "modificar el arranque, particiones o borrado seguro de disco"),
     (re.compile(r"\bnet\s+user\b.*\s+/delete\b", re.I), "eliminar cuentas de usuario de Windows"),
+    (re.compile(r"\s-(?:enc|encodedcommand)\b", re.I), "ejecutar comando PowerShell codificado en Base64"),
     (re.compile(r"\b(?:iex|Invoke-Expression)\s*\(\s*(?:irm|Invoke-RestMethod|iwr|Invoke-WebRequest)\b", re.I), "descargar y ejecutar código remoto sin revisar"),
+    (re.compile(r"\b(?:iwr|Invoke-WebRequest)\b.*-OutFile\b", re.I), "descargar archivo remoto a disco (Invoke-WebRequest -OutFile)"),
     (re.compile(r"\bRemove-ItemProperty\b.*HKLM:", re.I), "modificar propiedades críticas del registro del sistema"),
     (re.compile(r"\bSet-ExecutionPolicy\b.*Unrestricted", re.I), "debilitar la política de ejecución de scripts de Windows"),
 ]

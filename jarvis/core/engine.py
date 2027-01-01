@@ -17,12 +17,83 @@ import platform
 import subprocess
 import time
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from typing import Any, Callable, Optional
 from urllib.parse import urlparse
 
 import httpx
 
 logger = logging.getLogger(__name__)
+
+
+def classify_llm_error(
+    exc: Exception,
+    *,
+    is_local: bool = True,
+    model: str = "",
+    base_url: str = "",
+) -> str:
+    """Clasifica errores de backend LLM sin llamar 'sobrecargado' a un fallo local (OpenUltron #587)."""
+    target = f"'{model}'" if model else "el modelo"
+    status_code: Optional[int] = None
+    detail = str(exc or "").strip()
+
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response is not None:
+        status_code = int(exc.response.status_code)
+        try:
+            body = exc.response.json()
+            if isinstance(body, dict):
+                err_obj = body.get("error")
+                if isinstance(err_obj, dict) and err_obj.get("message"):
+                    detail = str(err_obj["message"])
+                elif err_obj:
+                    detail = str(err_obj)
+        except Exception:
+            try:
+                raw_t = (exc.response.text or "").strip()
+                if raw_t:
+                    detail = raw_t[:220]
+            except Exception:
+                pass
+    else:
+        sc = getattr(exc, "status_code", None)
+        if isinstance(sc, int):
+            status_code = sc
+
+    low = detail.lower()
+    if isinstance(exc, (httpx.ConnectError, ConnectionRefusedError)):
+        if is_local:
+            return (
+                f"No pude conectar con el servidor de IA local ({base_url or 'Ollama'}). "
+                "Verifica que Ollama o LM Studio esté abierto."
+            )
+        return f"No pude conectar con el servidor remoto de IA ({base_url}). Revisa tu conexión o la URL."
+    if isinstance(exc, httpx.TimeoutException) or "timed out" in low or "timeout" in low:
+        return (
+            f"El modelo {target} tardó demasiado en responder (timeout). "
+            "Si estás en portátil CPU, prueba un modelo más ligero (ej. qwen3:1.7b) o reduce el contexto."
+        )
+    if status_code in (401, 403):
+        return f"Error de autenticación ({status_code}) con {target}. Revisa tu clave API en la configuración."
+    if status_code == 404 or "not found" in low or "try pulling" in low:
+        if is_local:
+            return (
+                f"El modelo local {target} no está descargado o no existe en el servidor ({base_url or 'Ollama'}). "
+                "Descárgalo en la pestaña Modelo o con 'ollama pull'."
+            )
+        return f"El modelo {target} no fue encontrado en el servidor remoto ({base_url})."
+    if status_code == 400:
+        return f"El servidor rechazó la solicitud para {target} (HTTP 400): {detail[:180]}"
+    if status_code == 429:
+        return f"Se alcanzó el límite de velocidad o cuota (HTTP 429) para {target}. Espera un momento o usa modo local."
+    if status_code is not None and status_code >= 500:
+        if is_local:
+            return (
+                f"Tu servidor local de IA ({base_url or 'Ollama'}) devolvió un fallo interno (HTTP {status_code}) "
+                f"con {target}: {detail[:180]}"
+            )
+        return f"El servidor remoto de IA está temporalmente indisponible (HTTP {status_code})."
+    return f"Fallo consultando {target}: {detail[:200] or type(exc).__name__}"
 
 
 @dataclass
@@ -100,6 +171,7 @@ def _detect_nvidia_gpu() -> tuple[bool, str, float]:
     return False, "", 0.0
 
 
+@lru_cache(maxsize=1)
 def detect_hardware_profile() -> HardwareProfile:
     """Detecta CPU/RAM/GPU NVIDIA y recomienda los parámetros óptimos para este equipo."""
     cpu_name = _get_cpu_name()
@@ -164,6 +236,17 @@ def is_local_url(base_url: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
+def _detect_b64_image_mime(b64: str) -> str:
+    head = (b64 or "").lstrip()[:16]
+    if head.startswith("iVBORw0KGgo"):
+        return "image/png"
+    if head.startswith("R0lGOD"):
+        return "image/gif"
+    if head.startswith("UklGR"):
+        return "image/webp"
+    return "image/jpeg"
+
+
 def _convert_messages_to_openai(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Convierte mensajes estilo Ollama (images base64, tool_calls) al esquema OpenAI /v1/chat/completions."""
     converted: list[dict[str, Any]] = []
@@ -184,10 +267,11 @@ def _convert_messages_to_openai(messages: list[dict[str, Any]]) -> list[dict[str
         if imgs and role == "user":
             parts: list[dict[str, Any]] = [{"type": "text", "text": str(m.get("content") or "")}]
             for b64 in imgs:
+                mime = _detect_b64_image_mime(str(b64))
                 parts.append(
                     {
                         "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                        "image_url": {"url": f"data:{mime};base64,{b64}"},
                     }
                 )
             msg["content"] = parts
@@ -275,13 +359,15 @@ class OpenAICompatClient:
         max_tokens: int = 1024,
         on_token: Optional[Callable[[str], None]] = None,
         cancel_event: Optional[Any] = None,
+        model_override: Optional[str] = None,
     ) -> dict[str, Any]:
         """Ejecuta /v1/chat/completions (con streaming SSE si se pasa on_token)."""
-        if not self.is_configured:
+        eff_model = (model_override or self.model).strip()
+        if not self.base_url or not eff_model:
             raise RuntimeError("Backend OpenAI-compatible no configurado (falta URL o modelo).")
 
         payload: dict[str, Any] = {
-            "model": self.model,
+            "model": eff_model,
             "messages": _convert_messages_to_openai(messages),
             "temperature": temperature,
             "max_tokens": max_tokens,
@@ -315,6 +401,7 @@ class OpenAICompatClient:
         tc_acc: dict[int, dict[str, Any]] = {}
         prompt_tokens = 0
         completion_tokens = 0
+        chunk_count = 0
 
         with httpx.stream("POST", url, headers=self._headers(), json=payload, timeout=self._http_timeout()) as resp:
             resp.raise_for_status()
@@ -344,7 +431,7 @@ class OpenAICompatClient:
                 c_tok = delta.get("content") or ""
                 if c_tok:
                     content_parts.append(c_tok)
-                    completion_tokens += 1
+                    chunk_count += 1
                     try:
                         on_token(c_tok)
                     except Exception:
@@ -365,6 +452,6 @@ class OpenAICompatClient:
             "thinking": "".join(think_parts).strip(),
             "tool_calls": [tc_acc[k] for k in sorted(tc_acc)],
             "prompt_tokens": prompt_tokens,
-            "completion_tokens": completion_tokens,
+            "completion_tokens": completion_tokens or chunk_count,
             "latency_ms": (time.monotonic() - t0) * 1000.0,
         }

@@ -7,7 +7,7 @@ from logging.handlers import RotatingFileHandler
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from jarvis.config import PROJECT_ROOT, JarvisConfig, load_config
 from jarvis.core.agent import JarvisAgent
@@ -36,6 +36,7 @@ from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.spotify import register_spotify_tools
 from jarvis.tools.system_power import register_system_power_tools
 from jarvis.tools.web_access import register_web_and_search_tools
+from jarvis.tools.watchers import BackgroundWatcherManager, register_watcher_tools
 from jarvis.tools.windows_apps import register_windows_tools
 from jarvis.ui.hotkeys import GlobalHotkeyManager, emit_global_cancel_signal
 from jarvis.ui.tray import JarvisTray
@@ -54,7 +55,12 @@ def setup_logging(config: JarvisConfig, verbose_console: bool = False) -> Path:
     level = getattr(logging, config.logging.level.upper(), logging.INFO)
     root = logging.getLogger()
     root.setLevel(level)
-    root.handlers.clear()
+    for old_h in list(root.handlers):
+        root.removeHandler(old_h)
+        try:
+            old_h.close()
+        except Exception:
+            pass
 
     fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     fh = RotatingFileHandler(
@@ -92,6 +98,8 @@ class JarvisApplication:
         self.api_server: Optional[LocalOpenAIAPIServer] = None
         self.telegram_bridge: Optional[LocalTelegramBridge] = None
         self.echo_filter = EchoFilter(window_seconds=22.0)
+        self._tts_announce_lock = threading.Lock()
+        self.watchers = BackgroundWatcherManager(on_notify=self._on_watcher_notify)
         self.scheduler = BackgroundScheduler(on_execute=self._run_scheduled_task, poll_seconds=15.0)
         self.pilot_monitor = PilotSafetyMonitor(on_stop=lambda reason: self.cancel_current_operation())
         set_global_pilot_monitor(self.pilot_monitor)
@@ -132,6 +140,7 @@ class JarvisApplication:
             get_home_city=lambda: self.config.connectors.home_city,
             get_ics_source=lambda: self.config.connectors.calendar_ics,
         )
+        register_watcher_tools(self.registry, self.watchers)
         register_skill_tools(self.registry, self.skills)
         self.mcp = MCPBridge(config=config.mcp)
         register_mcp_meta_tools(self.registry, self.mcp)
@@ -199,16 +208,26 @@ class JarvisApplication:
                 return
             self._config_mtime = mtime
             fresh = load_config(self.config_path)
+            prev_tts = self.config.voice.tts
+            prev_out = self.config.voice.output_device
             self.config = fresh
             self.agent.config = fresh
             self.llm.config = fresh.llm
             self.llm.engine_config = fresh.engine
+            self.llm.reload_client()
+            self.safety.config = fresh.safety
+            if hasattr(self, "skills") and self.skills is not None:
+                self.skills.config = fresh.skills
+            if hasattr(self, "knowledge_base") and self.knowledge_base is not None:
+                self.knowledge_base.ollama_base_url = fresh.llm.base_url
             if self.stt is not None:
+                self.stt.config = fresh.voice.stt
                 self.stt.assistant_name = fresh.identity.name
             if self.tts is not None:
                 self.tts.config = fresh.voice.tts
                 self.tts.output_device = fresh.voice.output_device
-                self.tts.reset_engine()
+                if fresh.voice.tts != prev_tts or fresh.voice.output_device != prev_out:
+                    self.tts.reset_engine()
             if self.wake is not None:
                 self.wake.voice_config = fresh.voice
                 self.wake.cfg = fresh.voice.wake_word
@@ -296,8 +315,77 @@ class JarvisApplication:
         except Exception as exc:
             return ToolResult(ok=False, output=f"No pude consultar nvidia-smi: {exc}")
 
+    def release_all_vram(self) -> dict[str, str]:
+        """Libera toda la VRAM/RAM de modelos activos (Ollama, RVC v2, TTS, Whisper STT)."""
+        import gc
+
+        status: dict[str, str] = {}
+        try:
+            self.llm.unload_all_models()
+            status["ollama"] = "ok"
+        except Exception as exc:
+            status["ollama"] = f"error: {exc}"
+        try:
+            from jarvis.voice.rvc_engine import RVC_ENGINE
+
+            RVC_ENGINE.unload()
+            status["rvc"] = "ok"
+        except Exception as exc:
+            status["rvc"] = f"error: {exc}"
+        if self.tts is not None:
+            try:
+                self.tts.unload()
+                status["tts"] = "ok"
+            except Exception as exc:
+                status["tts"] = f"error: {exc}"
+        if self.stt is not None:
+            try:
+                self.stt.unload()
+                status["stt"] = "ok"
+            except Exception as exc:
+                status["stt"] = f"error: {exc}"
+        gc.collect()
+        try:
+            import sys
+
+            torch = sys.modules.get("torch")
+            if torch is not None and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+        logger.info("Liberación total de VRAM/RAM completada: %s", status)
+        return status
+
     def _release_vram_now(self) -> None:
-        threading.Thread(target=self.llm.unload_vram, name="JarvisUnloadVRAM", daemon=True).start()
+        threading.Thread(target=self.release_all_vram, name="JarvisUnloadVRAM", daemon=True).start()
+
+    def _on_watcher_notify(self, msg: str) -> None:
+        """Anuncia de forma serializada el aviso de un observador en segundo plano."""
+        logger.info("Watcher: %s", msg)
+        self._emit_voice_transcript("bot", f"🔔 {msg}")
+        if self.tts is None or getattr(self.config.ui, "silent_mode", False) or self.state.is_paused:
+            return
+
+        def _speak() -> None:
+            with self._tts_announce_lock:
+                if self.tts is None or getattr(self.config.ui, "silent_mode", False) or self.state.is_paused:
+                    return
+                if self.config.voice.wake_word.play_chimes:
+                    play_chime("confirm", output_device=self.config.voice.output_device, volume=self.config.voice.wake_word.chime_volume)
+                self.echo_filter.remember_said(msg)
+                self.tts.speak(msg)
+
+        threading.Thread(target=_speak, name="JarvisWatcherTTS", daemon=True).start()
+
+    def _reminders_only_loop(self) -> None:
+        """Sondea recordatorios locales aunque el programador de tareas cron esté desactivado."""
+        while not self.state.should_stop:
+            try:
+                self._check_due_reminders()
+            except Exception as exc:
+                logger.debug("Error verificando recordatorios locales: %s", exc)
+            if self.state.stop_event.wait(15.0):
+                break
 
     def _check_tool_capability(self, tool_name: str) -> tuple[bool, str]:
         """Verifica la matriz de permisos configurada por el usuario antes de ejecutar cada herramienta."""
@@ -320,6 +408,8 @@ class JarvisApplication:
             return False, "Permiso desactivado por el usuario: cámara web (`allow_webcam=false`)."
         if tool_name in ("weather_forecast", "news_briefing", "calendar_ics_events", "morning_brief") and not caps.allow_connectors:
             return False, "Permiso desactivado por el usuario: conectores externos (`allow_connectors=false`)."
+        if tool_name.startswith("mcp_") and not getattr(caps, "allow_mcp", True):
+            return False, "Permiso desactivado por el usuario: servidores MCP (`allow_mcp=false`)."
 
         # Activar el monitor físico Esc×2 / movimiento de ratón durante pasos Pilot
         if tool_name.startswith("desktop_"):
@@ -381,17 +471,27 @@ class JarvisApplication:
             target = act.split(":", 1)[1].strip().lower()
             for r in load_routines():
                 if r.id.lower() == target or r.name.lower() == target:
-                    execute_routine(r, self.registry, self.state, lambda _k, _p: None)
+                    if getattr(task, "approval_mode", "restricted") != "trusted":
+                        with self.safety.proactive_context():
+                            execute_routine(r, self.registry, self.state, lambda _k, _p: None)
+                    else:
+                        execute_routine(r, self.registry, self.state, lambda _k, _p: None)
                     return
             logger.warning("Rutina programada no encontrada: %s", target)
             return
         if act.startswith("prompt:"):
             prompt_txt = act.split(":", 1)[1].strip()
             if prompt_txt:
-                reply = self.agent.run(prompt_txt)
+                if getattr(task, "approval_mode", "restricted") != "trusted":
+                    with self.safety.proactive_context():
+                        reply = self.agent.run(prompt_txt)
+                else:
+                    reply = self.agent.run(prompt_txt)
                 logger.info("Respuesta de tarea programada '%s': %s", task.name, reply[:200])
                 if self.tts is not None and not getattr(self.config.ui, "silent_mode", False) and reply:
-                    self.tts.speak(reply)
+                    self.echo_filter.remember_said(reply)
+                    with self._tts_announce_lock:
+                        self.tts.speak(reply)
 
     def start_api_server(self) -> tuple[bool, str]:
         cfg = self.config.api_server
@@ -448,7 +548,9 @@ class JarvisApplication:
 
     def _voice_confirm(self, summary: str) -> bool:
         """Protocolo de confirmación verbal obligatorio antes de acciones irreversibles."""
-        assert self.tts is not None and self.stt is not None
+        if self.tts is None or self.stt is None:
+            logger.warning("Confirmación por voz solicitada sin pila TTS/STT lista; se cancela por seguridad.")
+            return False
         self.state.set_state(AgentState.CONFIRMING, "Esperando confirmación verbal...")
         chime_vol = self.config.voice.wake_word.chime_volume
 
@@ -468,6 +570,7 @@ class JarvisApplication:
                 silence_duration_sec=1.0,
                 max_duration_sec=min(8.0, self.config.safety.confirmation_timeout_sec),
                 initial_wait_sec=min(8.0, self.config.safety.confirmation_timeout_sec),
+                stop_event=self.state.stop_event,
             )
             if self.config.voice.wake_word.play_chimes:
                 play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
@@ -514,19 +617,16 @@ class JarvisApplication:
         except Exception:
             pass
         if audio_like:
-            logger.warning("Detectado fallo de dispositivo de audio (%s); reinicializando PortAudio automáticamente...", err)
+            logger.warning("Detectado fallo de dispositivo de audio (%s); verificando dispositivos...", err)
             try:
                 import sounddevice as sd
 
-                sd._terminate()
-                sd._initialize()
-            except Exception as exc_sd:
-                logger.warning("No se pudo reinicializar PortAudio: %s", exc_sd)
-            # Verificar si el dispositivo configurado desapareció (ej. audífonos Bluetooth desconectados)
-            try:
-                import sounddevice as sd
-
-                devs = sd.query_devices()
+                try:
+                    devs = sd.query_devices()
+                except Exception:
+                    sd._terminate()
+                    sd._initialize()
+                    devs = sd.query_devices()
                 n_devs = len(devs)
                 if self.config.voice.input_device is not None and (
                     self.config.voice.input_device < 0 or self.config.voice.input_device >= n_devs
@@ -538,8 +638,12 @@ class JarvisApplication:
                 ):
                     logger.warning("Salida [%s] desconectada; usando predeterminada del sistema.", self.config.voice.output_device)
                     self.config.voice.output_device = None
-            except Exception:
-                pass
+                if self.tts is not None:
+                    self.tts.output_device = self.config.voice.output_device
+                if self._heartbeat is not None:
+                    self._heartbeat.output_device = self.config.voice.output_device
+            except Exception as exc_sd:
+                logger.warning("No se pudo recuperar PortAudio: %s", exc_sd)
 
     def announce_phone_notification(self, sender: str, app_name: str, text: str) -> None:
         """Lee en voz alta una notificación entrante del teléfono (OpenUltron #447) respetando silencio/pausa."""
@@ -560,18 +664,22 @@ class JarvisApplication:
         outer_err_count = 0
         while not self.state.should_stop:
             try:
-                self.state.set_state(AgentState.STARTING, "Verificando Ollama...")
-                retry_n = 0
-                while not self.llm.ensure_server_running(wait_seconds=12.0):
-                    if self.state.should_stop:
-                        return
-                    retry_n += 1
-                    self.state.set_state(
-                        AgentState.ERROR,
-                        f"Esperando Ollama (reintento {retry_n})...",
-                    )
-                    logger.warning("Ollama aún no responde (reintento %d); reintentando en 4s...", retry_n)
-                    time.sleep(4.0)
+                engine_mode = getattr(getattr(self.config, "engine", None), "mode", "ollama")
+                if engine_mode != "openai_compat":
+                    self.state.set_state(AgentState.STARTING, "Verificando Ollama...")
+                    retry_n = 0
+                    while not self.llm.ensure_server_running(wait_seconds=12.0):
+                        if self.state.should_stop:
+                            return
+                        retry_n += 1
+                        self.state.set_state(
+                            AgentState.ERROR,
+                            f"Esperando Ollama (reintento {retry_n})...",
+                        )
+                        logger.warning("Ollama aún no responde (reintento %d); reintentando en 4s...", retry_n)
+                        time.sleep(4.0)
+                else:
+                    self.state.set_state(AgentState.STARTING, "Usando backend compatible con OpenAI...")
 
                 # Precalentar solo si warmup_on_start está activo (false por defecto para dejar 0 MB VRAM en juegos)
                 warmup_thread = None
@@ -622,6 +730,7 @@ class JarvisApplication:
                                 silence_duration_sec=self.config.voice.wake_word.silence_duration_sec,
                                 max_duration_sec=self.config.voice.wake_word.max_command_sec,
                                 initial_wait_sec=6.0,
+                                stop_event=self.state.stop_event,
                             )
                             if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                                 play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
@@ -717,7 +826,7 @@ class JarvisApplication:
 
                         if self._pending_vram_unload:
                             self._pending_vram_unload = False
-                            self.llm.unload_vram()
+                            self.release_all_vram()
 
                         if (
                             reply
@@ -737,6 +846,7 @@ class JarvisApplication:
                                 silence_duration_sec=min(1.4, self.config.voice.wake_word.silence_duration_sec),
                                 max_duration_sec=self.config.voice.wake_word.max_command_sec,
                                 initial_wait_sec=fw_sec,
+                                stop_event=self.state.stop_event,
                             )
                             if follow_audio.size > 0 and not self.state.is_paused:
                                 sp_cfg_fw = getattr(self.config.voice, "speaker_id", None)
@@ -812,14 +922,16 @@ class JarvisApplication:
         from jarvis.config import PROJECT_ROOT
 
         try:
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             vbs = PROJECT_ROOT / "start_jarvis_chat.vbs"
             if vbs.exists():
-                subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT))
+                subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT), **hidden_subprocess_kwargs())
             else:
                 exe = sys.executable.replace("python.exe", "pythonw.exe")
                 if not exe.lower().endswith("pythonw.exe"):
                     exe = sys.executable
-                subprocess.Popen([exe, str(PROJECT_ROOT / "run_jarvis.py"), "--chat"], cwd=str(PROJECT_ROOT))
+                subprocess.Popen([exe, str(PROJECT_ROOT / "run_jarvis.py"), "--chat"], cwd=str(PROJECT_ROOT), **hidden_subprocess_kwargs())
         except Exception as exc:
             logger.warning("No se pudo abrir el panel de control vía atajo: %s", exc)
 
@@ -827,6 +939,8 @@ class JarvisApplication:
         self.state.request_stop()
         if hasattr(self, "pilot_monitor") and self.pilot_monitor is not None:
             self.pilot_monitor.stop()
+        if hasattr(self, "watchers") and self.watchers is not None:
+            self.watchers.stop()
         if hasattr(self, "scheduler") and self.scheduler is not None:
             self.scheduler.stop()
         self.stop_telegram_bridge()
@@ -836,6 +950,8 @@ class JarvisApplication:
         self._heartbeat.stop()
         if self.tts:
             self.tts.stop()
+        if self._voice_thread is not None and self._voice_thread.is_alive() and self._voice_thread is not threading.current_thread():
+            self._voice_thread.join(timeout=2.5)
         if hasattr(self, "mcp") and self.mcp is not None:
             self.mcp.close()
         self.browser.close()
@@ -848,9 +964,12 @@ class JarvisApplication:
     def run_voice_tray(self, use_tray: bool = True) -> None:
         log_path = setup_logging(self.config, verbose_console=not use_tray)
         self.pilot_monitor.start()
+        self.watchers.start()
         self.scheduler.extra_tick = self._check_due_reminders  # type: ignore[attr-defined]
         if getattr(self.config, "scheduler", None) and self.config.scheduler.enabled:
             self.scheduler.start()
+        else:
+            threading.Thread(target=self._reminders_only_loop, name="JarvisRemindersLoop", daemon=True).start()
         if getattr(self.config, "api_server", None) and self.config.api_server.enabled:
             self.start_api_server()
         if getattr(self.config, "connectors", None) and self.config.connectors.telegram_enabled:
@@ -935,9 +1054,12 @@ class JarvisApplication:
         win = JarvisChatWindow(app=self, config_path=config_path, unified_mode=True)
 
         self.pilot_monitor.start()
+        self.watchers.start()
         self.scheduler.extra_tick = self._check_due_reminders  # type: ignore[attr-defined]
         if getattr(self.config, "scheduler", None) and self.config.scheduler.enabled:
             self.scheduler.start()
+        else:
+            threading.Thread(target=self._reminders_only_loop, name="JarvisRemindersLoop", daemon=True).start()
         if getattr(self.config, "api_server", None) and self.config.api_server.enabled:
             self.start_api_server()
         if getattr(self.config, "connectors", None) and self.config.connectors.telegram_enabled:

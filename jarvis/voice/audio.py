@@ -15,11 +15,18 @@ from jarvis.ui.audio_reactive import AUDIO_BUS
 
 logger = logging.getLogger(__name__)
 
+# Lock compartido entre play_chime() y LocalTTS._play_pcm24k() para evitar colisiones en PortAudio
+PLAYBACK_LOCK = threading.RLock()
+
 
 def list_audio_devices() -> dict[str, list[dict]]:
     """Lista los dispositivos de entrada y salida de audio disponibles en Windows."""
-    devices = sd.query_devices()
-    default_in, default_out = sd.default.device
+    try:
+        devices = sd.query_devices()
+        default_in, default_out = sd.default.device
+    except Exception as exc:
+        logger.debug("No se pudieron consultar los dispositivos de audio: %s", exc)
+        return {"inputs": [], "outputs": []}
     inputs = []
     outputs = []
     for idx, dev in enumerate(devices):
@@ -88,9 +95,12 @@ def play_chime(kind: str = "wake", output_device: Optional[int] = None, volume: 
         chunks.append(np.zeros(int(sr * 0.05), dtype=np.float32))
 
         audio = np.concatenate(chunks)
-        AUDIO_BUS.schedule_playback_envelope(audio, sr, source="chime")
-        sd.play(audio, samplerate=sr, device=output_device, blocking=True)
-        AUDIO_BUS.clear_playback()
+        with PLAYBACK_LOCK:
+            AUDIO_BUS.schedule_playback_envelope(audio, sr, source="chime")
+            try:
+                sd.play(audio, samplerate=sr, device=output_device, blocking=True)
+            finally:
+                AUDIO_BUS.clear_playback()
     except Exception as exc:
         logger.debug("No se pudo reproducir tono %s: %s", kind, exc)
 
@@ -157,22 +167,24 @@ class ThinkingHeartbeat:
             + _synth_ping(0.28 / self.speed, 134.0, 96.0, 0.72 / self.speed, amp=0.44)
             + _synth_ping(0.62 / self.speed, 198.0, 146.0, 0.55 / self.speed, amp=0.22)
         )
-        # Cama sub-armónica muy sutil de fondo para dar sensación de "IA procesando"
-        sub_bed = 0.08 * np.sin(2.0 * np.pi * 78.0 * t) * (0.6 + 0.4 * np.sin(2.0 * np.pi * (t / cycle_sec)))
+        # Cama sub-armónica muy sutil ajustada a un número entero de ciclos (evita salto de fase en el bucle)
+        sub_hz = round(78.0 * cycle_sec) / cycle_sec
+        sub_bed = 0.08 * np.sin(2.0 * np.pi * sub_hz * t) * (0.6 + 0.4 * np.sin(2.0 * np.pi * (t / cycle_sec)))
         buf = buf + sub_bed.astype(np.float32)
 
-        # Normalización suave + volumen del usuario (sin clipping)
+        # Normalización suave (el volumen se aplica dinámicamente en _loop para responder en vivo)
         peak = float(np.max(np.abs(buf)))
         if peak > 1e-5:
             buf = buf * (0.72 / peak)
 
-        # Micro-crossfade de cierre para bucle 100% continuo
+        # Micro-crossfade de cierre truncando la cola superpuesta (elimina doble eco de 40 ms)
         xf = min(int(sr * 0.04), n_total // 8)
-        if xf > 0:
+        if xf > 0 and n_total > xf * 2:
             ramp = np.linspace(0.0, 1.0, xf, dtype=np.float32)
             buf[:xf] = buf[:xf] * ramp + buf[-xf:] * (1.0 - ramp)
+            buf = buf[:-xf]
 
-        return (buf * self.volume).astype(np.float32)
+        return buf.astype(np.float32)
 
     @property
     def is_running(self) -> bool:
@@ -218,9 +230,19 @@ class ThinkingHeartbeat:
                     if written < fade_samples:
                         ramp = np.clip((np.arange(len(chunk)) + written) / float(fade_samples), 0.0, 1.0).astype(np.float32)
                         chunk *= ramp
+                    # Aplicar volumen en vivo (sin necesidad de recrear el buffer)
+                    chunk = chunk * max(0.05, min(0.95, float(self.volume)))
                     written += len(chunk)
                     AUDIO_BUS.feed_live_chunk(chunk, sr, source="heartbeat")
                     stream.write(chunk.reshape(-1, 1))
+                # Fade-out de 25 ms al detener para eliminar el clic/pop abrupto
+                fo = min(int(sr * 0.025), block)
+                if fo > 0:
+                    tail = buf[idx : idx + fo]
+                    if len(tail) < fo:
+                        tail = np.concatenate([tail, buf[: fo - len(tail)]])
+                    tail = (tail * max(0.05, min(0.95, float(self.volume))) * np.linspace(1.0, 0.0, fo, dtype=np.float32)).astype(np.float32)
+                    stream.write(tail.reshape(-1, 1))
         except Exception as exc:
             logger.debug("Heartbeat de pensamiento no disponible: %s", exc)
 
@@ -245,9 +267,8 @@ def record_command(
     def _cb(indata, frames, time_info, status):
         if status:
             logger.debug("Audio input status: %s", status)
-        blk = indata[:, 0].copy()
-        AUDIO_BUS.feed_live_chunk(blk, sample_rate, source="mic")
-        audio_q.put(blk)
+        # No ejecutar FFT ni IPC de SharedMemory dentro del hilo RT de PortAudio
+        audio_q.put(indata[:, 0].copy())
 
     collected: list[np.ndarray] = []
     pre_roll: list[np.ndarray] = []
@@ -257,8 +278,8 @@ def record_command(
     speech_frames_count = 0
     silence_frames = 0
     silence_frames_needed = max(1, int(silence_duration_sec * 1000 / frame_ms))
-    # Fin temprano inteligente estilo OpenUltron: frases cortas y claras ("¿qué hora es?", "pausa") terminan tras ~1.05s de silencio en vez de esperar 2.2s completos
-    fast_end_frames = max(10, min(silence_frames_needed, int(1050 / frame_ms)))
+    # Fin temprano inteligente estilo OpenUltron: frases cortas y claras terminan antes sin superar silence_frames_needed
+    fast_end_frames = min(silence_frames_needed, max(10, int(1050 / frame_ms)))
     start_time = time.monotonic()
 
     with sd.InputStream(
@@ -284,6 +305,7 @@ def record_command(
             except queue.Empty:
                 continue
 
+            AUDIO_BUS.feed_live_chunk(frame, sample_rate, source="mic")
             rms = compute_rms(frame)
             if not speech_started:
                 pre_roll.append(frame)

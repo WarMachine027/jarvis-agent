@@ -159,6 +159,7 @@ class StreamingSentenceSpeaker:
             with self._lock:
                 self._had_tool_in_turn = True
                 self._buf = ""
+                self._spoken_after_tool = False
             return
         if kind == "stream_start":
             with self._lock:
@@ -170,30 +171,41 @@ class StreamingSentenceSpeaker:
         if not tok or self._cancelled():
             return
         with self._lock:
-            # En modelos pequeños, si ya narró una palabra clave de herramienta no la hablamos aún
             self._buf += tok
+            search_pos = 0
             while True:
-                m = self._SENT_END_RE.search(self._buf)
+                m = self._SENT_END_RE.search(self._buf, search_pos)
                 if not m:
                     break
                 cut = m.end()
                 cand = self._buf[:cut].strip()
-                # No cortar en números decimales ("1.5") ni abreviaturas ("ej.", "Sr.") ni frases ultra-cortas
-                if len(cand) < self.min_chars or self._ABBREV_END_RE.search(cand) or cand.lower().startswith("{") or "tool_calls" in cand.lower():
-                    break
+                # Avanzar cursor (no abortar con break) si es frase corta ("Hola.") o abreviatura ("Sr.")
+                if (
+                    len(cand) < self.min_chars
+                    or self._ABBREV_END_RE.search(cand)
+                    or cand.lower().startswith("{")
+                    or "tool_calls" in cand.lower()
+                ):
+                    search_pos = cut
+                    continue
                 self._buf = self._buf[cut:]
+                search_pos = 0
+                if getattr(self, "_had_tool_in_turn", False):
+                    self._spoken_after_tool = True
                 self._enqueue(cand)
 
     def finish(self, final_reply: str = "", timeout_sec: float = 45.0) -> bool:
-        """Encola cualquier resto pendiente y espera a que termine el audio. Retorna True si ya habló algo."""
+        """Encola cualquier resto pendiente y espera a que termine el audio. Retorna True si ya habló la respuesta final."""
         if self._cancelled():
             self.abort()
             return self._enqueued_count > 0
         with self._lock:
             rem = self._buf.strip()
             self._buf = ""
+            if getattr(self, "_had_tool_in_turn", False) and not getattr(self, "_spoken_after_tool", False):
+                # Solo hubo prosa antes de las herramientas; dejar que app.py hable final_reply completo
+                return False
             if self._enqueued_count == 0:
-                # Nada se envió aún a la cola -> dejar que app.py hable final_reply completo (evita doble voz o recorte)
                 return False
             if rem and not rem.startswith("{") and "tool_calls" not in rem.lower():
                 self._enqueue(rem)
@@ -210,6 +222,10 @@ class StreamingSentenceSpeaker:
                 self._q.get_nowait()
             except Exception:
                 break
+        try:
+            self.tts.stop()
+        except Exception:
+            pass
         if self._worker is not None:
             self._q.put(None)
 
@@ -244,9 +260,15 @@ def clean_text_for_speech(text: str) -> str:
 
 
 def split_sentences(text: str) -> list[str]:
-    """Divide un texto en frases cortas para hablar con baja latencia."""
-    parts = re.split(r"(?<=[.!?])\s+", text)
-    result = [p.strip() for p in parts if p.strip()]
+    """Divide un texto en frases cortas sin cortar siglas ('E.D.I.T.H.') ni abreviaturas ('Sr.', 'Dr.')."""
+    protected = re.sub(
+        r"\b((?:[A-Za-z]\.){2,}|Sr\.|Sra\.|Dr\.|Dra\.|Ing\.|Lic\.|Prof\.|ej\.|etc\.|vs\.|p\.ej\.)",
+        lambda m: m.group(0).replace(".", "\u0001"),
+        text,
+        flags=re.IGNORECASE,
+    )
+    parts = re.split(r"(?<=[.!?])\s+", protected)
+    result = [p.replace("\u0001", ".").strip() for p in parts if p.strip()]
     return result or ([text] if text else [])
 
 
@@ -281,17 +303,26 @@ def _decode_compressed_audio_to_pcm24k(audio_file: str | Path) -> np.ndarray:
     """Decodifica MP3/WAV/OGG a PCM float32 mono 24 kHz en [-1, 1] usando PyAV."""
     import av
 
-    container = av.open(str(audio_file))
-    stream = container.streams.audio[0]
-    resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
-    chunks = []
-    for frame in container.decode(stream):
-        for rf in resampler.resample(frame):
-            chunks.append(rf.to_ndarray().reshape(-1))
-    container.close()
+    with av.open(str(audio_file)) as container:
+        stream = container.streams.audio[0]
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=24000)
+        chunks = []
+        for frame in container.decode(stream):
+            for rf in resampler.resample(frame):
+                chunks.append(rf.to_ndarray().reshape(-1))
     if not chunks:
         return np.zeros(0, dtype=np.float32)
     return np.concatenate(chunks).astype(np.float32) / 32768.0
+
+
+def _run_coro_sync(coro):
+    """Ejecuta una corrutina asyncio incluso si el hilo actual ya tiene un loop activo."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
 
 
 class LocalTTS:
@@ -490,9 +521,11 @@ class LocalTTS:
                 cache_key = str(cp_path)
                 p_voice = self._donor_piper_cache.get(cache_key)
                 if p_voice is None:
+                    if len(self._donor_piper_cache) >= 3:
+                        self._donor_piper_cache.clear()
                     p_voice = PiperVoice.load(
                         str(cp_path),
-                        config_path=str(c_path if c_path.exists() else self.config_path),
+                        config_path=str(c_path) if c_path.exists() else None,
                         espeak_data_dir=_ensure_ascii_espeak_dir(ESPEAK_DATA_DIR, "piper-espeak-ng-data"),
                     )
                     self._donor_piper_cache[cache_key] = p_voice
@@ -505,7 +538,7 @@ class LocalTTS:
                     chunks.append(np.frombuffer(ch.audio_int16_bytes, dtype=np.int16))
                 if chunks:
                     raw_f32 = np.concatenate(chunks).astype(np.float32) / 32768.0
-                    pcm = self._apply_fx_and_gain(raw_f32, sr, "char_cortana", rvc_native=True)
+                    pcm = self._apply_fx_and_gain(raw_f32, sr, "char_cortana", rvc_native=False)
                     return pcm, sr
                 return np.zeros(0, dtype=np.int16), sr
 
@@ -626,10 +659,11 @@ class LocalTTS:
         if desired == "kokoro" and self.kokoro_model_path.exists() and self.kokoro_voices_path.exists():
             try:
                 import espeakng_loader
+                import onnxruntime as ort
                 from kokoro_onnx import EspeakConfig, Kokoro
 
                 logger.info(
-                    "Cargando motor neural Kokoro ONNX (CPU): %s (voz=%s)",
+                    "Cargando motor neural Kokoro ONNX (CPU puro, 0 MB VRAM): %s (voz=%s)",
                     self.kokoro_model_path.name,
                     self.config.kokoro_voice,
                 )
@@ -637,13 +671,20 @@ class LocalTTS:
                     lib_path=str(espeakng_loader.get_library_path()),
                     data_path=_ensure_ascii_espeak_dir(espeakng_loader.get_data_path(), "kokoro-espeak-ng-data"),
                 )
-                self._kokoro = _attach_warm_espeak_cache(
-                    Kokoro(
+                ort_sess = ort.InferenceSession(str(self.kokoro_model_path), providers=["CPUExecutionProvider"])
+                if hasattr(Kokoro, "from_session"):
+                    kokoro_inst = Kokoro.from_session(
+                        ort_sess,
+                        str(self.kokoro_voices_path),
+                        espeak_config=espeak_cfg,
+                    )
+                else:
+                    kokoro_inst = Kokoro(
                         str(self.kokoro_model_path),
                         str(self.kokoro_voices_path),
                         espeak_config=espeak_cfg,
                     )
-                )
+                self._kokoro = _attach_warm_espeak_cache(kokoro_inst)
                 self._active_engine = "kokoro"
                 return
             except Exception as exc:
@@ -686,17 +727,14 @@ class LocalTTS:
                 self.last_fallback_reason = f"⚠ RVC '{rvc_key}' falló ({type(exc).__name__}: {exc}); usando respaldo."
                 logger.warning("Fallo en conversión RVC '%s' (%s); usando respaldo offline.", rvc_key, exc, exc_info=True)
 
-        # Si el usuario tiene seleccionado un personaje icónico (`char_*`) en modo kokoro y su modelo RVC v2 real está instalado,
-        # usamos automáticamente el modelo RVC v2 del actor real para garantizar máxima fidelidad vocal 100% local.
-        if self._active_engine == "kokoro" and is_character_rvc_ready(self.config.kokoro_voice):
-            try:
-                return self._synthesize_rvc_pcm(cleaned, self.config.kokoro_voice)
-            except Exception as exc:
-                self.last_fallback_reason = f"⚠ RVC '{self.config.kokoro_voice}' falló ({type(exc).__name__}: {exc}); usando Kokoro puro."
-                logger.warning("Respaldo a Kokoro puro tras error RVC en '%s': %s", self.config.kokoro_voice, exc, exc_info=True)
-
         if self._active_engine == "kokoro" and self._kokoro is not None:
             resolved_voice = resolve_kokoro_voice(self.config.kokoro_voice)
+            vk_l = str(self.config.kokoro_voice or "").lower()
+            fallback_voice = (
+                "ef_dora"
+                if any(f in vk_l for f in ("edith", "viernes", "friday", "cortana", "joyeuse", "circ", "dora", "ef_", "af_", "bf_", "if_"))
+                else "em_alex"
+            )
             try:
                 samples, sr = self._kokoro.create(
                     cleaned,
@@ -705,10 +743,10 @@ class LocalTTS:
                     lang="es",
                 )
             except Exception as exc:
-                logger.warning("Voz Kokoro '%s' no disponible (%s); usando 'em_alex'.", self.config.kokoro_voice, exc)
+                logger.warning("Voz Kokoro '%s' no disponible (%s); usando respaldo '%s'.", self.config.kokoro_voice, exc, fallback_voice)
                 samples, sr = self._kokoro.create(
                     cleaned,
-                    voice="em_alex",
+                    voice=fallback_voice,
                     speed=float(self.config.kokoro_speed),
                     lang="es",
                 )
@@ -753,28 +791,44 @@ class LocalTTS:
             # 110 ms de cola silenciosa evitan que Windows corte la última letra ('s', 'r', 'n') al cerrar el stream
             tail_pad = np.zeros(int(sr * 0.11), dtype=np.int16)
             padded = np.concatenate([pcm, tail_pad])
-            AUDIO_BUS.schedule_playback_envelope(padded, sr, source="tts")
-            try:
-                sd.play(padded, samplerate=sr, device=self.output_device, blocking=True)
-            finally:
-                AUDIO_BUS.clear_playback()
+            from jarvis.voice.audio import PLAYBACK_LOCK
+
+            with PLAYBACK_LOCK:
+                if self._stop_flag.is_set():
+                    return
+                AUDIO_BUS.schedule_playback_envelope(padded, sr, source="tts")
+                try:
+                    sd.play(padded, samplerate=sr, device=self.output_device, blocking=True)
+                finally:
+                    AUDIO_BUS.clear_playback()
 
     def _speak_sapi(self, text: str) -> None:
         import pythoncom
         import win32com.client
 
         pythoncom.CoInitialize()
-        speaker = win32com.client.Dispatch("SAPI.SpVoice")
-        speaker.Volume = max(0, min(100, int(self.config.volume * 85)))
-        target = (self.config.sapi_voice or "").strip().lower()
-        if target:
-            voices = speaker.GetVoices()
-            for i in range(voices.Count):
-                v = voices.Item(i)
-                if target in str(v.GetDescription()).lower():
-                    speaker.Voice = v
+        try:
+            speaker = win32com.client.Dispatch("SAPI.SpVoice")
+            speaker.Volume = max(0, min(100, int(self.config.volume * 85)))
+            target = (self.config.sapi_voice or "").strip().lower()
+            if target:
+                voices = speaker.GetVoices()
+                for i in range(voices.Count):
+                    v = voices.Item(i)
+                    if target in str(v.GetDescription()).lower():
+                        speaker.Voice = v
+                        break
+            # SVSFlagsAsync = 1 (permite cancelación inmediata en barge-in / stop())
+            speaker.Speak(text, 1)
+            while not speaker.WaitUntilDone(80):
+                if self._stop_flag.is_set():
+                    speaker.Speak("", 2)  # SVSFPurgeBeforeSpeak
                     break
-        speaker.Speak(text)
+        finally:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
 
     def _speak_clone(self, text: str) -> None:
         if self._xtts_model is None:
@@ -808,9 +862,10 @@ class LocalTTS:
 
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
             tmp_mp3 = tf.name
+        edge_timeout = 30.0
         try:
             edge_timeout = max(18.0, float(getattr(self.config, "online_timeout_sec", 30.0) or 30.0))
-            asyncio.run(asyncio.wait_for(_gen(tmp_mp3), timeout=edge_timeout))
+            _run_coro_sync(asyncio.wait_for(_gen(tmp_mp3), timeout=edge_timeout))
             f32 = _decode_compressed_audio_to_pcm24k(tmp_mp3)
             if f32.size > 0 and not self._stop_flag.is_set():
                 self.last_fallback_reason = None
@@ -932,14 +987,14 @@ class LocalTTS:
                 pass
 
     def _speak_offline_fallback(self, text: str) -> None:
-        """Respaldo inmediato sin internet cuando un motor online falla (usa self.load(): Kokoro → Piper → SAPI5)."""
-        prev_cfg_eng = self.config.engine
+        """Respaldo inmediato sin internet cuando un motor online falla sin mutar config.engine."""
         prev_active = self._active_engine
         try:
-            self.config.engine = "kokoro"
-            self._active_engine = None
-            self.load()
-            if self._active_engine == "sapi":
+            if self._kokoro is not None:
+                self._active_engine = "kokoro"
+            elif self._piper_voice is not None:
+                self._active_engine = "piper"
+            else:
                 self._speak_sapi(text)
                 return
 
@@ -954,10 +1009,31 @@ class LocalTTS:
                     pcm = np.concatenate([np.zeros(int(sr * 0.09), dtype=np.int16), pcm])
                 self._play_pcm24k(pcm, sr)
         finally:
-            self.config.engine = prev_cfg_eng
             self._active_engine = prev_active
 
+    def unload(self) -> None:
+        """Libera motores TTS de RAM/VRAM (útil para Modo Juego / liberación total de VRAM)."""
+        import gc
+
+        self.stop()
+        with self._lock:
+            self._kokoro = None
+            self._piper_voice = None
+            self._donor_piper_cache.clear()
+            self._xtts_model = None
+            self._active_engine = None
+            gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+        logger.info("Motores TTS descargados de RAM/VRAM.")
+
     def stop(self) -> None:
+        self._speak_gen = getattr(self, "_speak_gen", 0) + 1
         self._stop_flag.set()
         AUDIO_BUS.clear_playback()
         try:
@@ -966,13 +1042,16 @@ class LocalTTS:
             pass
 
     def speak(self, text: str) -> None:
-        """Habla el texto usando el motor TTS configurado."""
+        """Habla el texto usando el motor TTS configurado con cancelación instantánea."""
         cleaned = clean_text_for_speech(text)
         if not cleaned:
             return
-        self.load()
+        my_gen = getattr(self, "_speak_gen", 0)
 
         with self._lock:
+            if getattr(self, "_speak_gen", 0) != my_gen:
+                return
+            self.load()
             self._stop_flag.clear()
             self.last_fallback_reason = None
             if self._active_engine == "sapi":
@@ -1026,8 +1105,9 @@ class LocalTTS:
                         break
                 return
 
-            # Pipeline 1-ahead: sintetiza la frase N+1 en segundo plano mientras suena la frase N (0 ms de pausa entre frases)
-            with ThreadPoolExecutor(max_workers=1) as pool:
+            # Pipeline 1-ahead con cancelación no bloqueante en barge-in
+            pool = ThreadPoolExecutor(max_workers=1)
+            try:
                 next_fut: Optional[Future[tuple[np.ndarray, int]]] = pool.submit(self.synthesize_pcm, sentences[0])
                 for idx in range(len(sentences)):
                     if self._stop_flag.is_set() or next_fut is None:
@@ -1046,3 +1126,5 @@ class LocalTTS:
                     except Exception as exc:
                         logger.error("Error reproduciendo voz TTS: %s", exc)
                         break
+            finally:
+                pool.shutdown(wait=not self._stop_flag.is_set(), cancel_futures=True)

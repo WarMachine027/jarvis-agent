@@ -11,9 +11,11 @@ Características:
 from __future__ import annotations
 
 import concurrent.futures
+import ipaddress
 import logging
 import os
 import queue
+import socket
 import subprocess
 import tempfile
 import threading
@@ -25,10 +27,66 @@ from typing import Any, Callable, Optional
 import httpx
 
 from jarvis.config import BrowserConfig
+from jarvis.core.redact import is_sensitive_window
 from jarvis.core.safety import ConfirmationGuard, inspect_click_target_sensitivity
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
+
+
+def _check_browser_url_ssrf(url: str, allow_local: bool = False) -> Optional[str]:
+    """Bloquea file://, javascript: y destinos de red privada/loopback/link-local (OpenJarvis #1635).
+
+    Permite `about:blank` y `data:text/html` (usado por fixtures de prueba en memoria).
+    """
+    raw = (url or "").strip()
+    if not raw:
+        return "URL vacía."
+    low = raw.lower()
+    if low == "about:blank" or low.startswith("data:text/html"):
+        return None
+    if low.startswith(("file://", "javascript:", "vbscript:", "data:")):
+        return f"Esquema bloqueado por seguridad SSRF: {raw.split(':', 1)[0]}"
+    parsed = urllib.parse.urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        return f"Esquema no permitido: {parsed.scheme}"
+    if allow_local:
+        return None
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return "Host vacío."
+    if host in ("localhost", "localhost.localdomain", "0.0.0.0") or host.endswith(".local"):
+        return f"Destino loopback/local bloqueado por SSRF: {host}"
+    try:
+        ip = ipaddress.ip_address(host)
+        if getattr(ip, "ipv4_mapped", None) is not None:
+            ip = ip.ipv4_mapped
+        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            return f"IP interna/loopback bloqueada por SSRF: {host}"
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            for info in infos:
+                addr = info[4][0]
+                ip = ipaddress.ip_address(addr)
+                if getattr(ip, "ipv4_mapped", None) is not None:
+                    ip = ip.ipv4_mapped
+                if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified:
+                    return f"Host '{host}' resuelve a IP interna bloqueada por SSRF ({addr})."
+        except Exception:
+            # Si DNS falla momentáneamente, permitir que Playwright reporte el error de red real
+            pass
+    return None
+
+
+def _prune_old_screenshots(out_dir: Path, prefix: str = "browser_", keep: int = 5) -> None:
+    try:
+        files = sorted(out_dir.glob(f"{prefix}*.jpg"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in files[keep:]:
+            old.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 # Script JS que extrae texto limpio y numera elementos interactivos visibles con un atributo temporal
 _EXTRACT_DOM_JS = r"""
@@ -135,7 +193,14 @@ class PersistentBrowserManager:
         self._ensure_thread()
         fut: concurrent.futures.Future = concurrent.futures.Future()
         self._queue.put((fn, fut))
-        return fut.result(timeout=timeout)
+        try:
+            return fut.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            fut.cancel()
+            logger.warning("Operación del navegador superó timeout (%.1fs); reiniciando hilo actor.", timeout)
+            self._stop = True
+            self._thread = None
+            raise TimeoutError(f"El navegador no respondió en {timeout:.0f} segundos (worker reiniciado).")
 
     def _cdp_is_listening(self) -> bool:
         cdp = (self.config.cdp_url or "").strip().rstrip("/")
@@ -203,8 +268,26 @@ class PersistentBrowserManager:
             ],
         )
         self._context.set_default_timeout(self.config.timeout_ms)
+        self._install_ssrf_route(self._context)
         self._page = self._context.pages[0] if self._context.pages else self._context.new_page()
         return self._page
+
+    def _install_ssrf_route(self, context: Any) -> None:
+        """Instala interceptor SSRF en Playwright para bloquear redirecciones a file:// o IPs internas."""
+        try:
+            def _guard(route: Any) -> None:
+                req = route.request
+                if req.is_navigation_request():
+                    err = _check_browser_url_ssrf(req.url)
+                    if err:
+                        logger.warning("Navegación Playwright bloqueada por SSRF: %s (%s)", req.url, err)
+                        route.abort("blockedbyclient")
+                        return
+                route.continue_()
+
+            context.route("**/*", _guard)
+        except Exception as exc:
+            logger.debug("No se pudo instalar context.route SSRF: %s", exc)
 
     def _close_internal(self) -> None:
         try:
@@ -251,8 +334,11 @@ class PersistentBrowserManager:
         target = url.strip()
         if not target:
             return ToolResult(ok=False, output="URL vacía.")
-        if not target.startswith(("http://", "https://", "data:", "file://")):
+        if not target.startswith(("http://", "https://", "data:", "file://", "about:", "javascript:")):
             target = "https://" + target
+        ssrf_err = _check_browser_url_ssrf(target)
+        if ssrf_err:
+            return ToolResult(ok=False, output=f"Bloqueado por seguridad SSRF: {ssrf_err}")
 
         def _task():
             page = self._ensure_page_internal()
@@ -384,6 +470,24 @@ class PersistentBrowserManager:
         selector: str = "",
         press_enter: bool = False,
     ) -> ToolResult:
+        if press_enter:
+            def _inspect_ctx():
+                page = self._ensure_page_internal()
+                return page.title(), page.url
+
+            try:
+                title, url = self._run_on_worker(_inspect_ctx)
+                sens = inspect_click_target_sensitivity("Enviar", url)
+                win_sens = is_sensitive_window(title)
+                if win_sens:
+                    return ToolResult(ok=False, output=f"Envío con Enter bloqueado en ventana sensible ({win_sens}).")
+                if sens and not self.safety_guard.request_confirmation(
+                    f"Voy a escribir y pulsar Enter en '{title}' ({sens}). ¿Confirmas que proceda?"
+                ):
+                    return ToolResult(ok=False, output="Acción con Enter cancelada por seguridad.")
+            except Exception:
+                pass
+
         def _task():
             page = self._ensure_page_internal()
             if element_index is not None:
@@ -419,6 +523,17 @@ class PersistentBrowserManager:
             return ToolResult(ok=False, output=f"Error rellenando campo: {exc}")
 
     def press_key(self, key: str) -> ToolResult:
+        if key.strip().lower() == "enter":
+            try:
+                title, url = self._run_on_worker(lambda: (self._ensure_page_internal().title(), self._ensure_page_internal().url))
+                sens = inspect_click_target_sensitivity("Enviar", url)
+                if sens and not self.safety_guard.request_confirmation(
+                    f"Voy a pulsar Enter en '{title}' ({sens}). ¿Confirmas que proceda?"
+                ):
+                    return ToolResult(ok=False, output="Pulsación de Enter cancelada por seguridad.")
+            except Exception:
+                pass
+
         def _task():
             page = self._ensure_page_internal()
             page.keyboard.press(key)
@@ -429,6 +544,97 @@ class PersistentBrowserManager:
             return ToolResult(ok=True, output=self._run_on_worker(_task))
         except Exception as exc:
             return ToolResult(ok=False, output=f"Error pulsando tecla '{key}': {exc}")
+
+    # ---- Gestión multipestaña (OpenUltron #575) ----
+
+    def list_tabs(self) -> ToolResult:
+        def _task():
+            self._ensure_page_internal()
+            tabs = []
+            for idx, p in enumerate(self._context.pages if self._context else []):
+                if p.is_closed():
+                    continue
+                tabs.append({
+                    "index": idx,
+                    "title": (p.title() or "")[:120],
+                    "url": (p.url or "")[:240],
+                    "active": p == self._page,
+                })
+            return {"count": len(tabs), "tabs": tabs}
+
+        try:
+            return ToolResult(ok=True, output=self._run_on_worker(_task))
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"Error listando pestañas: {exc}")
+
+    def new_tab(self, url: str = "") -> ToolResult:
+        target = (url or "").strip()
+        if target:
+            if not target.startswith(("http://", "https://", "data:", "file://", "about:", "javascript:")):
+                target = "https://" + target
+            ssrf_err = _check_browser_url_ssrf(target)
+            if ssrf_err:
+                return ToolResult(ok=False, output=f"Bloqueado por seguridad SSRF: {ssrf_err}")
+
+        def _task():
+            self._ensure_page_internal()
+            p = self._context.new_page()
+            self._page = p
+            if target:
+                p.goto(target, wait_until="domcontentloaded", timeout=self.config.timeout_ms)
+            p.bring_to_front()
+            return {"index": len(self._context.pages) - 1, "url": p.url, "title": p.title()}
+
+        try:
+            return ToolResult(ok=True, output=self._run_on_worker(_task))
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"Error abriendo nueva pestaña: {exc}")
+
+    def switch_tab(self, tab_index: Optional[int] = None, title_or_url: str = "") -> ToolResult:
+        def _task():
+            self._ensure_page_internal()
+            pages = [p for p in (self._context.pages if self._context else []) if not p.is_closed()]
+            if not pages:
+                raise LookupError("No hay pestañas abiertas.")
+            chosen = None
+            if tab_index is not None:
+                i = int(tab_index)
+                if 0 <= i < len(pages):
+                    chosen = pages[i]
+            elif title_or_url.strip():
+                q = title_or_url.strip().lower()
+                for p in pages:
+                    if q in (p.title() or "").lower() or q in (p.url or "").lower():
+                        chosen = p
+                        break
+            if chosen is None:
+                raise LookupError("No se encontró la pestaña solicitada.")
+            self._page = chosen
+            chosen.bring_to_front()
+            return {"title": chosen.title(), "url": chosen.url}
+
+        try:
+            return ToolResult(ok=True, output=self._run_on_worker(_task))
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"Error cambiando de pestaña: {exc}")
+
+    def close_tab(self, tab_index: Optional[int] = None) -> ToolResult:
+        def _task():
+            self._ensure_page_internal()
+            pages = [p for p in (self._context.pages if self._context else []) if not p.is_closed()]
+            if not pages:
+                return {"closed": False, "remaining": 0}
+            target = pages[int(tab_index)] if (tab_index is not None and 0 <= int(tab_index) < len(pages)) else self._page
+            closed_title = target.title()
+            target.close()
+            rem = [p for p in self._context.pages if not p.is_closed()]
+            self._page = rem[-1] if rem else None
+            return {"closed": True, "title": closed_title, "remaining": len(rem)}
+
+        try:
+            return ToolResult(ok=True, output=self._run_on_worker(_task))
+        except Exception as exc:
+            return ToolResult(ok=False, output=f"Error cerrando pestaña: {exc}")
 
     def scroll(self, direction: str = "down", amount: int = 650) -> ToolResult:
         dy = abs(int(amount)) if direction.lower() == "down" else -abs(int(amount))
@@ -447,14 +653,25 @@ class PersistentBrowserManager:
     def screenshot(self) -> ToolResult:
         def _task():
             page = self._ensure_page_internal()
+            title = page.title()
+            url = page.url
+            sens = is_sensitive_window(title) or is_sensitive_window(url)
+            if sens:
+                return "", title, url, sens
             out_dir = Path(tempfile.gettempdir()) / "jarvis_screenshots"
             out_dir.mkdir(parents=True, exist_ok=True)
             out_path = out_dir / f"browser_{int(time.time() * 1000)}.jpg"
             page.screenshot(path=str(out_path), type="jpeg", quality=80)
-            return str(out_path), page.title(), page.url
+            _prune_old_screenshots(out_dir, prefix="browser_", keep=5)
+            return str(out_path), title, url, ""
 
         try:
-            path, title, url = self._run_on_worker(_task)
+            path, title, url, sens = self._run_on_worker(_task)
+            if sens:
+                return ToolResult(
+                    ok=False,
+                    output=f"Captura bloqueada por privacidad en página sensible ({sens}: '{title}').",
+                )
             return ToolResult(
                 ok=True,
                 output={"title": title, "url": url, "message": "Captura del navegador lista para análisis visual."},
@@ -514,7 +731,7 @@ def open_in_my_edge(url_or_query: str) -> ToolResult:
     edge_exe = next((p for p in edge_candidates if Path(p).exists()), None)
     try:
         if edge_exe:
-            subprocess.Popen([edge_exe, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.Popen([edge_exe, target], **hidden_subprocess_kwargs())
         else:
             os.startfile(target)  # type: ignore[attr-defined]
         time.sleep(0.4)
@@ -651,9 +868,48 @@ def register_browser_tools(registry: ToolRegistry, browser: PersistentBrowserMan
     registry.register(
         ToolSpec(
             name="browser_screenshot",
-            description="Toma una captura visual de la pestaña actual del navegador para que Gemma 4 la analice con visión.",
+            description="Toma una captura visual de la pestaña actual del navegador para que el modelo la analice con visión.",
             parameters={"type": "object", "properties": {}, "required": []},
             handler=browser.screenshot,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_list_tabs",
+            description="Lista las pestañas abiertas en el navegador persistente con índice, título y URL.",
+            parameters={"type": "object", "properties": {}, "required": []},
+            handler=browser.list_tabs,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_new_tab",
+            description="Abre una nueva pestaña en el navegador persistente (opcionalmente cargando una URL).",
+            parameters={"type": "object", "properties": {"url": {"type": "string"}}, "required": []},
+            handler=browser.new_tab,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_switch_tab",
+            description="Cambia a otra pestaña abierta por índice o fragmento de título/URL.",
+            parameters={
+                "type": "object",
+                "properties": {
+                    "tab_index": {"type": "integer"},
+                    "title_or_url": {"type": "string"},
+                },
+                "required": [],
+            },
+            handler=browser.switch_tab,
+        )
+    )
+    registry.register(
+        ToolSpec(
+            name="browser_close_tab",
+            description="Cierra la pestaña indicada por índice (o la pestaña activa si no se indica).",
+            parameters={"type": "object", "properties": {"tab_index": {"type": "integer"}}, "required": []},
+            handler=browser.close_tab,
         )
     )
     registry.register(

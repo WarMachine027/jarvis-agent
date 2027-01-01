@@ -1,8 +1,9 @@
 """Centro interactivo de Ayuda y Preguntas Frecuentes (Q&A) para usuarios de todos los niveles.
 
 Responde de forma clara y cotidiana dudas reales sobre motores de inferencia, modelos para portátil CPU
-vs RTX 5070, voces offline vs Edge, clonación, 12 modelos matemáticos de fondo, modo solo fondo,
-Modo Piloto, archivos adjuntos, Spotify/Edge/WhatsApp, Gems/Skills, RAG local, rutinas, ingeniería y privacidad.
+vs RTX 5070, 8 motores TTS y 6 personajes RVC v2 (incluida E.D.I.T.H.), 18 modelos matemáticos de fondo,
+modo solo fondo, Modo Piloto, tiling de ventanas, pestañas Edge, Core Audio, Known Folders, observadores,
+adjuntos, Spotify/Edge/WhatsApp, Gems/Skills, RAG local, MCP, rutinas, ingeniería y privacidad.
 """
 
 from __future__ import annotations
@@ -62,8 +63,8 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         category="Primeros pasos",
         question="¿Puedo cerrar la ventana de chat y seguir hablándole por micrófono?",
         answer=(
-            "¡Sí! Cuando abres el acceso directo del Escritorio se inician dos procesos coordinados: la ventana gráfica Studio y el servicio de voz 24/7 en la bandeja del sistema (junto al reloj de Windows).\n"
-            "Si cierras la ventana del chat, el ícono de la bandeja sigue escuchando tu palabra de activación y el atajo `Ctrl+Espacio`. Para apagar todo por completo, haz clic derecho en el ícono de la bandeja → «Salir»."
+            "¡Sí! Por defecto se ejecuta en **1 solo proceso Python unificado** (Studio + Voz 24/7 + Bandeja del sistema con aro de colores), ahorrando cientos de MB de RAM (y puedes cambiar al motor opcional **Rust nativo** desde Sistema → Interfaz Gráfica).\n"
+            "Al cerrar la ventana del chat con `X`, el asistente se minimiza a la bandeja (0% CPU gráfico) y sigue escuchando tu palabra de activación y atajos globales. Para apagar todo por completo, haz clic derecho en el ícono de la bandeja → «Salir»."
         ),
         action_key="tab_sys",
         action_label="Ver opciones de Sistema →",
@@ -149,7 +150,7 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         question="¿El asistente recorre las 90+ herramientas en cada pregunta? ¿Cómo se priorizan para no perder tiempo?",
         answer=(
             "NO las recorre todas en cada mensaje. Antes de llamar al modelo, `_select_relevant_tool_schemas()` filtra dinámicamente "
-            "solo las herramientas relevantes (normalmente **~4 a 12 de las 91**):\n"
+            "solo las herramientas relevantes (normalmente **~4 a 14 de las 104**):\n"
             "• **Grupo núcleo (siempre listo y ligero):** `open_app`, `open_file`, `focus_window`, `run_powershell`.\n"
             "• **Grupos bajo demanda (solo si tu frase los menciona):** navegador/Edge/web, Spotify/música, WhatsApp, escritorio/OCR, RAG/KB, ingeniería, etc.\n"
             "• **Atajos cero-LLM (instantáneos):** saludos puros y rutinas por voz no cargan herramientas ni pierden tiempo pensando."
@@ -319,14 +320,15 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     # --- VOZ Y CLONACIÓN ---
     QAEntry(
         category="Voz y Clonación",
-        question="¿Cómo activo las 5 voces icónicas en Español Latino (Ultrón, Jarvis, Viernes, Cortana / El Arma y CIRC)?",
+        question="¿Cómo activo las 6 voces icónicas en Español Latino (Ultrón, Jarvis, Viernes, Cortana, CIRC y E.D.I.T.H.)?",
         answer=(
-            "En la pestaña «Voz → Personajes icónicos · Español Latino (1 clic)» vienen incluidas de fábrica y funcionan **100% sin internet** en calidad 24 kHz rival de Edge:\n"
+            "En la pestaña «Voz → Personajes icónicos · Español Latino (1 clic)» funcionan **100% sin internet** en calidad 40 kHz RVC v2:\n"
             "• ★ Ultrón (Moisés Palacios · Español Latino)\n"
-            "• ★ Jarvis (Clásico Iron Man · Español Latino)\n"
-            "• ★ Viernes / Friday (MCU · Español Latino)\n"
-            "• ★ Cortana / Joyeuse / El Arma (Halo 4 + Halo Infinite Español Latino)\n"
-            "• ★ CIRC (Halo Infinite · Español Latino)\n"
+            "• ★ Jarvis (Milton Wolch · Iron Man Español Latino)\n"
+            "• ★ Viernes / Friday (Cony Madera · MCU Español Latino)\n"
+            "• ★ Cortana / Joyeuse (Erica Edwards · Piper 19,669 ep integrado)\n"
+            "• ★ CIRC (Claudia Garzón · Halo Infinite Español Latino)\n"
+            "• ★ E.D.I.T.H. (Claudia Beck · VisionQuest Español Latino)\n"
             "Elige cualquiera en el desplegable, marca opcionalmente «Cambiar también nombre y wake words al personaje» y pulsa «⚡ Activar personaje» o «▶ Probar»."
         ),
         action_key="tab_voice",
@@ -334,12 +336,13 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
-        question="¿Cuáles motores de voz incluye el proyecto (7 motores) y cuáles funcionan sin internet?",
+        question="¿Cuáles motores de voz incluye el proyecto (8 motores) y cuáles funcionan sin internet?",
         answer=(
-            "• `kokoro` (Kokoro-82M ONNX 24 kHz, 100% offline): calidad humana rival de Edge con los 5 personajes clonados, tus propios clones ONNX y 54 voces base.\n"
-            "• `piper` (100% offline, ultraligero CPU): incluye voces entrenadas dedicadas como Cortana Halo Infinite Latino (19,669 épocas High), Darkred, Veritasium Latino, Laura v2, Sorah v2 y Claude High.\n"
-            "• `edge` (Microsoft Edge Neural `>=7.4.3`, requiere internet): 50+ voces neuronales de toda Hispanoamérica con caída automática a Kokoro si se va el internet.\n"
-            "• `elevenlabs` y `openai_tts` (opcionales *opt-in* por variable de entorno `JARVIS_ELEVENLABS_API_KEY` / `JARVIS_OPENAI_API_KEY`, compatibles también con Fish Audio y Kokoro-FastAPI local).\n"
+            "• `rvc` (RVC v2 40 kHz + FAISS + ONNX, 100% offline): los 6 personajes icónicos reales en Español Latino y tus paquetes `.pth` + `.index` personalizados.\n"
+            "• `kokoro` (Kokoro-82M ONNX 24 kHz, 100% offline CPU puro): calidad humana rival de Edge con los 6 packs de personajes y 54 voces base.\n"
+            "• `piper` (100% offline, ultraligero CPU): voces entrenadas dedicadas (Cortana, Claude High, Ald, DaveFX, etc.).\n"
+            "• `edge` (Microsoft Edge Neural, requiere internet): 50+ voces neuronales de toda Hispanoamérica con caída automática a voz local.\n"
+            "• `elevenlabs` y `openai_tts` (opcionales *opt-in* por variable de entorno `JARVIS_ELEVENLABS_API_KEY` / `JARVIS_OPENAI_API_KEY`, compatibles con Fish Audio y Kokoro-FastAPI local).\n"
             "• `sapi` (voces nativas de Windows 11) y `clone` (Coqui XTTS-v2 opcional para GPU)."
         ),
         action_key="open_voices",
@@ -620,11 +623,11 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
-        question="¿Cómo funcionan las voces RVC v2 de los actores reales (Ultrón, Jarvis, Viernes, Cortana, CIRC) y cómo importo otras?",
+        question="¿Cómo funcionan las voces RVC v2 de los actores reales (Ultrón, Jarvis, Viernes, Cortana, CIRC, E.D.I.T.H.) y cómo importo otras?",
         answer=(
-            "El motor `rvc` (100% local en PyTorch + ONNX Runtime + FAISS) genera la prosodia nativa en español latino con Piper (`es_MX`) "
-            "y convierte el tracto vocal al timbre real de cada actor en 40/48 kHz sin internet:\n"
-            "• Ultrón (Moisés Palacios), Jarvis (Milton Wolch), Viernes (Cony Madera), Cortana/Joyeuse/El Arma (Erica Edwards) y CIRC (Claudia Garzón).\n"
+            "El motor `rvc` (100% local en PyTorch + ONNX Runtime + FAISS) genera la prosodia nativa en español latino con Kokoro/Piper "
+            "y convierte el tracto vocal al timbre real de cada actor en 40 kHz sin internet:\n"
+            "• Ultrón (Moisés Palacios), Jarvis (Milton Wolch), Viernes (Cony Madera), Cortana/Joyeuse (Erica Edwards · Piper 19,669 ep), CIRC (Claudia Garzón) y E.D.I.T.H. (Claudia Beck · VisionQuest).\n"
             "• Para importar cualquier otro personaje RVC v2 descargado de Hugging Face o Weights (.zip o .pth + .index), abre «🎙 Clonar / Importar mi voz...» → pestaña «Opción 3: Modelo RVC v2»."
         ),
         action_key="tab_voice",
@@ -664,7 +667,7 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         question="¿Cómo vinculo mi teléfono para usar el HUD Móvil privado en mi Wi-Fi o Tailscale?",
         answer=(
             "En la pestaña «Sistema → Servidor API local» pulsa «📱 Vincular mi teléfono (HUD Móvil con clave)...» → «🔑 Generar clave y activar HUD Móvil».\n"
-            "• Crea una clave criptográfica local de 256 bits (`data/phone_pair.key`) y copia un enlace privado `http://<TU_IP>:8765/hud?key=...` para abrirlo en el navegador de tu teléfono sin instalar APKs ni pasar por servidores en la nube.\n"
+            "• Crea una clave criptográfica local de 256 bits (`data/phone_pair_<puerto>.key`) y copia un enlace privado `http://<TU_IP>:8765/hud?key=...` para abrirlo en el navegador de tu teléfono sin instalar APKs ni pasar por servidores en la nube.\n"
             "• Pulsa «🔒 Desvincular todos los teléfonos» cuando quieras revocar el acceso al instante."
         ),
         action_key="tab_sys",

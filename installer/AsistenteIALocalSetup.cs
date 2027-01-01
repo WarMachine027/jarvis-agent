@@ -17,9 +17,13 @@ namespace AsistenteIALocalSetup
 {
     internal static class Program
     {
+        [DllImport("user32.dll")]
+        private static extern bool SetProcessDPIAware();
+
         [STAThread]
         private static void Main(string[] args)
         {
+            try { SetProcessDPIAware(); } catch { }
             // TLS 1.2 + TLS 1.3 para GitHub, Python.org y Ollama.com
             try { ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | (SecurityProtocolType)12288 | SecurityProtocolType.Tls12; }
             catch { ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12; }
@@ -196,7 +200,9 @@ namespace AsistenteIALocalSetup
             int rcReq = await RunProcessAsync(venvPy, "-m pip install -r requirements.txt", opts.InstallDir, pipEnv, appendLog, ct);
             if (rcReq != 0)
                 throw new Exception("Falló la instalación de requirements.txt (código " + rcReq + "). Revisa tu conexión a internet.");
-            await RunProcessAsync(venvPy, "-m pip install openwakeword --no-deps", opts.InstallDir, pipEnv, appendLog, ct);
+            int rcOww = await RunProcessAsync(venvPy, "-m pip install openwakeword --no-deps", opts.InstallDir, pipEnv, appendLog, ct);
+            if (rcOww != 0)
+                appendLog("[AVISO] openwakeword --no-deps devolvió código " + rcOww + ".");
 
             // Paso 5: Descargar modelos locales de voz (opcional, activo por defecto)
             ct.ThrowIfCancellationRequested();
@@ -209,7 +215,9 @@ namespace AsistenteIALocalSetup
                     { "HF_HUB_DISABLE_SYMLINKS_WARNING", "1" },
                     { "PYTHONIOENCODING", "utf-8" }
                 };
-                await RunProcessAsync(venvPy, "scripts\\download_models.py", opts.InstallDir, voiceEnv, appendLog, ct);
+                int rcModels = await RunProcessAsync(venvPy, "scripts\\download_models.py", opts.InstallDir, voiceEnv, appendLog, ct);
+                if (rcModels != 0)
+                    appendLog("[AVISO] Algunos modelos de voz devolvieron código " + rcModels + ". Podrás instalarlos luego desde la pestaña Voz.");
             }
             else
             {
@@ -296,7 +304,7 @@ namespace AsistenteIALocalSetup
             try
             {
                 var psi = new ProcessStartInfo("powershell.exe",
-                    "-NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\"")
+                    "-NoProfile -Command \"Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\\.py' -or $_.Name -eq 'AsistenteIALocal-UI.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }\"")
                 {
                     UseShellExecute = false,
                     CreateNoWindow = true
@@ -616,7 +624,21 @@ namespace AsistenteIALocalSetup
                         {
                             if (ct.IsCancellationRequested)
                             {
-                                try { proc.Kill(); } catch { }
+                                try
+                                {
+                                    using (var tk = Process.Start(new ProcessStartInfo("taskkill.exe", "/T /F /PID " + proc.Id)
+                                    {
+                                        UseShellExecute = false,
+                                        CreateNoWindow = true
+                                    }))
+                                    {
+                                        if (tk != null) tk.WaitForExit(3000);
+                                    }
+                                }
+                                catch
+                                {
+                                    try { proc.Kill(); } catch { }
+                                }
                                 ct.ThrowIfCancellationRequested();
                             }
                         }
@@ -1071,6 +1093,26 @@ namespace AsistenteIALocalSetup
                 _btnCancel.Text = "Salir";
                 if (_cts != null) { _cts.Dispose(); _cts = null; }
             }
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (_installing)
+            {
+                var res = MessageBox.Show(
+                    "La instalación todavía está en curso. ¿Seguro que deseas cancelarla y salir?",
+                    "Asistente de IA Local",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning
+                );
+                if (res != DialogResult.Yes)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                if (_cts != null) { _cts.Cancel(); }
+            }
+            base.OnFormClosing(e);
         }
 
         private void SetControlsEnabled(bool enabled)

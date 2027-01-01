@@ -28,7 +28,6 @@ import threading
 import zipfile
 from dataclasses import dataclass
 from fractions import Fraction
-from itertools import chain
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -78,7 +77,7 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         ),
         donor_edge_voice="es-MX-JorgeNeural",
         pitch_shift=-4,
-        index_rate=0.55,
+        index_rate=0.80,
         protect=0.45,
         rms_mix_rate=0.75,
     ),
@@ -94,7 +93,7 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         ),
         donor_edge_voice="es-MX-JorgeNeural",
         pitch_shift=-5,
-        index_rate=0.50,
+        index_rate=0.75,
         protect=0.45,
         rms_mix_rate=0.75,
     ),
@@ -110,7 +109,7 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         ),
         donor_edge_voice="es-MX-DaliaNeural",
         pitch_shift=0,
-        index_rate=0.35,
+        index_rate=0.65,
         protect=0.45,
         rms_mix_rate=0.75,
     ),
@@ -158,7 +157,7 @@ CHARACTER_RVC_PROFILES: dict[str, CharacterRVCProfile] = {
         ),
         donor_edge_voice="es-MX-DaliaNeural",
         pitch_shift=4,
-        index_rate=0.55,
+        index_rate=0.60,
         protect=0.45,
         rms_mix_rate=0.75,
     ),
@@ -233,10 +232,12 @@ def apply_studio_denoise_gate(wav: np.ndarray, sr: int) -> np.ndarray:
     )
     y = signal.sosfiltfilt(sos_bp, x).astype(np.float32)
 
-    # 2. Compuerta suave por envolvente RMS de 15 ms (silencia el piso de ruido entre palabras sin cortar consonantes)
+    # 2. Compuerta suave por envolvente RMS de 15 ms usando uniform_filter1d O(N) (~103x más rápido que np.convolve)
     win = max(64, int(sr * 0.015))
     if y.size > win * 2:
-        sq = np.convolve(y * y, np.ones(win, dtype=np.float32) / float(win), mode="same")
+        from scipy.ndimage import uniform_filter1d
+
+        sq = uniform_filter1d(y * y, size=win, mode="nearest")
         rms = np.sqrt(np.maximum(sq, 1e-12))
         ref_pk = float(np.percentile(rms, 92)) + 1e-9
         # Umbral de estudio (5.0% del habla): conserva sibilantes suaves ('s', 'z') y deja el fondo en silencio real
@@ -245,7 +246,7 @@ def apply_studio_denoise_gate(wav: np.ndarray, sr: int) -> np.ndarray:
         gain = np.clip((rms - close_thr) / max(1e-6, open_thr - close_thr), 0.0, 1.0)
         # Suavizado temporal (attack/release) de 22 ms para evitar bombeo o cortes bruscos
         sm_win = max(32, int(sr * 0.022))
-        gain = np.convolve(gain, np.ones(sm_win, dtype=np.float32) / float(sm_win), mode="same")
+        gain = uniform_filter1d(gain, size=sm_win, mode="nearest")
         gain = np.clip(gain * 1.18, 0.0, 1.0)
         y = y * gain
     return y.astype(np.float32)
@@ -1322,8 +1323,8 @@ def _match_rms_envelope(
     target_sr: int,
     rate: float,
 ) -> np.ndarray:
-    """Ajusta suavemente la envolvente RMS sin requerir librosa."""
-    if rate >= 0.999 or source_16k.size < 400 or target_wav.size < 400:
+    """Ajusta suavemente la envolvente RMS sin requerir librosa ni fallar en frases cortas."""
+    if rate >= 0.999 or source_16k.size < 800 or target_wav.size < 800:
         return target_wav
     import torch
     import torch.nn.functional as F
@@ -1332,7 +1333,13 @@ def _match_rms_envelope(
         t = torch.from_numpy(np.asarray(x, dtype=np.float32)).view(1, 1, -1)
         win = max(64, (sr // 8) * 2)
         hop = max(32, sr // 8)
-        sq = F.avg_pool1d(F.pad(t * t, (win // 2, win // 2), mode="reflect"), kernel_size=win, stride=hop)
+        pad = min(win // 2, max(0, t.shape[-1] - 1))
+        if pad > 0:
+            padded = F.pad(t * t, (pad, pad), mode="reflect")
+        else:
+            padded = t * t
+        eff_win = min(win, padded.shape[-1])
+        sq = F.avg_pool1d(padded, kernel_size=eff_win, stride=hop)
         return torch.sqrt(torch.clamp(sq, min=1e-10))
 
     rms1 = F.interpolate(_rms_curve(source_16k, 16000), size=target_wav.shape[0], mode="linear", align_corners=False).squeeze()
@@ -1379,16 +1386,41 @@ class LocalRVCEngine:
                 raise FileNotFoundError(f"Falta SwiftF0 ONNX en {SWIFT_F0_ONNX_PATH}")
             self._swift_f0 = SwiftF0ONNX(SWIFT_F0_ONNX_PATH, use_cuda=use_cuda)
 
+    def unload(self) -> None:
+        """Libera toda la RAM/VRAM ocupada por RVC v2 (ContentVec, SwiftF0, Synthesizer, ONNX y FAISS)."""
+        import gc
+
+        with self._lock:
+            self._models_cache.clear()
+            self._onnx_dec_cache.clear()
+            self._index_cache.clear()
+            self._contentvec = None
+            self._swift_f0 = None
+            gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+        logger.info("Motor RVC v2 descargado de RAM/VRAM.")
+
     def _get_or_load_model(self, pth_path: Path):
+        import gc
         import torch
 
         key = f"{pth_path.resolve()}::{pth_path.stat().st_mtime_ns}"
         if key in self._models_cache:
             return self._models_cache[key]
 
-        # Limpiar caché si supera 3 modelos en RAM para cuidar memoria en portátiles
-        if len(self._models_cache) >= 3:
+        max_models = 1 if self._device == "cpu" else 2
+        if len(self._models_cache) >= max_models:
             self._models_cache.clear()
+            self._onnx_dec_cache.clear()
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
         ckpt = torch.load(str(pth_path), map_location="cpu", weights_only=False)
         cfg = list(ckpt["config"])
@@ -1407,6 +1439,7 @@ class LocalRVCEngine:
         if hasattr(net_g, "enc_q"):
             del net_g.enc_q
         net_g.load_state_dict(ckpt["weight"], strict=False)
+        del ckpt
         fuse_all_weight_norms(net_g)
         net_g = net_g.float().to(self._device)
         net_g.eval()
@@ -1420,13 +1453,19 @@ class LocalRVCEngine:
         return entry
 
     def _maybe_load_or_export_onnx_dec(self, pth_path: Path, net_g, cache_key: str) -> None:
-        """Exporta/carga en caché `net_g.dec` en ONNX FP32 (1.46× más rápido en CPU i5 sin pérdida de calidad; INT8 se descarta porque es 5.5× más lento en Conv1d x86)."""
+        """Exporta/carga en caché `net_g.dec` en ONNX FP32 (invalidando automáticamente si el .pth es más nuevo)."""
+        tmp_onnx: Optional[Path] = None
         try:
             import onnxruntime as ort
             import torch
 
             onnx_path = pth_path.with_suffix(".dec.fp32.onnx")
-            if not onnx_path.exists() or onnx_path.stat().st_size < 1_000_000:
+            needs_export = (
+                not onnx_path.exists()
+                or onnx_path.stat().st_size < 1_000_000
+                or onnx_path.stat().st_mtime < pth_path.stat().st_mtime
+            )
+            if needs_export:
                 class _DecWrap(torch.nn.Module):
                     def __init__(self, dec):
                         super().__init__()
@@ -1436,9 +1475,11 @@ class LocalRVCEngine:
                         return self.dec(z, f0, g=g)
 
                 tmp_onnx = onnx_path.with_suffix(".onnx.part")
-                z_d = torch.randn(1, 192, 100)
+                in_ch = int(getattr(getattr(net_g.dec, "conv_pre", None), "in_channels", 192))
+                gin_ch = int(getattr(getattr(net_g, "emb_g", None), "embedding_dim", 256))
+                z_d = torch.randn(1, in_ch, 100)
                 f0_d = torch.full((1, 100), 140.0, dtype=torch.float32)
-                g_d = torch.randn(1, 256, 1)
+                g_d = torch.randn(1, gin_ch, 1)
                 logger.info("Exportando decodificador RVC ONNX FP32 (única vez) -> %s...", onnx_path.name)
                 torch.onnx.export(
                     _DecWrap(net_g.dec).eval(),
@@ -1451,6 +1492,7 @@ class LocalRVCEngine:
                     dynamo=False,
                 )
                 tmp_onnx.replace(onnx_path)
+                tmp_onnx = None
 
             opts = ort.SessionOptions()
             opts.intra_op_num_threads = max(4, min(8, (os.cpu_count() or 6)))
@@ -1458,6 +1500,11 @@ class LocalRVCEngine:
             sess = ort.InferenceSession(str(onnx_path), opts, providers=["CPUExecutionProvider"])
             self._onnx_dec_cache[cache_key] = sess
         except Exception as exc:
+            if tmp_onnx is not None:
+                try:
+                    tmp_onnx.unlink(missing_ok=True)
+                except OSError:
+                    pass
             logger.debug("ONNX FP32 dec no disponible para %s (%s); usando PyTorch.", pth_path.name, exc)
 
     def _get_or_load_index(self, index_path: Optional[Path]):
@@ -1469,14 +1516,18 @@ class LocalRVCEngine:
         try:
             import faiss
 
-            if len(self._index_cache) >= 3:
+            max_idx = 1 if self._device == "cpu" else 2
+            if len(self._index_cache) >= max_idx:
                 self._index_cache.clear()
             # Usar deserialize_index desde bytes en Python evita fallos C++ fopen() en rutas Windows con tildes (ej. 'C:\Users\Tomás')
-            raw_bytes = np.frombuffer(index_path.read_bytes(), dtype=np.uint8)
+            raw_buf = index_path.read_bytes()
+            raw_bytes = np.frombuffer(raw_buf, dtype=np.uint8)
             idx = faiss.deserialize_index(raw_bytes)
+            del raw_bytes, raw_buf
             if hasattr(idx, "nprobe") and hasattr(idx, "nlist"):
                 idx.nprobe = min(4, max(1, int(idx.nlist)))
-            big_npy = idx.reconstruct_n(0, idx.ntotal).astype(np.float32)
+            # Almacenar big_npy en float16 reduce a la mitad la RAM del índice; se convierte a float32 solo al mezclar k=8
+            big_npy = idx.reconstruct_n(0, idx.ntotal).astype(np.float16)
             self._index_cache[key] = (idx, big_npy)
             return idx, big_npy
         except Exception as exc:
@@ -1541,7 +1592,7 @@ class LocalRVCEngine:
                     w = np.square(1.0 / np.maximum(np.where(valid, score, np.inf), 1e-6))
                 tot = w.sum(axis=1, keepdims=True)
                 w = w / np.where(tot > 0, tot, 1.0)
-                retrieved = np.sum(big_npy[np.where(valid, ix, 0)] * w[:, :, None], axis=1).astype(np.float32)
+                retrieved = np.sum(big_npy[np.where(valid, ix, 0)].astype(np.float32) * w[:, :, None], axis=1).astype(np.float32)
                 np.copyto(retrieved, npy, where=(tot == 0))
                 feats = torch.from_numpy(retrieved).unsqueeze(0).to(self._device) * float(index_rate) + (1.0 - float(index_rate)) * feats
 
@@ -1612,9 +1663,12 @@ class LocalRVCEngine:
 
             audio_16k = resample_audio_fast(src, source_sr, 16000)
             peak = float(np.max(np.abs(audio_16k)))
+            if peak < 1e-4:
+                return np.zeros(max(1, int(len(audio_16k) * tgt_sr / 16000)), dtype=np.float32), tgt_sr
             if peak > 0.95:
                 audio_16k = audio_16k * (0.95 / peak)
             from scipy import signal
+            from scipy.ndimage import uniform_filter1d
             _bh, _ah = _get_bh_16k()
             audio_16k = signal.filtfilt(_bh, _ah, audio_16k).astype(np.float32)
             # Limpiar silencios muertos, acortar pausas excesivas de comas (<=0.16s) y proteger consonantes finales ('s')
@@ -1632,10 +1686,7 @@ class LocalRVCEngine:
 
             opt_ts: list[int] = []
             if audio_16k.shape[0] > t_max:
-                ap_chk = np.pad(audio_16k, (window // 2, window // 2), mode="reflect")
-                audio_sum = np.zeros_like(audio_16k)
-                for i in range(window):
-                    audio_sum += np.abs(ap_chk[i : i + len(audio_16k)])
+                audio_sum = uniform_filter1d(np.abs(audio_16k), size=window, mode="nearest")
                 for t in range(t_center, audio_16k.shape[0], t_center):
                     lo = max(0, t - t_query)
                     hi = min(len(audio_sum), t + t_query)

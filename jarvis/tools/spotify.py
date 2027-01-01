@@ -10,15 +10,21 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import os
 import re
 import subprocess
 import time
 import unicodedata
 import urllib.parse
+from pathlib import Path
 
 import pyautogui
 import pyperclip
+import psutil
+import win32process
 
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
+from jarvis.tools._core_audio import adjust_master_volume, set_master_mute
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 from jarvis.tools.windows_apps import focus_window
 
@@ -67,27 +73,47 @@ def _get_spotify_uia_window():
     from pywinauto import Desktop
 
     desktop = Desktop(backend="uia")
+    fallback = None
+    deadline = time.monotonic() + 3.0
     for w in desktop.windows():
+        if time.monotonic() > deadline:
+            break
         try:
             title = (w.window_text() or "").lower()
-            if "spotify" in title:
-                return w
+            if "spotify" not in title:
+                continue
+            try:
+                _, pid = win32process.GetWindowThreadProcessId(w.handle)
+                if "spotify" in psutil.Process(pid).name().lower():
+                    return w
+            except Exception:
+                pass
+            if fallback is None:
+                fallback = w
         except Exception:
             continue
-    return None
+    return fallback
 
 
 def spotify_open() -> ToolResult:
-    """Abre o trae al frente la app de Spotify de Microsoft Store."""
+    """Abre o trae al frente Spotify (versión clásica de escritorio o Microsoft Store)."""
     res = focus_window("Spotify")
     if res.ok:
         return ToolResult(ok=True, output="Spotify ya estaba abierto y fue traído al frente.")
+    classic_exe = Path(os.environ.get("APPDATA", "")) / "Spotify" / "Spotify.exe"
     try:
-        subprocess.Popen(
-            ["explorer.exe", f"shell:AppsFolder\\{SPOTIFY_APP_ID}"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        if classic_exe.exists():
+            os.startfile(str(classic_exe))  # type: ignore[attr-defined]
+            time.sleep(2.2)
+            focus_window("Spotify")
+            return ToolResult(ok=True, output="Spotify (escritorio) abierto.")
+        try:
+            os.startfile(f"shell:AppsFolder\\{SPOTIFY_APP_ID}")  # type: ignore[attr-defined]
+        except Exception:
+            subprocess.Popen(
+                ["explorer.exe", f"shell:AppsFolder\\{SPOTIFY_APP_ID}"],
+                **hidden_subprocess_kwargs(),
+            )
         time.sleep(2.5)
         focus_window("Spotify")
         return ToolResult(ok=True, output="Spotify (Microsoft Store) abierto.")
@@ -96,7 +122,7 @@ def spotify_open() -> ToolResult:
 
 
 def spotify_control(action: str) -> ToolResult:
-    """Controla la reproducción multimedia local de Spotify (play_pause, next, previous, volume_up, volume_down, mute)."""
+    """Controla la reproducción multimedia local de Spotify (play_pause, next, previous, volume_up, volume_down, mute, unmute)."""
     act = action.strip().lower()
     mapping = {
         "play": VK_MEDIA_PLAY_PAUSE,
@@ -108,17 +134,33 @@ def spotify_control(action: str) -> ToolResult:
         "siguiente": VK_MEDIA_NEXT_TRACK,
         "previous": VK_MEDIA_PREV_TRACK,
         "anterior": VK_MEDIA_PREV_TRACK,
-        "mute": VK_VOLUME_MUTE,
-        "silenciar": VK_VOLUME_MUTE,
     }
 
+    if act in ("mute", "silenciar"):
+        if set_master_mute(True) is not None:
+            return ToolResult(ok=True, output="Audio silenciado.")
+        _send_vk(VK_VOLUME_MUTE)
+        return ToolResult(ok=True, output="Silencio alternado.")
+
+    if act in ("unmute", "quitar_silencio"):
+        if set_master_mute(False) is not None:
+            return ToolResult(ok=True, output="Silencio desactivado.")
+        _send_vk(VK_VOLUME_MUTE)
+        return ToolResult(ok=True, output="Silencio alternado.")
+
     if act in ("volume_up", "subir_volumen"):
+        pct, _muted = adjust_master_volume(+10)
+        if pct is not None:
+            return ToolResult(ok=True, output=f"Volumen subido a {pct}%.")
         for _ in range(4):
             _send_vk(VK_VOLUME_UP)
             time.sleep(0.04)
         return ToolResult(ok=True, output="Volumen subido.")
 
     if act in ("volume_down", "bajar_volumen"):
+        pct, _muted = adjust_master_volume(-10)
+        if pct is not None:
+            return ToolResult(ok=True, output=f"Volumen bajado a {pct}%.")
         for _ in range(4):
             _send_vk(VK_VOLUME_DOWN)
             time.sleep(0.04)

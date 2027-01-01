@@ -147,7 +147,7 @@ def run_doctor(config: JarvisConfig) -> DoctorReport:
     eng = getattr(config, "engine", None)
     if eng and eng.mode != "local" and eng.openai_base_url:
         oai = OpenAICompatClient(eng.openai_base_url, eng.openai_model, eng.openai_api_key_env)
-        ok_o, ids, err = oai.ping(timeout=2.5)
+        ok_o, ids, err = oai.ping(timeout=10.0)
         key_present = bool(os.environ.get(eng.openai_api_key_env, "").strip())
         checks.append(
             DoctorCheck(
@@ -182,7 +182,10 @@ def run_doctor(config: JarvisConfig) -> DoctorReport:
     piper_dir = PROJECT_ROOT / "models" / "piper"
     piper_cnt = len(list(piper_dir.glob("*.onnx"))) if piper_dir.exists() else 0
     whisper_dir = PROJECT_ROOT / "models" / "whisper"
-    whisper_ok = whisper_dir.exists() and any(whisper_dir.iterdir())
+    m_size = str(config.voice.stt.model_size or "small").lower()
+    whisper_ok = whisper_dir.exists() and any(
+        m_size in p.name.lower() for p in whisper_dir.iterdir()
+    )
     espeak_pub = Path(r"C:\Users\Public\.jarvis_espeak")
     checks.append(
         DoctorCheck(
@@ -203,14 +206,19 @@ def run_doctor(config: JarvisConfig) -> DoctorReport:
     # 7. Seguridad y servidor API local
     api_cfg = getattr(config, "api_server", None)
     if api_cfg is not None:
-        safe_bind = is_local_url(f"http://{api_cfg.host}:{api_cfg.port}")
+        safe_bind = is_local_url(f"http://{api_cfg.host}:{api_cfg.port}") and not bool(getattr(api_cfg, "phone_link_enabled", False))
         busy = _is_port_listening(api_cfg.host, api_cfg.port)
+        bind_note = (
+            "0.0.0.0 (LAN móvil con llave 256-bit)"
+            if getattr(api_cfg, "phone_link_enabled", False)
+            else ("loopback seguro" if safe_bind else "RIESGO: expuesto en red")
+        )
         checks.append(
             DoctorCheck(
                 "Servidor API local",
-                "fail" if (api_cfg.enabled and not safe_bind) else "ok",
+                "fail" if (api_cfg.enabled and not safe_bind and not getattr(api_cfg, "phone_link_enabled", False)) else "ok",
                 f"{'ACTIVO' if api_cfg.enabled else 'inactivo'} | bind={api_cfg.host}:{api_cfg.port} "
-                f"({'loopback seguro' if safe_bind else 'RIESGO: expuesto en red'}) | puerto={'en uso' if busy else 'libre'}",
+                f"({bind_note}) | puerto={'en uso' if busy else 'libre'}",
             )
         )
 

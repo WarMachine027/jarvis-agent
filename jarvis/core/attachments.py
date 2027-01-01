@@ -202,26 +202,29 @@ def _process_xlsx(path: Path) -> tuple[str, list[str], str]:
 
     wb = openpyxl.load_workbook(str(path), read_only=True, data_only=True)
     parts: list[str] = []
+    sheet_names = list(wb.sheetnames)
     char_count = 0
-    for sheet_name in wb.sheetnames[:6]:
-        ws = wb[sheet_name]
-        rows_txt: list[str] = [f"--- Hoja: {sheet_name} ---"]
-        for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
-            if r_idx > 60:
-                rows_txt.append("...[más filas en la hoja]")
+    try:
+        for sheet_name in sheet_names[:6]:
+            ws = wb[sheet_name]
+            rows_txt: list[str] = [f"--- Hoja: {sheet_name} ---"]
+            for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
+                if r_idx > 60:
+                    rows_txt.append("...[más filas en la hoja]")
+                    break
+                vals = ["" if v is None else str(v) for v in row[:20]]
+                if any(v.strip() for v in vals):
+                    rows_txt.append(" | ".join(vals))
+            block = "\n".join(rows_txt)
+            if char_count + len(block) > MAX_TEXT_CHARS:
+                parts.append(block[: max(200, MAX_TEXT_CHARS - char_count)] + "\n...[truncado]")
                 break
-            vals = ["" if v is None else str(v) for v in row[:20]]
-            if any(v.strip() for v in vals):
-                rows_txt.append(" | ".join(vals))
-        block = "\n".join(rows_txt)
-        if char_count + len(block) > MAX_TEXT_CHARS:
-            parts.append(block[: max(200, MAX_TEXT_CHARS - char_count)] + "\n...[truncado]")
-            break
-        parts.append(block)
-        char_count += len(block)
-    wb.close()
+            parts.append(block)
+            char_count += len(block)
+    finally:
+        wb.close()
     ctx = (
-        f"[HOJA DE CÁLCULO EXCEL: {path.name} | Hojas: {', '.join(wb.sheetnames)} | Ruta: {path}]\n"
+        f"[HOJA DE CÁLCULO EXCEL: {path.name} | Hojas: {', '.join(sheet_names)} | Ruta: {path}]\n"
         + "\n\n".join(parts)
     )
     return ctx, [], f"📊 {path.name}"
@@ -241,16 +244,19 @@ def _process_zip(path: Path) -> tuple[str, list[str], str]:
 
 
 def _process_text(path: Path) -> tuple[str, list[str], str]:
-    raw = path.read_bytes()
+    total_size = path.stat().st_size
+    max_read_bytes = 512_000
+    with path.open("rb") as f:
+        raw = f.read(max_read_bytes)
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         text = raw.decode("latin-1", errors="replace")
-    truncated = len(text) > MAX_TEXT_CHARS
+    truncated = len(text) > MAX_TEXT_CHARS or total_size > max_read_bytes
     if truncated:
         text = text[:MAX_TEXT_CHARS] + "\n...[truncado; usa read_text_file para leer el resto]"
     ctx = (
-        f"[ARCHIVO DE TEXTO/CÓDIGO: {path.name} | {_human_size(len(raw))} | Ruta: {path}]\n"
+        f"[ARCHIVO DE TEXTO/CÓDIGO: {path.name} | {_human_size(total_size)} | Ruta: {path}]\n"
         f"```\n{text}\n```"
     )
     return ctx, [], f"📃 {path.name}"

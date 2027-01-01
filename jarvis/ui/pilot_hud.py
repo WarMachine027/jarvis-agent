@@ -159,6 +159,7 @@ class PilotSafetyMonitor:
         self.on_stop = on_stop
         self.enabled = True
         self._active_desktop_run = False
+        self._active_ev = threading.Event()
         self._ai_cursor: Optional[tuple[int, int]] = None
         self._ignore_esc_until: float = 0.0
         self._ignore_mouse_until: float = 0.0
@@ -175,16 +176,19 @@ class PilotSafetyMonitor:
     def stop(self) -> None:
         self._stop_thread_ev.set()
         self._active_desktop_run = False
+        self._active_ev.set()
 
     def begin_desktop_step(self) -> None:
         if not self.enabled:
             return
         self._active_desktop_run = True
         self._ai_cursor = _get_cursor_pos()
+        self._active_ev.set()
 
     def end_desktop_run(self) -> None:
         self._active_desktop_run = False
         self._ai_cursor = None
+        self._active_ev.clear()
 
     def mark_own_esc(self) -> None:
         self._ignore_esc_until = time.monotonic() + 0.35
@@ -206,7 +210,8 @@ class PilotSafetyMonitor:
             if not self._active_desktop_run or not self.enabled:
                 was_down = False
                 esc_presses.clear()
-                time.sleep(0.06)
+                # Bloqueo real (0.0% CPU en reposo) hasta begin_desktop_step() o stop()
+                self._active_ev.wait(timeout=1.0)
                 continue
 
             now = time.monotonic()
@@ -274,6 +279,9 @@ def smooth_move_cursor(target_x: int, target_y: int, duration: float = 0.18) -> 
     lift = min(75.0, dist / 5.0)
     dt = duration / steps
     for i in range(1, steps + 1):
+        if mon is not None and mon.enabled and not mon._active_desktop_run:
+            # Parada de emergencia activada durante el vuelo suave
+            return
         t = i / steps
         e = 0.5 - 0.5 * math.cos(math.pi * t)
         nx = round(x0 + (tx - x0) * e)
@@ -326,14 +334,23 @@ class PilotHudOverlay:
 
         # Hacerla click-through en Win32 para que jamás robe foco ni bloquee clics debajo
         try:
-            hwnd = ctypes.windll.user32.GetParent(win.winfo_id()) or win.winfo_id()
+            from ctypes import wintypes
+
+            user32 = ctypes.windll.user32
+            user32.GetParent.argtypes = [wintypes.HWND]
+            user32.GetParent.restype = wintypes.HWND
+            user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+            user32.GetWindowLongW.restype = wintypes.LONG
+            user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+            user32.SetWindowLongW.restype = wintypes.LONG
+            hwnd = user32.GetParent(wintypes.HWND(win.winfo_id())) or wintypes.HWND(win.winfo_id())
             GWL_EXSTYLE = -20
             WS_EX_LAYERED = 0x00080000
             WS_EX_TRANSPARENT = 0x00000020
             WS_EX_TOOLWINDOW = 0x00000080
             WS_EX_NOACTIVATE = 0x08000000
-            cur = ctypes.windll.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            ctypes.windll.user32.SetWindowLongW(
+            cur = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(
                 hwnd,
                 GWL_EXSTYLE,
                 cur | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -365,6 +382,7 @@ class PilotHudOverlay:
         self._status = status
         self._kind = state_kind
         self._hide_at = time.monotonic() + 2.2
+        self._win.deiconify()
         if self._anim_job is None:
             self._animate()
 

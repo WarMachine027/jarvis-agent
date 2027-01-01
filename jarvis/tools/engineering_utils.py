@@ -9,11 +9,12 @@ from __future__ import annotations
 import ast
 import math
 import operator
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from jarvis.core.updater import find_git_executable
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
 _SAFE_OPS = {
@@ -91,6 +92,8 @@ def calc_math(expression: str) -> ToolResult:
     try:
         tree = ast.parse(expr, mode="eval")
         val = _eval_ast(tree)
+        if not math.isfinite(val):
+            return ToolResult(ok=False, output=f"El resultado de '{expression}' no es un número finito ({val}).")
         formatted = int(val) if val.is_integer() and abs(val) < 1e15 else round(val, 8)
         return ToolResult(ok=True, output={"expression": expression, "result": formatted})
     except Exception as exc:
@@ -144,13 +147,7 @@ def convert_units(value: float, from_unit: str, to_unit: str) -> ToolResult:
 
 def git_repo_status(repo_path: str = "") -> ToolResult:
     """Consulta rama actual, cambios pendientes y últimos 5 commits de un repositorio Git local."""
-    git_bin = shutil.which("git")
-    if not git_bin:
-        cand = Path.home() / "AppData" / "Local" / "GitHubDesktop"
-        if cand.exists():
-            hits = list(cand.rglob("git.exe"))
-            if hits:
-                git_bin = str(hits[0])
+    git_bin, git_env = find_git_executable()
     if not git_bin:
         return ToolResult(ok=False, output="No se encontró git.exe en este equipo.")
 
@@ -158,25 +155,32 @@ def git_repo_status(repo_path: str = "") -> ToolResult:
     if not target.exists():
         return ToolResult(ok=False, output=f"No existe la carpeta: {target}")
 
-    def _run(args: list[str]) -> str:
+    def _run(args: list[str]) -> tuple[int, str]:
         proc = subprocess.run(
-            [git_bin, "-C", str(target), *args],
+            [str(git_bin), "-C", str(target), *args],
             capture_output=True,
             text=True,
             timeout=8,
             encoding="utf-8",
             errors="replace",
-            creationflags=0x08000000,
+            env=git_env,
+            **hidden_subprocess_kwargs(),
         )
-        return (proc.stdout or proc.stderr or "").strip()
+        return proc.returncode, (proc.stdout or proc.stderr or "").strip()
 
+    rc, branch = _run(["rev-parse", "--abbrev-ref", "HEAD"])
+    if rc != 0:
+        return ToolResult(ok=False, output=f"La carpeta '{target}' no es un repositorio Git válido: {branch}")
+
+    _, status = _run(["status", "-s"])
+    _, commits = _run(["log", "-5", "--oneline"])
     return ToolResult(
         ok=True,
         output={
             "path": str(target),
-            "branch": _run(["rev-parse", "--abbrev-ref", "HEAD"]),
-            "status": _run(["status", "-s"]),
-            "recent_commits": _run(["log", "-5", "--oneline"]),
+            "branch": branch,
+            "status": status,
+            "recent_commits": commits,
         },
     )
 

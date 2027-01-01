@@ -68,8 +68,11 @@ def main() -> None:
     finally:
         browser.close()
         print("\nGems locales actuales en data/memory/gems/:")
-        for g in memory.list_gems().output["gems"]:
-            print(f"  - {g['id']}: {g['title']}")
+        gems_res = memory.list_gems()
+        gems_list = gems_res.output.get("gems", []) if isinstance(gems_res.output, dict) else []
+        for g in gems_list:
+            if isinstance(g, dict):
+                print(f"  - {g.get('id', '?')}: {g.get('title', '')}")
 
 
 if __name__ == "__main__":

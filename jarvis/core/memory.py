@@ -94,13 +94,21 @@ class MemoryManager:
             return default
 
     def _save_json(self, path: Path, data: Any) -> None:
-        """Escritura atómica (.tmp -> os.replace) para impedir JSON truncados o corruptos (#525)."""
+        """Escritura atómica (.tmp único -> os.replace) para impedir JSON truncados o corruptos (#525)."""
         import os
+        import threading
         with self._io_lock:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(path.suffix + ".tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp, path)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
     @staticmethod
     def _extract_fact_slot(fact_text: str) -> Optional[str]:
@@ -134,46 +142,106 @@ class MemoryManager:
         clean_fact = sanitize_for_memory(raw_fact)
         if not clean_fact:
             return ToolResult(ok=False, output="El hecho está vacío tras sanitizar.")
-        facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
-        slot = self._extract_fact_slot(clean_fact)
-        superseded = 0
-        if slot:
-            kept: list[dict[str, str]] = []
-            for f in facts:
-                old_txt = f.get("fact", "")
-                if old_txt.lower() != clean_fact.lower() and self._extract_fact_slot(old_txt) == slot:
-                    superseded += 1
-                    continue
-                kept.append(f)
-            facts = kept
+        with self._io_lock:
+            facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
+            slot = self._extract_fact_slot(clean_fact)
+            superseded = 0
+            if slot:
+                kept: list[dict[str, str]] = []
+                for f in facts:
+                    old_txt = f.get("fact", "")
+                    if old_txt.lower() != clean_fact.lower() and self._extract_fact_slot(old_txt) == slot:
+                        superseded += 1
+                        continue
+                    kept.append(f)
+                facts = kept
 
-        entry = {
-            "category": (category or "").strip() or "general",
-            "fact": clean_fact,
-            "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-        }
-        if not any(f.get("fact", "").lower() == entry["fact"].lower() for f in facts):
-            facts.append(entry)
-            self._save_json(self.facts_file, facts[-200:])
+            entry = {
+                "category": (category or "").strip() or "general",
+                "fact": clean_fact,
+                "saved_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+            }
+            already_present = any(f.get("fact", "").lower() == entry["fact"].lower() for f in facts)
+            if not already_present:
+                facts.append(entry)
+            if not already_present or superseded > 0:
+                self._save_json(self.facts_file, facts[-200:])
         extra = f" (actualizó {superseded} dato anterior obsoleto)" if superseded else ""
         return ToolResult(ok=True, output=f"Recordado en memoria local ({entry['category']}): {entry['fact']}{extra}")
 
-    def forget_fact(self, query: str) -> ToolResult:
-        """Olvida hechos o procedimientos aprendidos que coincidan con la búsqueda del usuario (OpenUltron forget)."""
-        q = (query or "").strip().lower()
-        if not q:
-            return ToolResult(ok=False, output="Indica qué dato deseas que olvide.")
-        facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
-        kept_facts = [f for f in facts if q not in f"{f.get('category','')} {f.get('fact','')}".lower()]
-        removed_f = len(facts) - len(kept_facts)
-        if removed_f:
-            self._save_json(self.facts_file, kept_facts)
+    @staticmethod
+    def _norm_mem_text(text: str) -> str:
+        t = unicodedata.normalize("NFKD", (text or "").strip().lower())
+        t = "".join(ch for ch in t if not unicodedata.combining(ch))
+        t = re.sub(r"[^\w\s]", " ", t)
+        return re.sub(r"\s+", " ", t).strip()
 
-        pbs: list[dict[str, str]] = self._load_json(self.playbooks_file, [])
-        kept_pbs = [p for p in pbs if q not in f"{p.get('app','')} {p.get('task','')} {p.get('steps','')}".lower()]
-        removed_p = len(pbs) - len(kept_pbs)
-        if removed_p:
-            self._save_json(self.playbooks_file, kept_pbs)
+    def _matches_forget_query(self, q_raw: str, q_norm: str, q_tokens: set[str], q_slot: Optional[str], blob: str, fact_text: str) -> bool:
+        import difflib
+
+        b_norm = self._norm_mem_text(blob)
+        f_norm = self._norm_mem_text(fact_text)
+        if q_norm and (q_norm in b_norm or (len(f_norm) >= 6 and f_norm in q_norm)):
+            return True
+        if q_slot and self._extract_fact_slot(fact_text) == q_slot:
+            return True
+        if q_tokens:
+            b_tokens = set(b_norm.split())
+            overlap = len(q_tokens & b_tokens) / float(len(q_tokens))
+            if overlap >= 0.68:
+                return True
+        if q_norm and f_norm and difflib.SequenceMatcher(None, q_norm, f_norm).ratio() >= 0.74:
+            return True
+        return False
+
+    def forget_fact(self, query: str) -> ToolResult:
+        """Olvida hechos o procedimientos usando coincidencia exacta, sin tildes, por slot y difusa (OpenUltron #579)."""
+        q_raw = (query or "").strip()
+        q_norm = self._norm_mem_text(q_raw)
+        if not q_norm:
+            return ToolResult(ok=False, output="Indica qué dato deseas que olvide.")
+        stops = {"el", "la", "los", "las", "un", "una", "de", "del", "en", "es", "mi", "mis", "que", "yo", "sobre", "por", "para", "con", "su", "sus"}
+        q_tokens = {t for t in q_norm.split() if len(t) >= 2 and t not in stops}
+        q_slot = self._extract_fact_slot(q_raw)
+        if not q_slot:
+            slot_hints = (
+                (("donde vivo", "mi ciudad", "ciudad"), "vivo_en"),
+                (("mi nombre", "mi apodo"), "nombre_usuario"),
+                (("mi correo", "mi email"), "correo_principal"),
+                (("mi carrera",), "carrera"),
+                (("donde trabajo", "mi trabajo"), "trabajo_en"),
+            )
+            for phrases, slot_name in slot_hints:
+                if any(ph in q_norm for ph in phrases):
+                    q_slot = slot_name
+                    break
+
+        with self._io_lock:
+            facts: list[dict[str, str]] = self._load_json(self.facts_file, [])
+            kept_facts = [
+                f for f in facts
+                if not self._matches_forget_query(
+                    q_raw, q_norm, q_tokens, q_slot,
+                    f"{f.get('category','')} {f.get('fact','')}",
+                    f.get("fact", ""),
+                )
+            ]
+            removed_f = len(facts) - len(kept_facts)
+            if removed_f:
+                self._save_json(self.facts_file, kept_facts)
+
+            pbs: list[dict[str, str]] = self._load_json(self.playbooks_file, [])
+            kept_pbs = [
+                p for p in pbs
+                if not self._matches_forget_query(
+                    q_raw, q_norm, q_tokens, None,
+                    f"{p.get('app','')} {p.get('task','')} {p.get('steps','')}",
+                    f"{p.get('app','')} {p.get('task','')}",
+                )
+            ]
+            removed_p = len(pbs) - len(kept_pbs)
+            if removed_p:
+                self._save_json(self.playbooks_file, kept_pbs)
 
         if removed_f == 0 and removed_p == 0:
             return ToolResult(ok=False, output=f"No encontré ningún recuerdo que coincida con '{query}'.")
@@ -213,29 +281,30 @@ class MemoryManager:
         """Guarda un procedimiento aprendido sobre cómo usar una app para reutilizarlo en el futuro."""
         if contains_prompt_injection(steps or ""):
             return ToolResult(ok=False, output="Procedimiento rechazado por contener instrucciones de control sospechosas.")
-        playbooks: list[dict[str, str]] = self._load_json(self.playbooks_file, [])
-        key_app = sanitize_for_memory(app_name)
-        key_task = sanitize_for_memory(task)
-        clean_steps = sanitize_for_memory(steps)
-        now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        with self._io_lock:
+            playbooks: list[dict[str, str]] = self._load_json(self.playbooks_file, [])
+            key_app = sanitize_for_memory(app_name)
+            key_task = sanitize_for_memory(task)
+            clean_steps = sanitize_for_memory(steps)
+            now = datetime.now().strftime("%Y-%m-%d %H:%M")
 
-        updated = False
-        for pb in playbooks:
-            if pb.get("app", "").lower() == key_app.lower() and pb.get("task", "").lower() == key_task.lower():
-                pb["steps"] = clean_steps
-                pb["updated_at"] = now
-                updated = True
-                break
-        if not updated:
-            playbooks.append(
-                {
-                    "app": key_app,
-                    "task": key_task,
-                    "steps": clean_steps,
-                    "updated_at": now,
-                }
-            )
-        self._save_json(self.playbooks_file, playbooks[-150:])
+            updated = False
+            for pb in playbooks:
+                if pb.get("app", "").lower() == key_app.lower() and pb.get("task", "").lower() == key_task.lower():
+                    pb["steps"] = clean_steps
+                    pb["updated_at"] = now
+                    updated = True
+                    break
+            if not updated:
+                playbooks.append(
+                    {
+                        "app": key_app,
+                        "task": key_task,
+                        "steps": clean_steps,
+                        "updated_at": now,
+                    }
+                )
+            self._save_json(self.playbooks_file, playbooks[-150:])
         return ToolResult(
             ok=True,
             output=f"Aprendizaje guardado para '{key_app}' ({key_task}). Lo recordaré la próxima vez.",

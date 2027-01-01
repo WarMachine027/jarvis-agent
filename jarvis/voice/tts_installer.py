@@ -101,10 +101,15 @@ def prune_obsolete_rvc_files() -> list[Path]:
                         removed.append(f)
                     except OSError:
                         pass
-    # Limpiar descargas interrumpidas (.part) en todo models/
+    # Limpiar descargas interrumpidas (.part) antiguas (>120s) en todo models/ para no borrar descargas activas en paralelo
+    import time as _t
+
+    now_ts = _t.time()
     if models_dir.exists():
         for part in models_dir.rglob("*.part"):
             try:
+                if (now_ts - part.stat().st_mtime) < 120.0:
+                    continue
                 part.unlink(missing_ok=True)
                 removed.append(part)
             except OSError:
@@ -740,7 +745,20 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
 
 
 def is_item_installed(item: VoiceCatalogItem) -> bool:
+    if item.id == "rvc_actor_cortana":
+        from jarvis.voice.rvc_engine import find_cortana_piper_model
+
+        return find_cortana_piper_model() is not None
     return all((PROJECT_ROOT / rel).exists() and (PROJECT_ROOT / rel).stat().st_size > 100 for _, rel in item.files)
+
+
+def is_item_update_available(item: VoiceCatalogItem, local_manifest: Optional[dict[str, dict[str, object]]] = None) -> bool:
+    if not (item.engine == "rvc" and item.id.startswith("rvc_actor_")):
+        return False
+    if not is_item_installed(item):
+        return False
+    lm = local_manifest if local_manifest is not None else load_local_rvc_manifest()
+    return any(not is_rvc_asset_up_to_date(PROJECT_ROOT / rel, lm) for _, rel in item.files)
 
 
 def list_installed_piper_voices() -> list[str]:
@@ -752,17 +770,27 @@ def list_installed_piper_voices() -> list[str]:
 
 def list_sapi_voices() -> list[str]:
     """Lista las voces offline integradas en Windows 11 (SAPI5)."""
+    co_init = False
     try:
         import pythoncom
         import win32com.client
 
         pythoncom.CoInitialize()
+        co_init = True
         speaker = win32com.client.Dispatch("SAPI.SpVoice")
         voices = speaker.GetVoices()
         return [str(voices.Item(i).GetDescription()) for i in range(voices.Count)]
     except Exception as exc:
         logger.debug("No se pudieron listar voces SAPI5: %s", exc)
         return []
+    finally:
+        if co_init:
+            try:
+                import pythoncom
+
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
 
 
 EDGE_SPANISH_VOICES = [
@@ -819,7 +847,15 @@ EDGE_SPANISH_VOICES = [
 
 
 def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB] = None) -> bool:
-    """Descarga todos los archivos de una entrada del catálogo con progreso."""
+    """Descarga todos los archivos de forma atómica (sin borrar la versión funcional antes de completar)."""
+    import threading
+    import time as _time
+
+    _manifest_lock = getattr(install_voice_item, "_manifest_lock", None)
+    if _manifest_lock is None:
+        _manifest_lock = threading.Lock()
+        install_voice_item._manifest_lock = _manifest_lock  # type: ignore[attr-defined]
+
     total_files = len(item.files)
     is_official_rvc = item.engine == "rvc" and item.id.startswith("rvc_actor_")
     local_manifest = load_local_rvc_manifest() if is_official_rvc else {}
@@ -832,8 +868,6 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
                     if progress_cb:
                         progress_cb(f"[{idx}/{total_files}] {dest.name} ya está actualizado.", int(idx * 100 / total_files))
                     continue
-                if dest.exists():
-                    dest.unlink(missing_ok=True)
             elif dest.exists() and dest.stat().st_size > 100:
                 if progress_cb:
                     progress_cb(f"[{idx}/{total_files}] {dest.name} ya instalado.", int(idx * 100 / total_files))
@@ -843,9 +877,17 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
                 progress_cb(f"[{idx}/{total_files}] Descargando {dest.name}...", int((idx - 1) * 100 / total_files))
 
             tmp_path = dest.with_suffix(dest.suffix + ".part")
-            expected_total = 0
+            # Si vamos a actualizar un archivo ya existente, empezar .part limpio para no mezclar bytes viejos y nuevos
+            if dest.exists() and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+            manifest_size = int((RVC_RELEASE_MANIFEST.get(dest.name) or {}).get("size") or 0) if is_official_rvc else 0
+            expected_total = manifest_size
             for attempt in range(15):
                 cur_bytes = tmp_path.stat().st_size if tmp_path.exists() else 0
+                if expected_total > 0 and cur_bytes > expected_total:
+                    tmp_path.unlink(missing_ok=True)
+                    cur_bytes = 0
                 headers = {"User-Agent": "JarvisLocalSetup/1.0"}
                 if cur_bytes > 0:
                     headers["Range"] = f"bytes={cur_bytes}-"
@@ -859,7 +901,7 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
                             mode = "ab"
                             done = cur_bytes
                         else:
-                            total = cl
+                            total = cl or expected_total
                             mode = "wb"
                             done = 0
                         if total > 0:
@@ -880,29 +922,56 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
                                     )
                     if expected_total <= 0 or tmp_path.stat().st_size >= expected_total:
                         break
+                except urllib.error.HTTPError as http_exc:
+                    if http_exc.code == 416:
+                        tmp_path.unlink(missing_ok=True)
+                        continue
+                    if http_exc.code in (401, 403, 404):
+                        raise
+                    if attempt >= 14:
+                        raise
+                    _time.sleep(1.5)
                 except Exception as retry_exc:
                     if attempt >= 14:
                         raise
-                    import time as _time
-
                     logger.debug("Reintentando descarga %s (intento %d): %s", dest.name, attempt + 1, retry_exc)
                     _time.sleep(1.5)
-            if expected_total > 0 and tmp_path.stat().st_size < expected_total:
-                raise IOError(f"Descarga incompleta de {dest.name} ({tmp_path.stat().st_size}/{expected_total} bytes)")
+
+            actual_size = tmp_path.stat().st_size if tmp_path.exists() else 0
+            if actual_size <= 100:
+                raise IOError(f"Descarga vacía o fallida de {dest.name}")
+            if manifest_size > 0 and actual_size != manifest_size:
+                tmp_path.unlink(missing_ok=True)
+                raise IOError(f"Tamaño inesperado en {dest.name} ({actual_size}/{manifest_size} bytes)")
+            if expected_total > 0 and actual_size < expected_total:
+                raise IOError(f"Descarga incompleta de {dest.name} ({actual_size}/{expected_total} bytes)")
+
             if url.lower().split("?", 1)[0].endswith(".zip") and zipfile.is_zipfile(tmp_path):
                 with zipfile.ZipFile(tmp_path, "r") as zf:
-                    zf.extractall(dest.parent)
+                    dest_root = dest.parent.resolve()
+                    for member in zf.namelist():
+                        mp = (dest_root / member).resolve()
+                        if not mp.is_relative_to(dest_root):
+                            raise IOError(f"Ruta inválida en ZIP: {member}")
+                    zf.extractall(dest_root)
                 tmp_path.unlink(missing_ok=True)
             else:
                 tmp_path.replace(dest)
+                # Invalidar caché ONNX FP32 viejo si se actualizó el .pth
+                if dest.suffix.lower() == ".pth":
+                    old_onnx = dest.with_suffix(".dec.fp32.onnx")
+                    if old_onnx.exists():
+                        old_onnx.unlink(missing_ok=True)
 
-        # Limpiar archivos legacy y registrar versión exacta en .manifest.json
+        # Limpiar archivos legacy y registrar versión exacta en .manifest.json bajo lock
         if is_official_rvc and item.files:
-            for _, rel in item.files:
-                fname = (PROJECT_ROOT / rel).name
-                if fname in RVC_RELEASE_MANIFEST:
-                    local_manifest[fname] = dict(RVC_RELEASE_MANIFEST[fname])
-            save_local_rvc_manifest(local_manifest)
+            with _manifest_lock:
+                lm_fresh = load_local_rvc_manifest()
+                for _, rel in item.files:
+                    fname = (PROJECT_ROOT / rel).name
+                    if fname in RVC_RELEASE_MANIFEST:
+                        lm_fresh[fname] = dict(RVC_RELEASE_MANIFEST[fname])
+                save_local_rvc_manifest(lm_fresh)
             prune_obsolete_rvc_files()
         if progress_cb:
             progress_cb(f"✓ {item.label} instalada.", 100)
@@ -915,21 +984,32 @@ def install_voice_item(item: VoiceCatalogItem, progress_cb: Optional[ProgressCB]
 
 
 def uninstall_voice_item(item: VoiceCatalogItem) -> tuple[bool, float]:
-    """Elimina los archivos locales de una voz para liberar espacio en disco.
-
-    Devuelve (ok, mb_liberados).
-    """
+    """Elimina los archivos locales de una voz (incluyendo caché .dec.fp32.onnx) y libera espacio en disco."""
     freed_bytes = 0
     try:
+        removed_names: list[str] = []
         for _, rel_dest in item.files:
             dest = PROJECT_ROOT / rel_dest
-            if dest.exists():
-                freed_bytes += dest.stat().st_size
-                dest.unlink(missing_ok=True)
-            part = dest.with_suffix(dest.suffix + ".part")
-            if part.exists():
-                freed_bytes += part.stat().st_size
-                part.unlink(missing_ok=True)
+            for cand in (dest, dest.with_suffix(dest.suffix + ".part"), dest.with_suffix(".dec.fp32.onnx")):
+                if cand.exists():
+                    freed_bytes += cand.stat().st_size
+                    cand.unlink(missing_ok=True)
+            removed_names.append(dest.name)
+        if item.engine == "rvc":
+            lm = load_local_rvc_manifest()
+            changed = False
+            for nm in removed_names:
+                if nm in lm:
+                    lm.pop(nm, None)
+                    changed = True
+            if changed:
+                save_local_rvc_manifest(lm)
+            try:
+                from jarvis.voice.rvc_engine import RVC_ENGINE
+
+                RVC_ENGINE.unload()
+            except Exception:
+                pass
         return True, round(freed_bytes / (1024 * 1024), 1)
     except Exception as exc:
         logger.exception("Error desinstalando voz %s: %s", item.id, exc)

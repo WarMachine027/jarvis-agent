@@ -206,7 +206,7 @@ class StudioController:
 
                 # Bus reactivo de audio (30 Hz cuando activo, silencio cuando idle)
                 try:
-                    rms, bands, src = AUDIO_BUS.sample()
+                    rms, bands, src = AUDIO_BUS.sample_now()
                     is_active = rms > 0.015 or src != "idle"
                     if is_active or not last_audio_idle:
                         self.hub.publish(
@@ -226,7 +226,7 @@ class StudioController:
                 if now - last_vram > 4.0:
                     last_vram = now
                     try:
-                        running = self.app.llm.list_running_models()
+                        running = self.app.llm.get_running_models()
                         self.hub.publish(
                             "vram",
                             {
@@ -249,10 +249,19 @@ class StudioController:
         self.hub.publish("console", {"text": redact_secrets(str(text)), "level": level, "ts": time.strftime("%H:%M:%S")})
 
     def _query_vram_mb(self) -> Optional[dict[str, int]]:
+        import shutil
+
+        if not getattr(self, "_nvidia_smi_checked", False):
+            self._nvidia_smi_checked = True
+            self._nvidia_smi_path = shutil.which("nvidia-smi")
+        if not getattr(self, "_nvidia_smi_path", None):
+            return None
         try:
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             r = subprocess.run(
-                ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
-                capture_output=True, text=True, timeout=2.0, creationflags=0x08000000,
+                [self._nvidia_smi_path, "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=2.0, **hidden_subprocess_kwargs(),
             )
             if r.returncode == 0 and r.stdout.strip():
                 used, total = [int(x.strip()) for x in r.stdout.strip().splitlines()[0].split(",")[:2]]
@@ -264,6 +273,7 @@ class StudioController:
     def _ensure_tts(self):
         if getattr(self.app, "tts", None) is not None:
             self.app.tts.config = self.app.config.voice.tts
+            self.app.tts.output_device = self.app.config.voice.output_device
             return self.app.tts
         if self._tts is None:
             from jarvis.voice.tts import LocalTTS
@@ -273,16 +283,20 @@ class StudioController:
                 cfg.voice.tts,
                 model_path=cfg.resolve_path(cfg.voice.tts.voice_model),
                 config_path=cfg.resolve_path(cfg.voice.tts.voice_config),
+                output_device=cfg.voice.output_device,
+                kokoro_model_path=cfg.resolve_path(cfg.voice.tts.kokoro_model),
+                kokoro_voices_path=cfg.resolve_path(cfg.voice.tts.kokoro_voices),
             )
             self._tts.load()
         else:
             self._tts.config = self.app.config.voice.tts
+            self._tts.output_device = self.app.config.voice.output_device
         return self._tts
 
     def _model_caps_dict(self, model_name: Optional[str] = None) -> dict[str, Any]:
         target = model_name or self.app.config.llm.model
         try:
-            caps = self.app.llm.get_model_capabilities(target)
+            caps = self.app.llm.get_capabilities(target)
             return {
                 "model": target,
                 "tools": bool(caps.tools),
@@ -317,21 +331,35 @@ class StudioController:
             return []
 
     def _list_gems(self) -> list[dict[str, Any]]:
-        gems_dir = PROJECT_ROOT / "data" / "memory"
-        if not gems_dir.exists():
-            return []
-        out = []
+        gems_dir = PROJECT_ROOT / "data" / "memory" / "gems"
+        out: list[dict[str, Any]] = []
         try:
             mem = getattr(self.app, "memory", None)
             if mem is not None and hasattr(mem, "list_gems"):
-                for g in mem.list_gems():
-                    out.append({"name": g.get("name", ""), "description": g.get("description", ""), "instructions": g.get("instructions", "")})
-                return out
+                res = mem.list_gems()
+                items = res.output.get("gems", []) if hasattr(res, "output") and isinstance(res.output, dict) else (res if isinstance(res, list) else [])
+                for g in items:
+                    if isinstance(g, dict):
+                        gid = str(g.get("id") or g.get("name") or "")
+                        content = ""
+                        if hasattr(mem, "get_gem_content") and gid:
+                            try:
+                                content = str(mem.get_gem_content(gid) or "")
+                            except Exception:
+                                content = ""
+                        out.append({
+                            "id": gid,
+                            "name": str(g.get("name") or gid),
+                            "description": str(g.get("description") or ""),
+                            "instructions": content or str(g.get("instructions") or ""),
+                        })
+                if out:
+                    return out
         except Exception:
             pass
-        for fp in sorted(gems_dir.glob("*.md")):
-            if fp.stem.startswith("gem_"):
-                out.append({"name": fp.stem[4:], "description": "", "instructions": fp.read_text(encoding="utf-8", errors="replace")})
+        if gems_dir.exists():
+            for fp in sorted(gems_dir.glob("*.md")):
+                out.append({"id": fp.stem, "name": fp.stem, "description": "", "instructions": fp.read_text(encoding="utf-8", errors="replace")})
         return out
 
     def _voice_catalog_payload(self) -> list[dict[str, Any]]:
@@ -365,7 +393,7 @@ class StudioController:
             pass
         running_models = []
         try:
-            running_models = self.app.llm.list_running_models()
+            running_models = self.app.llm.get_running_models()
         except Exception:
             pass
         hw = {}
@@ -379,10 +407,10 @@ class StudioController:
             audio_devs = list_audio_devices()
         except Exception:
             pass
-        mcp_status = []
+        mcp_status: dict[str, Any] = {}
         try:
             if hasattr(self.app, "mcp") and self.app.mcp:
-                mcp_status = list(self.app.mcp.get_status())
+                mcp_status = dict(self.app.mcp.get_status() or {})
         except Exception:
             pass
 
@@ -485,10 +513,13 @@ class StudioController:
 
     def render_logo_png(self) -> bytes:
         import io
+        from PIL import Image
 
         mode = str(getattr(self.app.config.ui, "mandala_mode", "jarvis_ultron") or "jarvis_ultron")
         accent = str(getattr(self.app.config.theme, "accent", "#f59e0b") or "#f59e0b")
         img = recolor_logo_image(size=64, accent_hex=accent, mode=mode)
+        if img is None:
+            img = Image.new("RGBA", (64, 64), (15, 20, 30, 255))
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue()
@@ -539,10 +570,13 @@ class StudioController:
                 elif kind == "thinking" and payload.get("text"):
                     self.log_console(payload["text"], "think")
                 elif kind == "tool_call":
-                    self.log_console(f"🛠 {payload.get('name', 'tool')}({payload.get('args', '')})", "tool")
+                    args_val = payload.get("arguments", payload.get("args", ""))
+                    self.log_console(f"🛠 {payload.get('name', 'tool')}({args_val})", "tool")
                     self.hub.publish("state", {"state": "executing", "detail": str(payload.get("name", ""))})
                 elif kind == "tool_result":
-                    self.log_console(f"✓ {payload.get('name', 'tool')}: {str(payload.get('result', ''))[:240]}", "ok")
+                    prev_val = payload.get("preview", payload.get("result", ""))
+                    icon = "✓" if payload.get("ok", True) else "✗"
+                    self.log_console(f"{icon} {payload.get('name', 'tool')}: {str(prev_val)[:240]}", "ok" if payload.get("ok", True) else "warn")
 
             try:
                 reply = self.app.agent.run(clean, attachments=atts or None, on_event=_on_evt)
@@ -599,6 +633,22 @@ class StudioController:
         self.hub.publish("state", {"state": "listening", "detail": "Cancelado"})
         return {"ok": True}
 
+    @staticmethod
+    def _merge_pydantic_dict(target: Any, updates: dict[str, Any]) -> None:
+        from pydantic import BaseModel
+
+        for k, v in updates.items():
+            if not hasattr(target, k):
+                continue
+            cur = getattr(target, k)
+            if isinstance(cur, BaseModel) and isinstance(v, dict):
+                StudioController._merge_pydantic_dict(cur, v)
+            else:
+                try:
+                    setattr(target, k, v)
+                except Exception:
+                    pass
+
     def update_config_section(self, payload: dict[str, Any]) -> dict[str, Any]:
         cfg = self.app.config
         for section, vals in payload.items():
@@ -607,22 +657,24 @@ class StudioController:
             target = getattr(cfg, section, None)
             if target is None:
                 continue
-            for k, v in vals.items():
-                if hasattr(target, k):
-                    try:
-                        setattr(target, k, v)
-                    except Exception:
-                        pass
+            self._merge_pydantic_dict(target, vals)
         save_config(cfg, self.config_path)
+        if "llm" in payload and hasattr(self.app, "llm"):
+            try:
+                self.app.llm.config = cfg.llm
+                self.app.llm.reload_client()
+            except Exception:
+                pass
         if "theme" in payload or ("ui" in payload and "mandala_mode" in payload["ui"]):
             try:
-                ensure_themed_icon_file(cfg.theme.accent, cfg.ui.mandala_mode)
+                ensure_themed_icon_file(cfg.theme.accent, mode=cfg.ui.mandala_mode)
             except Exception:
                 pass
         if "voice" in payload:
             tts_obj = getattr(self.app, "tts", None) or self._tts
             if tts_obj is not None:
                 tts_obj.config = cfg.voice.tts
+                tts_obj.output_device = cfg.voice.output_device
                 if hasattr(tts_obj, "reset_engine"):
                     tts_obj.reset_engine()
         self.hub.publish("config_updated", {"config": cfg.model_dump(mode="python")})
@@ -641,11 +693,22 @@ class StudioController:
         if action == "release_vram":
             def _w() -> None:
                 self.log_console("Liberando VRAM (Modo Juego)...", "info")
-                ok = self.app.llm.unload() if hasattr(self.app.llm, "unload") else False
+                if hasattr(self.app, "release_all_vram"):
+                    self.app.release_all_vram()
+                    ok = True
+                elif hasattr(self.app.llm, "unload_all_models"):
+                    ok = self.app.llm.unload_all_models() > 0
+                else:
+                    ok = False
                 self.log_console("VRAM liberada (0 MB) ✓" if ok else "Intento de liberación completado.", "ok")
                 self.hub.publish("vram", {"running": [], "vram_mb": self._query_vram_mb()})
             threading.Thread(target=_w, daemon=True).start()
             return {"ok": True}
+
+        if action == "pause_toggle":
+            if hasattr(self.app, "toggle_pause_listening"):
+                self.app.toggle_pause_listening()
+            return {"ok": True, "paused": bool(self.app.state.is_paused)}
 
         if action == "test_ollama":
             try:
@@ -683,15 +746,18 @@ class StudioController:
             item = next((x for x in VOICE_CATALOG if x.id == vid), None)
             if item is None:
                 return {"ok": False, "error": f"Voz no encontrada: {vid}"}
+            if not hasattr(self, "_voice_install_lock"):
+                self._voice_install_lock = threading.Lock()
             def _inst() -> None:
-                self.log_console(f"Instalando/actualizando {item.label}...", "info")
-                ok = install_voice_item(
-                    item,
-                    progress_cb=lambda m, p: self.hub.publish("voice_progress", {"id": vid, "msg": m, "pct": p}),
-                )
-                self.hub.publish("voice_progress", {"id": vid, "msg": "Listo" if ok else "Error", "pct": 100 if ok else 0, "done": True, "ok": ok})
-                self.hub.publish("voices_changed", {"voice_catalog": self._voice_catalog_payload()})
-            threading.Thread(target=_inst, daemon=True).start()
+                with self._voice_install_lock:
+                    self.log_console(f"Instalando/actualizando {item.label}...", "info")
+                    ok = install_voice_item(
+                        item,
+                        progress_cb=lambda m, p: self.hub.publish("voice_progress", {"id": vid, "msg": m, "pct": p}),
+                    )
+                    self.hub.publish("voice_progress", {"id": vid, "msg": "Listo" if ok else "Error", "pct": 100 if ok else 0, "done": True, "ok": ok})
+                    self.hub.publish("voices_changed", {"voice_catalog": self._voice_catalog_payload()})
+            threading.Thread(target=_inst, name=f"StudioVoiceInst-{vid}", daemon=True).start()
             return {"ok": True}
 
         if action == "uninstall_voice":
@@ -710,16 +776,35 @@ class StudioController:
             def _dict() -> None:
                 try:
                     self.hub.publish("state", {"state": "recording", "detail": "Escuchando dictado..."})
-                    audio = record_command(self.app.config.voice)
+                    vcfg = self.app.config.voice
+                    audio = record_command(
+                        sample_rate=vcfg.sample_rate,
+                        input_device=vcfg.input_device,
+                        rms_threshold=float(vcfg.wake_word.min_rms_threshold),
+                        silence_duration_sec=vcfg.wake_word.silence_duration_sec,
+                        max_duration_sec=vcfg.wake_word.max_command_sec,
+                        initial_wait_sec=8.0,
+                        stop_event=self._cancel_ev,
+                    )
                     self.hub.publish("state", {"state": "thinking", "detail": "Transcribiendo..."})
-                    txt = self.app.stt.transcribe(audio) if audio is not None and len(audio) > 0 else ""
+                    if self.app.stt is None:
+                        from jarvis.voice.stt import LocalSTT
+
+                        self.app.stt = LocalSTT(
+                            config=vcfg.stt,
+                            language=vcfg.language,
+                            download_root=self.app.config.resolve_path("models/whisper"),
+                            assistant_name=self.app.config.identity.name,
+                        )
+                        self.app.stt.load()
+                    txt = self.app.stt.transcribe_pcm(audio, sample_rate=vcfg.sample_rate) if audio is not None and len(audio) > 0 else ""
                     self.hub.publish("dictation", {"text": (txt or "").strip()})
                 except Exception as exc:
                     self.log_console(f"Error en dictado: {exc}", "err")
                     self.hub.publish("dictation", {"text": "", "error": str(exc)})
                 finally:
                     self.hub.publish("state", {"state": "listening", "detail": "Listo"})
-            threading.Thread(target=_dict, daemon=True).start()
+            threading.Thread(target=_dict, name="StudioDictate", daemon=True).start()
             return {"ok": True}
 
         if action == "check_updates":
@@ -736,11 +821,11 @@ class StudioController:
         if action == "switch_to_tkinter":
             self.app.config.ui.engine = "tkinter"
             save_config(self.app.config, self.config_path)
-            threading.Timer(0.25, restart_updated_application).start()
+            restart_updated_application(wait_pid=os.getpid())
             return {"ok": True, "engine": "tkinter"}
 
         if action == "restart_app":
-            threading.Timer(0.2, restart_updated_application).start()
+            restart_updated_application(wait_pid=os.getpid())
             return {"ok": True}
 
         if action == "toggle_autostart":
@@ -763,23 +848,45 @@ class StudioController:
             return {"ok": True, "skills": self._list_skills()}
 
         if action == "view_skill":
-            path = Path(str(params.get("path") or ""))
+            from jarvis.core.redact import is_sensitive_file
+
+            raw_p = str(params.get("path") or "").strip()
+            if not raw_p:
+                return {"ok": False, "error": "Ruta vacía."}
+            path = Path(raw_p).expanduser().resolve()
+            allowed_roots = [
+                (PROJECT_ROOT / "data" / "skills").resolve(),
+                *(Path(r).expanduser().resolve() for r in (getattr(self.app.config.skills, "roots", None) or [])),
+            ]
+            allowed = any(
+                path == root or path.is_relative_to(root)
+                for root in allowed_roots
+            )
+            if not allowed or is_sensitive_file(path) or path.name.lower() != "skill.md":
+                return {"ok": False, "error": "Acceso denegado: solo se permiten archivos SKILL.md dentro de las raíces configuradas."}
             if path.exists() and path.is_file():
                 return {"ok": True, "content": path.read_text(encoding="utf-8", errors="replace")}
             return {"ok": False, "error": "SKILL.md no encontrado."}
 
         if action == "open_folder":
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             rel = str(params.get("rel") or "")
-            target = PROJECT_ROOT if not rel else (PROJECT_ROOT / rel)
+            root_res = PROJECT_ROOT.resolve()
+            target = root_res if not rel else (root_res / rel).resolve()
+            if target != root_res and not target.is_relative_to(root_res):
+                return {"ok": False, "error": "Ruta fuera del directorio del proyecto."}
             if target.exists():
-                subprocess.Popen(["explorer.exe", str(target)])
+                subprocess.Popen(["explorer.exe", str(target)], **hidden_subprocess_kwargs())
                 return {"ok": True}
             return {"ok": False, "error": "Ruta no encontrada."}
 
         if action == "open_logs":
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             log_file = PROJECT_ROOT / self.app.config.logging.file
             if log_file.exists():
-                subprocess.Popen(["notepad.exe", str(log_file)])
+                subprocess.Popen(["notepad.exe", str(log_file)], **hidden_subprocess_kwargs())
                 return {"ok": True}
             return {"ok": False, "error": "Archivo de log no encontrado."}
 
@@ -796,9 +903,9 @@ class StudioController:
 
         if action == "clear_chat":
             self._chat_history.clear()
-            if hasattr(self.app, "agent") and hasattr(self.app.agent, "reset_history"):
+            if hasattr(self.app, "agent") and hasattr(self.app.agent, "reset_memory"):
                 try:
-                    self.app.agent.reset_history()
+                    self.app.agent.reset_memory()
                 except Exception:
                     pass
             return {"ok": True}
@@ -841,7 +948,8 @@ class StudioController:
             p = CHARACTER_PRESETS.get(ckey)
             if p is None:
                 return {"ok": False, "error": f"Personaje inválido: {ckey}"}
-            self.app.config.voice.tts.engine = "rvc"
+            use_rvc = is_character_rvc_ready(ckey)
+            self.app.config.voice.tts.engine = "rvc" if use_rvc else "kokoro"
             self.app.config.voice.tts.rvc_voice = ckey
             self.app.config.voice.tts.kokoro_voice = ckey
             self.app.config.voice.tts.kokoro_speed = p.default_speed
@@ -849,19 +957,30 @@ class StudioController:
             self.app.config.voice.tts.rvc_pitch_shift = 0
             if sync_id:
                 self.app.config.identity.name = p.character_name
-                self.app.config.voice.wake_word.keywords = list(p.wake_words)
+                existing_kws = [str(w).strip() for w in (self.app.config.voice.wake_word.keywords or []) if str(w).strip()]
+                merged_kws = list(p.wake_words)
+                known_char_kws = {kw.lower() for pr in CHARACTER_PRESETS.values() for kw in pr.wake_words}
+                for w in existing_kws:
+                    if w.lower() not in known_char_kws and w.lower() not in {m.lower() for m in merged_kws}:
+                        merged_kws.append(w)
+                self.app.config.voice.wake_word.keywords = merged_kws
             save_config(self.app.config, self.config_path)
             tts_obj = getattr(self.app, "tts", None) or self._tts
             if tts_obj is not None:
                 tts_obj.config = self.app.config.voice.tts
                 if hasattr(tts_obj, "reset_engine"):
                     tts_obj.reset_engine()
-            return {"ok": True, "config": self.app.config.model_dump(mode="python")}
+            return {"ok": True, "engine": self.app.config.voice.tts.engine, "config": self.app.config.model_dump(mode="python")}
 
         if action == "recommend_vram":
             vram_gb = float(params.get("vram_gb", 8.0))
-            recs = recommend_for_vram(vram_gb)
-            return {"ok": True, "tags": [m.tag for m in recs]}
+            rec_item, rec_msg = recommend_for_vram(vram_gb)
+            return {
+                "ok": True,
+                "tag": rec_item.tag if rec_item is not None else "",
+                "tags": [rec_item.tag] if rec_item is not None else [],
+                "message": rec_msg,
+            }
 
         if action == "pull_model":
             tag = str(params.get("tag") or "").strip()

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import threading
 import time
 import wave
 from pathlib import Path
@@ -37,56 +39,105 @@ class LocalSTT:
         self._wake_model: Optional[Any] = None
         self._wake_model_name: str = ""
         self._wake_load_failed: bool = False
+        self._lock = threading.RLock()
+
+    def unload(self) -> None:
+        """Libera los modelos faster-whisper de RAM/VRAM."""
+        import gc
+
+        with self._lock:
+            self._model = None
+            self._wake_model = None
+            self._wake_load_failed = False
+            gc.collect()
+            try:
+                import torch
+
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            except Exception:
+                pass
+        logger.info("Modelos STT Whisper descargados de RAM/VRAM.")
+
+    def _cpu_threads(self) -> int:
+        return max(2, min(6, (os.cpu_count() or 4) // 2))
 
     def load_wake(self) -> Optional[Any]:
-        """Carga un modelo ultraligero (ej. 'tiny') exclusivo para wake words; si no está disponible, usa el principal."""
-        wake_size = (getattr(self.config, "wake_model_size", "") or "").strip()
-        if not wake_size or wake_size == self.config.model_size:
-            self.load()
-            self._wake_model_name = self.config.model_size
-            return self._model
-        if self._wake_model is not None:
-            return self._wake_model
-        if self._wake_load_failed:
-            self.load()
-            self._wake_model_name = self.config.model_size
-            return self._model
-        t0 = time.monotonic()
-        from faster_whisper import WhisperModel
-        cpu_threads = min(8, os.cpu_count() or 4)
-        # 1) Buscar carpeta directa models/whisper/<wake_size>/model.bin (sin latencia de HF Hub)
-        local_dir = None
-        if self.download_root:
-            cand = Path(self.download_root) / wake_size
-            if (cand / "model.bin").exists():
-                local_dir = str(cand)
-        try:
-            self._wake_model = WhisperModel(
-                local_dir or wake_size,
-                device=self.config.device,
-                compute_type=self.config.compute_type,
-                cpu_threads=cpu_threads,
-                download_root=None if local_dir else self.download_root,
-                local_files_only=True,
-            )
-            self._wake_model_name = wake_size
-            logger.info("faster-whisper wake (%s) cargado localmente en %.2fs", wake_size, time.monotonic() - t0)
-            return self._wake_model
-        except Exception as exc:
-            logger.info("Modelo rápido wake '%s' no encontrado en caché local (%s); usando '%s'.", wake_size, exc, self.config.model_size)
-            self._wake_load_failed = True
-            self.load()
-            self._wake_model_name = self.config.model_size
-            return self._model
+        """Carga un modelo ultraligero (ej. 'tiny') exclusivo para wake words con fallback CUDA->CPU."""
+        with self._lock:
+            wake_size = (getattr(self.config, "wake_model_size", "") or "").strip()
+            if not wake_size or wake_size == self.config.model_size:
+                self.load()
+                self._wake_model_name = self.config.model_size
+                return self._model
+            if self._wake_model is not None:
+                return self._wake_model
+            if self._wake_load_failed:
+                self.load()
+                self._wake_model_name = self.config.model_size
+                return self._model
+            t0 = time.monotonic()
+            from faster_whisper import WhisperModel
+            cpu_threads = self._cpu_threads()
+            local_dir = None
+            if self.download_root:
+                cand = Path(self.download_root) / wake_size
+                if (cand / "model.bin").exists():
+                    local_dir = str(cand)
+            try:
+                self._wake_model = WhisperModel(
+                    local_dir or wake_size,
+                    device=self.config.device,
+                    compute_type=self.config.compute_type,
+                    cpu_threads=cpu_threads,
+                    download_root=None if local_dir else self.download_root,
+                    local_files_only=True,
+                )
+                self._wake_model_name = wake_size
+                logger.info("faster-whisper wake (%s) cargado localmente en %.2fs", wake_size, time.monotonic() - t0)
+                return self._wake_model
+            except Exception as exc:
+                if self.config.device.lower() != "cpu" and any(k in str(exc).lower() for k in ("cuda", "cudnn", "cublas", "library")):
+                    try:
+                        self._wake_model = WhisperModel(
+                            local_dir or wake_size,
+                            device="cpu",
+                            compute_type="int8",
+                            cpu_threads=cpu_threads,
+                            download_root=None if local_dir else self.download_root,
+                            local_files_only=True,
+                        )
+                        self._wake_model_name = wake_size
+                        logger.warning("Wake STT cayó a CPU int8 por falta de DLL CUDA (%s).", exc)
+                        return self._wake_model
+                    except Exception:
+                        pass
+                logger.info("Modelo rápido wake '%s' no encontrado en caché local (%s); usando '%s'.", wake_size, exc, self.config.model_size)
+                self._wake_load_failed = True
+                self.load()
+                self._wake_model_name = self.config.model_size
+                return self._model
 
     @property
     def wake_model_label(self) -> str:
         return self._wake_model_name or getattr(self.config, "wake_model_size", "") or self.config.model_size
 
+    _HALLUCINATIONS = (
+        "subtítulos por la comunidad de amara",
+        "subtitulos por la comunidad de amara",
+        "subtítulos realizados por la comunidad de amara",
+        "gracias por ver el video",
+        "gracias por ver este video",
+        "suscríbete al canal",
+        "suscribete al canal",
+        "suscríbase al canal",
+        "suscríbete",
+        "amara.org",
+    )
+
     @staticmethod
     def _is_repetitive_hallucination(text: str) -> bool:
-        """Detecta bucles clásicos de Whisper en ruido/TV (ej. 'Si, si, si...', '¿Qué? ¿Qué? ¿Qué?', 'no no no')."""
-        import re
+        """Detecta bucles clásicos de Whisper en ruido/TV (1-gram y 2/3-gram)."""
         words = re.findall(r"[a-záéíóúñ0-9]+", (text or "").lower())
         if len(words) >= 3 and len(set(words)) == 1:
             return True
@@ -94,7 +145,27 @@ class LocalSTT:
             unique_ratio = len(set(words)) / float(len(words))
             if unique_ratio <= 0.34:
                 return True
+            # 2-gram repetition (ej. "Muchas gracias. Muchas gracias.")
+            if len(words) % 2 == 0 and words[: len(words) // 2] == words[len(words) // 2 :]:
+                return True
         return False
+
+    @classmethod
+    def _clean_hallucinations(cls, text: str, prompt: Optional[str] = None) -> str:
+        t = re.sub(r"[\[(]\s*(?:m[uú]sica|aplausos|risas|silencio|sonido|ruido|music|applause|laughter)[^\])]{0,20}[\])]", " ", text or "", flags=re.IGNORECASE)
+        t = re.sub(r"\s+", " ", t).strip()
+        if not t:
+            return ""
+        if prompt:
+            p_low = prompt.lower().strip(" .!¡¿?,")
+            if p_low and t.lower().strip(" .!¡¿?,") == p_low:
+                return ""
+        if cls._is_repetitive_hallucination(t):
+            return ""
+        low = t.lower().strip(" .!¡¿?,")
+        if any(h in low for h in cls._HALLUCINATIONS):
+            return ""
+        return t
 
     @staticmethod
     def _filter_segments(segments: Any, *, strict_wake: bool = False) -> str:
@@ -137,84 +208,81 @@ class LocalSTT:
         model = self.load_wake()
         assert model is not None
         audio_f32 = audio_int16.astype(np.float32) / 32768.0
-        segments, _info = model.transcribe(
-            audio_f32,
-            language=self.language,
-            beam_size=1,
-            best_of=1,
-            temperature=0.0,
-            vad_filter=False,
-            without_timestamps=True,
-            condition_on_previous_text=False,
-            no_speech_threshold=0.72,
-            log_prob_threshold=-1.55,
-            compression_ratio_threshold=2.15,
-            initial_prompt=initial_prompt,
-            max_new_tokens=24,
-        )
-        text = self._filter_segments(segments, strict_wake=True)
-        if not text or self._is_repetitive_hallucination(text):
-            if text:
-                logger.debug("Descartada alucinación repetitiva wake Whisper: '%s'", text[:60])
-            return ""
-        low = text.lower().strip(" .!¡¿?,")
-        hallucinations = (
-            "subtítulos por la comunidad de amara",
-            "subtitulos por la comunidad de amara",
-            "gracias por ver el video",
-            "gracias por ver este video",
-            "suscríbete al canal",
-            "suscribete al canal",
-            "suscríbase al canal",
-            "suscríbete",
-            "amara.org",
-        )
-        if any(h in low for h in hallucinations):
-            logger.debug("Descartada alucinación wake Whisper: '%s'", text)
-            return ""
-        return text
+        def _run_wake(mdl: Any) -> str:
+            segments, _info = mdl.transcribe(
+                audio_f32,
+                language=self.language,
+                beam_size=1,
+                best_of=1,
+                temperature=0.0,
+                vad_filter=False,
+                without_timestamps=True,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.72,
+                log_prob_threshold=-1.55,
+                compression_ratio_threshold=2.15,
+                initial_prompt=initial_prompt,
+                max_new_tokens=24,
+            )
+            raw_txt = self._filter_segments(segments, strict_wake=True)
+            return self._clean_hallucinations(raw_txt, prompt=initial_prompt)
+
+        try:
+            return _run_wake(model)
+        except Exception as exc:
+            if self.config.device.lower() != "cpu" and any(k in str(exc).lower() for k in ("cuda", "cudnn", "cublas", "library")):
+                logger.warning("Fallo CUDA en wake STT (%s); cayendo a CPU int8.", exc)
+                with self._lock:
+                    self.config.device = "cpu"
+                    self.config.compute_type = "int8"
+                    self._wake_model = None
+                    self._model = None
+                return _run_wake(self.load_wake())
+            raise
 
     def load(self) -> None:
-        if self._model is not None:
-            return
-        t0 = time.monotonic()
-        from faster_whisper import WhisperModel  # Importación diferida: ahorra ~800-950 MB de RAM privada en reposo
-        logger.info(
-            "Cargando faster-whisper (%s, device=%s, compute=%s)...",
-            self.config.model_size,
-            self.config.device,
-            self.config.compute_type,
-        )
-        cpu_threads = min(8, os.cpu_count() or 4)
-        local_dir = None
-        if self.download_root:
-            cand = Path(self.download_root) / self.config.model_size
-            if (cand / "model.bin").exists():
-                local_dir = str(cand)
-        def _init_model(dev: str, ctype: str, local_only: bool) -> Any:
-            return WhisperModel(
-                local_dir or self.config.model_size,
-                device=dev,
-                compute_type=ctype,
-                cpu_threads=cpu_threads,
-                download_root=None if local_dir else self.download_root,
-                local_files_only=local_only,
+        with self._lock:
+            if self._model is not None:
+                return
+            t0 = time.monotonic()
+            from faster_whisper import WhisperModel  # Importación diferida: ahorra ~800-950 MB de RAM privada en reposo
+            logger.info(
+                "Cargando faster-whisper (%s, device=%s, compute=%s)...",
+                self.config.model_size,
+                self.config.device,
+                self.config.compute_type,
             )
-        try:
-            self._model = _init_model(self.config.device, self.config.compute_type, True)
-        except Exception as exc_local:
-            # OpenJarvis #1586: si falta DLL de CUDA/cuDNN en un PC con GPU, caer a CPU automáticamente
-            if self.config.device.lower() != "cpu" and any(k in str(exc_local).lower() for k in ("cuda", "cudnn", "cublas", "library")):
-                logger.warning("CUDA no disponible para faster-whisper (%s); usando CPU int8 automáticamente.", exc_local)
-                self.config.device = "cpu"
-                self.config.compute_type = "int8"
-                try:
-                    self._model = _init_model("cpu", "int8", True)
-                except Exception:
-                    self._model = _init_model("cpu", "int8", False)
-            else:
-                self._model = _init_model(self.config.device, self.config.compute_type, False)
-        logger.info("faster-whisper cargado en %.2fs", time.monotonic() - t0)
+            cpu_threads = self._cpu_threads()
+            local_dir = None
+            if self.download_root:
+                cand = Path(self.download_root) / self.config.model_size
+                if (cand / "model.bin").exists():
+                    local_dir = str(cand)
+
+            def _init_model(dev: str, ctype: str, local_only: bool) -> Any:
+                return WhisperModel(
+                    local_dir or self.config.model_size,
+                    device=dev,
+                    compute_type=ctype,
+                    cpu_threads=cpu_threads,
+                    download_root=None if local_dir else self.download_root,
+                    local_files_only=local_only,
+                )
+
+            try:
+                self._model = _init_model(self.config.device, self.config.compute_type, True)
+            except Exception as exc_local:
+                if self.config.device.lower() != "cpu" and any(k in str(exc_local).lower() for k in ("cuda", "cudnn", "cublas", "library")):
+                    logger.warning("CUDA no disponible para faster-whisper (%s); usando CPU int8 automáticamente.", exc_local)
+                    self.config.device = "cpu"
+                    self.config.compute_type = "int8"
+                    try:
+                        self._model = _init_model("cpu", "int8", True)
+                    except Exception:
+                        self._model = _init_model("cpu", "int8", False)
+                else:
+                    self._model = _init_model(self.config.device, self.config.compute_type, False)
+            logger.info("faster-whisper cargado en %.2fs", time.monotonic() - t0)
 
     def transcribe_pcm(
         self,
@@ -243,25 +311,24 @@ class LocalSTT:
         eff_beam = 1 if fast else self.config.beam_size
         fast_decode = bool(fast or eff_beam == 1)
         def _run_transcribe(mdl: Any) -> str:
+            is_cpu = self.config.device.lower() == "cpu"
             segments, _info = mdl.transcribe(
                 audio_f32,
                 language=self.language,
                 beam_size=eff_beam,
-                best_of=1 if fast_decode else 5,
-                temperature=0.0 if fast_decode else (0.0, 0.2, 0.4, 0.6),
+                best_of=1 if (fast_decode or is_cpu) else 5,
+                temperature=0.0 if fast_decode else ((0.0, 0.2) if is_cpu else (0.0, 0.2, 0.4, 0.6)),
                 without_timestamps=fast_decode,
                 vad_filter=use_vad,
                 vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 400} if use_vad else None,
                 no_speech_threshold=0.68,
+                log_prob_threshold=-1.45,
                 compression_ratio_threshold=2.3,
                 initial_prompt=prompt,
                 condition_on_previous_text=False,
             )
             txt = self._filter_segments(segments, strict_wake=False)
-            if txt and self._is_repetitive_hallucination(txt):
-                logger.info("Descartada transcripción repetitiva de ruido/TV: '%s'", txt[:60])
-                return ""
-            return txt
+            return self._clean_hallucinations(txt, prompt=prompt)
         try:
             text = _run_transcribe(self._model)
         except Exception as exc:
@@ -275,34 +342,32 @@ class LocalSTT:
                 text = _run_transcribe(self._model)
             else:
                 raise
-        # Filtrar alucinaciones típicas de Whisper cuando solo hubo silencio o ruido leve
-        low = text.lower().strip(" .!¡¿?,")
-        hallucinations = (
-            "subtítulos por la comunidad de amara",
-            "subtitulos por la comunidad de amara",
-            "subtítulos realizados por la comunidad de amara",
-            "gracias por ver el video",
-            "gracias por ver este video",
-            "suscríbete al canal",
-            "suscribete al canal",
-            "suscríbase al canal",
-            "amara.org",
-        )
-        if any(h in low for h in hallucinations):
-            logger.debug("Descartada alucinación de silencio Whisper: '%s'", text)
-            return ""
         return text
 
     def transcribe_wav(self, wav_path: str | Path) -> str:
-        """Transcribe un archivo WAV local sin depender de PyAV/ffmpeg."""
+        """Transcribe un archivo WAV local soportando cualquier sample width y rate."""
         with wave.open(str(wav_path), "rb") as wf:
             sr = wf.getframerate()
             channels = wf.getnchannels()
+            sw = wf.getsampwidth()
             raw = wf.readframes(wf.getnframes())
-        audio = np.frombuffer(raw, dtype=np.int16)
+        if sw == 2:
+            audio = np.frombuffer(raw, dtype=np.int16)
+        else:
+            import soundfile as sf
+
+            data_f32, sr = sf.read(str(wav_path), dtype="float32")
+            if data_f32.ndim > 1:
+                data_f32 = data_f32.mean(axis=1)
+            audio = np.clip(data_f32 * 32767.0, -32768, 32767).astype(np.int16)
+            channels = 1
         if channels > 1:
             audio = audio.reshape(-1, channels).mean(axis=1).astype(np.int16)
         if sr != 16000:
+            from math import gcd
             from scipy.signal import resample_poly
-            audio = resample_poly(audio.astype(np.float32), 16000, sr).astype(np.int16)
+
+            g = gcd(16000, sr)
+            res = resample_poly(audio.astype(np.float32), 16000 // g, sr // g)
+            audio = np.clip(res, -32768, 32767).astype(np.int16)
         return self.transcribe_pcm(audio, sample_rate=16000)

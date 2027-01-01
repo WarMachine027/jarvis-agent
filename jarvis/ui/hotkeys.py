@@ -127,6 +127,7 @@ class GlobalHotkeyManager:
         self.on_panel = on_panel
         self._thread: Optional[threading.Thread] = None
         self._tid: Optional[int] = None
+        self._tid_ready = threading.Event()
         self._stop_evt = threading.Event()
         self._lock = threading.Lock()
 
@@ -135,8 +136,10 @@ class GlobalHotkeyManager:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_evt.clear()
+            self._tid_ready.clear()
             self._thread = threading.Thread(target=self._run, name="GlobalHotkeys", daemon=True)
             self._thread.start()
+        self._tid_ready.wait(timeout=0.5)
 
     def stop(self) -> None:
         with self._lock:
@@ -146,7 +149,10 @@ class GlobalHotkeyManager:
             self._thread = None
         if tid:
             try:
-                ctypes.windll.user32.PostThreadMessageW(tid, WM_QUIT, 0, 0)
+                user32 = ctypes.windll.user32
+                user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+                user32.PostThreadMessageW.restype = wintypes.BOOL
+                user32.PostThreadMessageW(wintypes.DWORD(tid), WM_QUIT, 0, 0)
             except Exception:
                 pass
         if t is not None and t.is_alive() and t is not threading.current_thread():
@@ -179,39 +185,32 @@ class GlobalHotkeyManager:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
         self._tid = int(kernel32.GetCurrentThreadId())
+        self._tid_ready.set()
+
+        seen_combos: set[tuple[int, int]] = set()
+        def _reg(hid: int, combo: str, label: str) -> None:
+            parsed = parse_hotkey(combo)
+            if not parsed:
+                return
+            mods, vk = parsed
+            if not (mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN)):
+                logger.warning("Atajo '%s' (%s) ignorado: requiere modificador.", label, combo)
+                return
+            if parsed in seen_combos:
+                logger.warning("Atajo duplicado '%s' (%s) ignorado.", label, combo)
+                return
+            seen_combos.add(parsed)
+            if user32.RegisterHotKey(None, hid, mods, vk):
+                registered.append(hid)
+                logger.info("Atajo global %s registrado: %s", label, combo)
+            else:
+                logger.warning("No se pudo registrar atajo global '%s' (en uso por otra app).", combo)
 
         registered: list[int] = []
-        parsed_inv = parse_hotkey(self.invoke_combo)
-        if parsed_inv:
-            if user32.RegisterHotKey(None, self.ID_INVOKE, parsed_inv[0], parsed_inv[1]):
-                registered.append(self.ID_INVOKE)
-                logger.info("Atajo global invocar registrado: %s", self.invoke_combo)
-            else:
-                logger.warning("No se pudo registrar atajo global '%s' (en uso por otra app).", self.invoke_combo)
-
-        parsed_can = parse_hotkey(self.cancel_combo)
-        if parsed_can:
-            if user32.RegisterHotKey(None, self.ID_CANCEL, parsed_can[0], parsed_can[1]):
-                registered.append(self.ID_CANCEL)
-                logger.info("Atajo global cancelar registrado: %s", self.cancel_combo)
-            else:
-                logger.warning("No se pudo registrar atajo global '%s' (en uso por otra app).", self.cancel_combo)
-
-        parsed_pau = parse_hotkey(self.pause_combo)
-        if parsed_pau:
-            if user32.RegisterHotKey(None, self.ID_PAUSE, parsed_pau[0], parsed_pau[1]):
-                registered.append(self.ID_PAUSE)
-                logger.info("Atajo global pausar/reanudar registrado: %s", self.pause_combo)
-            else:
-                logger.warning("No se pudo registrar atajo global '%s' (en uso por otra app).", self.pause_combo)
-
-        parsed_pan = parse_hotkey(self.panel_combo)
-        if parsed_pan:
-            if user32.RegisterHotKey(None, self.ID_PANEL, parsed_pan[0], parsed_pan[1]):
-                registered.append(self.ID_PANEL)
-                logger.info("Atajo global panel de control registrado: %s", self.panel_combo)
-            else:
-                logger.warning("No se pudo registrar atajo global '%s' (en uso por otra app).", self.panel_combo)
+        _reg(self.ID_INVOKE, self.invoke_combo, "invocar")
+        _reg(self.ID_CANCEL, self.cancel_combo, "cancelar")
+        _reg(self.ID_PAUSE, self.pause_combo, "pausar/reanudar")
+        _reg(self.ID_PANEL, self.panel_combo, "panel de control")
 
         msg = wintypes.MSG()
         try:

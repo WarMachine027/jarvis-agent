@@ -9,7 +9,7 @@ echo ========================================================
 echo.
 
 echo [1/5] Deteniendo procesos en segundo plano de Asistente de IA Local...
-powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'run_jarvis\.py' -or $_.Name -eq 'AsistenteIALocal-UI.exe' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
 timeout /t 1 /nobreak >nul
 
 echo [2/5] Respaldando config.yaml personal...
@@ -37,16 +37,20 @@ if not exist ".git" (
 )
 
 echo [3/5] Descargando cambios desde GitHub (git pull)...
+set "STASH_BEFORE="
+set "STASH_AFTER="
+for /f "delims=" %%H in ('git rev-parse -q --verify refs/stash 2^>nul') do set "STASH_BEFORE=%%H"
 git stash push -m "jarvis-auto-backup" >nul 2>&1
+for /f "delims=" %%H in ('git rev-parse -q --verify refs/stash 2^>nul') do set "STASH_AFTER=%%H"
 git pull --ff-only origin main
 if errorlevel 1 (
     echo [ERROR] Fallo git pull. Revisa tu conexion o conflictos locales.
-    git stash pop >nul 2>&1
+    if defined STASH_AFTER if not "%STASH_AFTER%"=="%STASH_BEFORE%" git stash pop >nul 2>&1
     if exist "config.yaml.bak" copy /Y "config.yaml.bak" "config.yaml" >nul
     pause
     exit /b 1
 )
-git stash pop >nul 2>&1
+if defined STASH_AFTER if not "%STASH_AFTER%"=="%STASH_BEFORE%" git stash pop >nul 2>&1
 
 echo [4/5] Actualizando dependencias en .venv...
 if exist ".venv\Scripts\python.exe" (

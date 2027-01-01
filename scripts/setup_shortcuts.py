@@ -45,25 +45,20 @@ def _hidden_kw() -> dict:
 def _get_real_desktop() -> Path:
     """Obtiene la carpeta real del Escritorio en Windows (incluso si está redirigida por OneDrive) sin abrir consola."""
     try:
+        from jarvis.core.known_folders import get_known_folder
+
+        kf = get_known_folder("desktop")
+        if kf is not None and kf.exists():
+            return kf
+    except Exception:
+        pass
+    try:
         CSIDL_DESKTOPDIRECTORY = 0x0010
         buf = ctypes.create_unicode_buffer(wintypes.MAX_PATH)
         if ctypes.windll.shell32.SHGetFolderPathW(None, CSIDL_DESKTOPDIRECTORY, None, 0, buf) == 0 and buf.value:
             p = Path(buf.value)
             if p.exists():
                 return p
-    except Exception:
-        pass
-    try:
-        res = subprocess.run(
-            ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", '[Environment]::GetFolderPath("Desktop")'],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            **_hidden_kw(),
-        )
-        p = Path(res.stdout.strip())
-        if res.returncode == 0 and p.exists():
-            return p
     except Exception:
         pass
     return Path.home() / "Desktop"
@@ -96,33 +91,42 @@ def _stamp_shortcut_aumid(lnk_path: Path, app_id: str) -> bool:
         from win32com.shell import shell  # type: ignore
 
         pythoncom.CoInitialize()
-        sl = pythoncom.CoCreateInstance(
-            shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink
-        )
-        pf = sl.QueryInterface(pythoncom.IID_IPersistFile)
-        pf.Load(str(lnk_path), 2)  # STGM_READWRITE
-        ps = sl.QueryInterface(propsys.IID_IPropertyStore)
-        pv = propsys.PROPVARIANTType(app_id, pythoncom.VT_LPWSTR)
-        ps.SetValue(pscon.PKEY_AppUserModel_ID, pv)
-        ps.Commit()
-        pf.Save(str(lnk_path), True)
-        return True
+        try:
+            sl = pythoncom.CoCreateInstance(
+                shell.CLSID_ShellLink, None, pythoncom.CLSCTX_INPROC_SERVER, shell.IID_IShellLink
+            )
+            pf = sl.QueryInterface(pythoncom.IID_IPersistFile)
+            pf.Load(str(lnk_path), 2)  # STGM_READWRITE
+            ps = sl.QueryInterface(propsys.IID_IPropertyStore)
+            pv = propsys.PROPVARIANTType(app_id, pythoncom.VT_LPWSTR)
+            ps.SetValue(pscon.PKEY_AppUserModel_ID, pv)
+            ps.Commit()
+            pf.Save(str(lnk_path), True)
+            return True
+        finally:
+            try:
+                pythoncom.CoUninitialize()
+            except Exception:
+                pass
     except Exception as exc:
         print(f"[WARN] No se pudo estampar AUMID en {lnk_path.name}: {exc}")
         return False
 
 
 def _create_shortcut(lnk_path: Path, vbs_path: Path, description: str, app_id: str) -> None:
+    def _ps_q(s: str) -> str:
+        return s.replace("'", "''")
+
     themed_ico = _resolve_themed_icon()
     ico = str(themed_ico) if themed_ico.exists() else ""
     ps_cmd = (
         f"$ws = New-Object -ComObject WScript.Shell; "
-        f"$s = $ws.CreateShortcut('{lnk_path}'); "
+        f"$s = $ws.CreateShortcut('{_ps_q(str(lnk_path))}'); "
         f"$s.TargetPath = 'C:\\Windows\\System32\\wscript.exe'; "
-        f"$s.Arguments = '\"{vbs_path}\"'; "
-        f"$s.WorkingDirectory = '{PROJECT_ROOT}'; "
-        f"$s.IconLocation = '{ico},0'; "
-        f"$s.Description = '{description}'; "
+        f"$s.Arguments = '\"{_ps_q(str(vbs_path))}\"'; "
+        f"$s.WorkingDirectory = '{_ps_q(str(PROJECT_ROOT))}'; "
+        f"$s.IconLocation = '{_ps_q(ico)},0'; "
+        f"$s.Description = '{_ps_q(description)}'; "
         f"$s.Save()"
     )
     subprocess.run(

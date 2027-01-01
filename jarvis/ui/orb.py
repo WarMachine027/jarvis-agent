@@ -68,6 +68,8 @@ class FloatingOrbWidget:
         self._moved = False
         self._visible = False
         self._pulse_phase = 0
+        self._tick_job: Optional[str] = None
+        self._menu: Optional[tk.Menu] = None
 
     @property
     def is_visible(self) -> bool:
@@ -108,6 +110,13 @@ class FloatingOrbWidget:
 
     def hide(self) -> None:
         self._visible = False
+        if self._tick_job is not None and self._win is not None:
+            try:
+                self._win.after_cancel(self._tick_job)
+            except Exception:
+                pass
+            self._tick_job = None
+        self._menu = None
         if self._win is not None:
             try:
                 self._win.destroy()
@@ -143,20 +152,24 @@ class FloatingOrbWidget:
             self.parent.lift()
             self.parent.focus_force()
         except Exception:
+            from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
             vbs = PROJECT_ROOT / "start_jarvis_chat.vbs"
             if vbs.exists():
-                subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT))
+                subprocess.Popen(["wscript.exe", str(vbs)], cwd=str(PROJECT_ROOT), **hidden_subprocess_kwargs())
 
     def _show_menu(self, e: tk.Event) -> None:
         if self._win is None:
             return
-        menu = tk.Menu(self._win, tearoff=0, bg="#141822", fg="#f1f4f9", activebackground="#232a3b")
-        menu.add_command(label="Hablar ahora", command=lambda: self.on_invoke() if self.on_invoke else None)
-        menu.add_command(label="Cancelar operación", command=lambda: self.on_cancel() if self.on_cancel else None)
-        menu.add_command(label="Abrir Studio", command=self._open_studio)
-        menu.add_separator()
-        menu.add_command(label="Ocultar orbe", command=lambda: (self.hide(), self.on_hide() if self.on_hide else None))
-        menu.tk_popup(e.x_root, e.y_root)
+        if self._menu is None:
+            menu = tk.Menu(self._win, tearoff=0, bg="#141822", fg="#f1f4f9", activebackground="#232a3b")
+            menu.add_command(label="Hablar ahora", command=lambda: self.on_invoke() if self.on_invoke else None)
+            menu.add_command(label="Cancelar operación", command=lambda: self.on_cancel() if self.on_cancel else None)
+            menu.add_command(label="Abrir Studio", command=self._open_studio)
+            menu.add_separator()
+            menu.add_command(label="Ocultar orbe", command=lambda: (self.hide(), self.on_hide() if self.on_hide else None))
+            self._menu = menu
+        self._menu.tk_popup(e.x_root, e.y_root)
 
     def _draw(self) -> None:
         c = self._canvas
@@ -181,8 +194,9 @@ class FloatingOrbWidget:
         c.create_oval(cx - 7, cy - 7, cx + 7, cy + 7, fill=ring, outline="")
 
     def _tick(self) -> None:
+        self._tick_job = None
         if not self.is_visible or self._win is None:
             return
         self._pulse_phase += 1
         self._draw()
-        self._win.after(220, self._tick)
+        self._tick_job = self._win.after(220, self._tick)

@@ -13,6 +13,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from jarvis.config import load_config
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.safety import ConfirmationGuard
+from jarvis.core.win_hidden import hidden_subprocess_kwargs
 from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
 from jarvis.tools.desktop import desktop_screenshot, register_desktop_tools
 from jarvis.tools.files import register_file_tools
@@ -27,6 +28,7 @@ def _query_vram() -> str:
             ["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader"],
             text=True,
             timeout=5,
+            **hidden_subprocess_kwargs(),
         ).strip()
         return out
     except Exception:
@@ -35,18 +37,35 @@ def _query_vram() -> str:
 
 def run_tests() -> tuple[bool, list[str]]:
     cfg = load_config()
+    # Garantizar contexto suficiente en memoria para las 46 herramientas (sin modificar config.yaml)
+    cfg.llm.num_ctx = max(int(cfg.llm.num_ctx), 12288)
     notes: list[str] = []
     ok = True
 
     llm = LocalLLMClient(cfg.llm)
 
-    print("=== [1/4] Verificando servidor local Ollama y modelo gemma4:e4b ===")
+    print("=== [1/4] Verificando servidor local Ollama y modelo activo ===")
     if not llm.ensure_server_running():
         return False, ["FAIL: Ollama no está en ejecución."]
-    if not llm.has_model():
-        return False, [f"FAIL: Modelo {cfg.llm.model} no está descargado en Ollama."]
-    print(f"  Ollama OK, modelo '{cfg.llm.model}' presente (num_ctx={cfg.llm.num_ctx}).")
-    notes.append(f"PASS: Ollama activo con {cfg.llm.model} (num_ctx={cfg.llm.num_ctx})")
+    active_model = cfg.llm.model
+    if not llm.has_model(active_model):
+        raw_installed = llm.list_models()
+        installed = [
+            str(m.get("name", "")) if isinstance(m, dict) else str(m)
+            for m in raw_installed
+            if (isinstance(m, dict) and m.get("name")) or isinstance(m, str)
+        ]
+        fallback = next(
+            (m for m in installed if any(k in m.lower() for k in ("gemma4", "qwen3", "llama3.2", "mistral"))),
+            installed[0] if installed else "",
+        )
+        if not fallback:
+            return False, [f"FAIL: Modelo {cfg.llm.model} no está descargado y no hay otros modelos instalados en Ollama."]
+        print(f"  [INFO] '{cfg.llm.model}' no está instalado localmente; usando '{fallback}' para verificación.")
+        llm.set_model(fallback)
+        active_model = fallback
+    print(f"  Ollama OK, modelo '{active_model}' presente (num_ctx={cfg.llm.num_ctx}).")
+    notes.append(f"PASS: Ollama activo con {active_model} (num_ctx={cfg.llm.num_ctx})")
 
     # Construir registro completo de herramientas reales
     guard = ConfirmationGuard(cfg.safety, confirm_callback=lambda s: False)

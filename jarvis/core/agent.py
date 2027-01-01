@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import difflib
 import logging
 import re
 import threading
@@ -14,6 +15,7 @@ from typing import Any, Callable, Optional
 from jarvis.config import JarvisConfig
 from jarvis.core.attachments import prepare_attachments
 from jarvis.core.command_history import record_command_event
+from jarvis.core.engine import classify_llm_error, is_local_url
 from jarvis.core.llm import LocalLLMClient
 from jarvis.core.loop_guard import LoopGuard, compress_messages_for_context
 from jarvis.core.memory import MemoryManager
@@ -70,7 +72,7 @@ Responde siempre en español claro, útil y conciso. Si el usuario te pide ejecu
 """
 
 COMPACT_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal 100% local en Windows 11 con autorización completa del dueño. Fecha: {now}.
-{user_profile_block}{active_gem_block}{playbooks_block}
+{user_profile_block}{active_gem_block}{skills_block}{playbooks_block}
 Reglas críticas:
 - Cuando el usuario pida hacer CUALQUIER acción en su PC (abrir, cerrar, enfocar apps o el Explorador de archivos/carpetas, escribir/leer WhatsApp, controlar música, buscar en web, leer pantalla o ejecutar comandos), NO respondas solo con texto ni digas que ya lo hiciste: SIEMPRE llama primero a las herramientas mediante `tool_calls`.
 - Para abrir programas o apps (SolidWorks, WhatsApp, Edge, Spotify, Calculadora, etc.) usa SIEMPRE `open_app`, NUNCA `open_file` (eso es solo para documentos).
@@ -162,13 +164,17 @@ def _select_relevant_tool_schemas(
             "browser_press_key",
             "browser_scroll",
             "browser_send_email",
+            "browser_list_tabs",
+            "browser_switch_tab",
+            "browser_close_tab",
+            "browser_new_tab",
         ])
     elif wants_quick_search:
         _add(["web_search", "fetch_url", "calc_math", "convert_units"])
-    elif any(k in q_no_remote for k in ("edge", "navegador", "chrome")):
-        _add(["open_in_my_edge"])
+    elif any(k in q_no_remote for k in ("edge", "navegador", "chrome", "pestaña", "pestana", "tab")):
+        _add(["open_in_my_edge", "browser_list_tabs", "browser_switch_tab", "browser_close_tab", "browser_new_tab"])
 
-    if has_attachments or any(k in q_no_remote for k in ("pantalla", "monitor", "segundo monitor", "lee", "leer", "mira", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "tecla", "atajo", "scroll")):
+    if has_attachments or any(k in q_no_remote for k in ("pantalla", "monitor", "segundo monitor", "lee", "leer", "mira", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "tecla", "atajo", "scroll", "acomoda", "organiza ventana", "lado a lado", "mitad", "esquina", "maximiza", "minimiza")):
         _add([
             "desktop_read_screen_ocr",
             "desktop_screenshot",
@@ -181,6 +187,8 @@ def _select_relevant_tool_schemas(
             "desktop_inspect_window",
             "desktop_drag",
             "desktop_list_monitors",
+            "desktop_tile_window",
+            "desktop_arrange_windows",
         ])
 
     q_no_explorer = q.replace("explorador de archivos", "explorador").replace("file explorer", "explorador")
@@ -207,7 +215,7 @@ def _select_relevant_tool_schemas(
         _add(["run_powershell"])
 
     if any(k in q for k in ("recuerda", "recuerdame", "olvida", "olvidar", "aprende", "guarda", "siempre", "cuando te pida", "regla", "preferencia", "playbook", "skill", "gem", "mcp", "memoria")):
-        selected.update({
+        _add([
             "remember_fact",
             "forget_fact",
             "recall_memory",
@@ -224,28 +232,60 @@ def _select_relevant_tool_schemas(
             "deactivate_gem",
             "create_or_update_gem",
             "mcp_list_servers",
-        })
+            "mcp_list_resources",
+            "mcp_read_resource",
+            "mcp_list_prompts",
+            "mcp_reload_servers",
+        ])
 
     if any(k in q for k in ("base de conocimiento", "indexa", "indexar", "kb_", "documento", "pdf", "tesis", "apuntes", "investiga", "cita", "fuente")):
-        selected.update({"kb_index_path", "kb_search", "kb_sql_query", "kb_stats", "kb_remove_source", "web_search"})
+        _add(["kb_index_path", "kb_search", "kb_sql_query", "kb_stats", "kb_remove_source", "web_search"])
 
     if any(k in q for k in ("clima", "tiempo", "lluvia", "temperatura", "noticias", "titulares", "calendario", "agenda", "reunión", "reunion", "evento", "resumen matutino", "morning brief", "buenos días", "buenos dias", "mi día", "mi dia")):
-        selected.update({"weather_forecast", "news_briefing", "calendar_ics_events", "morning_brief", "list_reminders"})
+        _add(["weather_forecast", "news_briefing", "calendar_ics_events", "morning_brief", "list_reminders"])
 
     if any(k in q for k in ("recordatorio", "recuérdame en", "recuerdame en", "alarma", "temporizador", "avísame", "avisame", "en 10 minutos", "en 20 minutos", "a las ")):
-        selected.update({"set_reminder", "list_reminders", "cancel_reminder"})
+        _add(["set_reminder", "list_reminders", "cancel_reminder"])
 
-    if any(k in q for k in ("volumen", "silencia", "mute", "brillo", "batería", "bateria", "cpu", "ram", "salud del pc", "temporales", "limpia", "inicio de windows", "bloquea", "bloquear", "suspende", "apaga el pc", "reinicia el pc")):
-        selected.update({"pc_volume_brightness", "pc_system_health", "pc_startup_apps", "pc_clean_temp_files", "pc_lock_or_power"})
+    if any(k in q for k in ("avísame cuando", "avisame cuando", "cuando termine", "vigila", "vigilar", "monitorea", "descarga termine", "proceso termine", "watchers")):
+        _add(["watch_until_done", "list_watchers", "cancel_watcher"])
+
+    if any(k in q for k in ("volumen", "silencia", "desilencia", "mute", "unmute", "brillo", "batería", "bateria", "cpu", "ram", "salud del pc", "temporales", "limpia", "inicio de windows", "bloquea", "bloquear", "suspende", "apaga el pc", "reinicia el pc")):
+        _add(["pc_volume_brightness", "pc_system_health", "pc_startup_apps", "pc_clean_temp_files", "pc_lock_or_power"])
 
     if any(k in q for k in ("cámara", "camara", "webcam", "qué tengo en la mano", "que tengo en la mano", "mira por la cámara", "mira esto")):
-        selected.update({"webcam_look"})
+        _add(["webcam_look"])
 
     if any(k in q for k in ("calcula", "cuánto es", "cuanto es", "convierte", "unidades", "mpa", "psi", "pulgadas", "milímetros", "milimetros", "coseno", "seno", "raíz", "raiz", "git", "commits", "rama", "python", "ecuación", "ecuacion", "matriz", "estadística", "estadistica", "csv")):
-        selected.update({"calc_math", "convert_units", "git_repo_status", "run_python_sandbox"})
+        _add(["calc_math", "convert_units", "git_repo_status", "run_python_sandbox"])
 
     if any(k in q for k in ("vram", "gpu", "memoria de video", "modo juego", "libera")):
-        selected.update({"get_vram_status", "release_vram"})
+        _add(["get_vram_status", "release_vram"])
+
+    # Incluir dinámicamente herramientas MCP relevantes registradas (`mcp_<server>_<tool>`)
+    mcp_schemas = [
+        s for s in all_schemas
+        if str(s.get("function", {}).get("name") or "").startswith("mcp_")
+        and str(s.get("function", {}).get("name") or "") not in (
+            "mcp_list_servers", "mcp_list_resources", "mcp_read_resource", "mcp_list_prompts", "mcp_reload_servers"
+        )
+    ]
+    if mcp_schemas:
+        q_tokens = {t for t in re.findall(r"[a-z0-9_]{3,}", q)}
+        scored_mcp: list[tuple[int, str]] = []
+        for ms in mcp_schemas:
+            fn = ms.get("function", {})
+            nm = str(fn.get("name") or "")
+            desc = str(fn.get("description") or "").lower()
+            blob = f"{nm.lower()} {desc}"
+            sc = sum(1 for tok in q_tokens if tok in blob)
+            if "mcp" in q:
+                sc += 1
+            if sc > 0:
+                scored_mcp.append((sc, nm))
+        scored_mcp.sort(key=lambda x: x[0], reverse=True)
+        if scored_mcp:
+            _add([nm for _, nm in scored_mcp[:4]])
 
     # Si no se activó ningún dominio adicional, añadir utilidades básicas esenciales
     if len(selected) <= 4:
@@ -376,7 +416,7 @@ def _try_fast_direct_action(
                     emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
                     res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
                     if not res.ok:
-                        res = tools.execute("open_in_my_edge", {"url": saved_url})
+                        res = tools.execute("open_in_my_edge", {"url_or_query": saved_url})
                     emit("tool_result", {"name": "spotify_saved_playlist", "ok": res.ok, "preview": saved_url})
                     if res.ok:
                         return f"Abriendo tu {kind} guardada en Spotify."
@@ -384,8 +424,8 @@ def _try_fast_direct_action(
             saved_web = memory.find_saved_url_for_query(raw)
             if saved_web and "open.spotify.com" not in saved_web.lower():
                 state.set_state(AgentState.EXECUTING, "Abriendo enlace recordado")
-                emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": saved_web}})
-                res = tools.execute("open_in_my_edge", {"url": saved_web})
+                emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url_or_query": saved_web}})
+                res = tools.execute("open_in_my_edge", {"url_or_query": saved_web})
                 emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": saved_web})
                 if res.ok:
                     return f"Abriendo {saved_web}."
@@ -447,7 +487,7 @@ def _try_fast_direct_action(
         emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
         res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
         if not res.ok:
-            res = tools.execute("open_in_my_edge", {"url": url})
+            res = tools.execute("open_in_my_edge", {"url_or_query": url})
         emit("tool_result", {"name": "spotify_url", "ok": res.ok, "preview": url})
         if res.ok:
             return f"Abriendo {kind} en Spotify."
@@ -458,8 +498,8 @@ def _try_fast_direct_action(
     if m_url:
         url = m_url.group(1)
         state.set_state(AgentState.EXECUTING, "Abriendo enlace en Edge")
-        emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": url}})
-        res = tools.execute("open_in_my_edge", {"url": url})
+        emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url_or_query": url}})
+        res = tools.execute("open_in_my_edge", {"url_or_query": url})
         emit("tool_result", {"name": "open_in_my_edge", "ok": res.ok, "preview": url})
         if res.ok:
             return f"Listo, abrí {url} en Edge."
@@ -492,6 +532,8 @@ class JarvisAgent:
         self._last_sent_whatsapp: str = ""
         self._max_history_turns = 10
         self.cancel_event = threading.Event()
+        self._run_lock = threading.RLock()
+        self._models_cache: tuple[float, set[str]] = (0.0, set())
 
     def cancel(self) -> None:
         """Cancela inmediatamente la generación o ejecución en curso."""
@@ -589,7 +631,19 @@ class JarvisAgent:
                 "Usa oraciones muy breves (máximo 2 o 3 líneas) y entrega un solo paso claro a la vez."
             )
         system_msg = {"role": "system", "content": sys_content}
-        trimmed = self.history[-(self._max_history_turns * 2) :]
+        raw_trimmed = self.history[-(self._max_history_turns * 2) :]
+        # Anti-parroting (OpenUltron #571): colapsar respuestas repetidas consecutivas del asistente
+        trimmed: list[dict[str, Any]] = []
+        last_asst_norm = ""
+        for hm in raw_trimmed:
+            if hm.get("role") == "assistant":
+                cur_norm = re.sub(r"\W+", " ", str(hm.get("content") or "").strip().lower()).strip()
+                if cur_norm and last_asst_norm and difflib.SequenceMatcher(None, cur_norm, last_asst_norm).ratio() >= 0.85:
+                    if trimmed and trimmed[-1].get("role") == "user":
+                        trimmed.pop()
+                    continue
+                last_asst_norm = cur_norm
+            trimmed.append(hm)
         user_msg: dict[str, Any] = {"role": "user", "content": user_text}
         if images_b64:
             user_msg["images"] = images_b64
@@ -602,6 +656,15 @@ class JarvisAgent:
         attachments: Optional[list[str]] = None,
     ) -> str:
         """Procesa una instrucción del usuario ejecutando las herramientas necesarias."""
+        with self._run_lock:
+            return self._run_locked(user_text, on_event=on_event, attachments=attachments)
+
+    def _run_locked(
+        self,
+        user_text: str,
+        on_event: Optional[Callable[[str, dict[str, Any]], None]] = None,
+        attachments: Optional[list[str]] = None,
+    ) -> str:
         user_text = user_text.strip()
         att_paths = [p for p in (attachments or []) if p]
         if not user_text and not att_paths:
@@ -705,7 +768,9 @@ class JarvisAgent:
         loop_guard = LoopGuard(max_identical_calls=3, max_calls_per_tool=7, warn_before_block=True)
         orig_cfg_model = self.config.llm.model
         orig_num_predict = self.config.llm.num_predict
-        orig_eng_mode = getattr(getattr(self.config, "engine", None), "mode", "local")
+        eff_model_override: Optional[str] = None
+        eff_num_predict_override: Optional[int] = None
+        force_local_override = False
         max_chars_budget = max(8000, int(self.config.llm.num_ctx * 2.6))
         # Presupuesto duro de tiempo por turno en portátil CPU para jamás quedar colgado 5–6 minutos
         turn_budget_sec = 95.0 if self.config.llm.num_ctx <= 6144 else 220.0
@@ -713,15 +778,16 @@ class JarvisAgent:
         # Guardia de privacidad visual (estilo OpenUltron 1.1): si hay imágenes/capturas y el motor apunta fuera del PC, forzar Ollama local si hay respaldo
         eng_cfg = getattr(self.config, "engine", None)
         if images_b64 and eng_cfg and eng_cfg.mode in ("hybrid", "openai_compat"):
-            from jarvis.core.engine import is_local_url
-
             if eng_cfg.openai_base_url and not is_local_url(eng_cfg.openai_base_url) and eng_cfg.fallback_to_local:
                 logger.info("Guardia de privacidad visual: enrutando imagen adjunta a Ollama local en lugar de URL remota.")
-                eng_cfg.mode = "local"
+                force_local_override = True
                 if eng_cfg.vision_model:
-                    self.config.llm.model = eng_cfg.vision_model
+                    eff_model_override = eng_cfg.vision_model
         if eng_cfg and getattr(eng_cfg, "smart_routing", False):
-            inst_set = {m.get("name", "") for m in self.llm.list_models() if m.get("name")}
+            cache_ts, inst_set = self._models_cache
+            if (time.monotonic() - cache_ts) >= 30.0 or not inst_set:
+                inst_set = {m.get("name", "") for m in self.llm.list_models() if m.get("name")}
+                self._models_cache = (time.monotonic(), inst_set)
             route = choose_routed_model(
                 user_text=user_text,
                 default_model=orig_cfg_model,
@@ -733,13 +799,27 @@ class JarvisAgent:
                 has_images=bool(images_b64),
             )
             if route.selected_model and route.selected_model != orig_cfg_model:
-                self.config.llm.model = route.selected_model
+                eff_model_override = route.selected_model
                 _emit("status", {"state": "thinking", "detail": f"Router -> {route.selected_model} ({route.tier})"})
+
+        prev_assistant_txt = ""
+        prev_user_txt = ""
+        for hm in reversed(self.history):
+            if not prev_assistant_txt and hm.get("role") == "assistant":
+                prev_assistant_txt = str(hm.get("content") or "").strip()
+            elif prev_assistant_txt and not prev_user_txt and hm.get("role") == "user":
+                prev_user_txt = str(hm.get("content") or "").strip()
+                break
+
+        consec_loop_blocks = 0
+        parrot_retried = False
+        save_to_history = True
 
         try:
             for step in range(1, max_steps + 1):
                 if self.cancel_event.is_set():
                     final_reply = "Operación cancelada."
+                    save_to_history = False
                     break
                 if step > 1 and (time.monotonic() - turn_t0) >= turn_budget_sec:
                     logger.warning("Presupuesto de tiempo de turno alcanzado (%.1f s); cerrando limpiamente.", time.monotonic() - turn_t0)
@@ -747,30 +827,47 @@ class JarvisAgent:
                         "El modelo está tardando demasiado en este equipo y detuve el bucle para no bloquearte. "
                         "En portátil sin GPU te recomiendo usar `qwen3:1.7b` (o el perfil Gama Baja) en la pestaña Modelo."
                     )
+                    save_to_history = False
                     break
                 messages = compress_messages_for_context(messages, max_chars_budget=max_chars_budget)
                 logger.info("Paso agéntico %d/%d", step, max_steps)
                 self.state.set_state(AgentState.THINKING, f"Razonando (paso {step})...")
                 _emit("status", {"state": "thinking", "detail": f"Razonando (paso {step}/{max_steps})..."})
 
+                step_tools = None if consec_loop_blocks >= 2 else tool_schemas
                 try:
                     if on_event is not None:
                         _emit("stream_start", {"step": step})
                         resp = self.llm.chat_stream(
                             messages=messages,
-                            tools=tool_schemas,
+                            tools=step_tools,
                             on_token=lambda tok: _emit("token", {"text": tok}),
                             cancel_event=self.cancel_event,
+                            model_override=eff_model_override,
+                            num_predict_override=eff_num_predict_override,
+                            force_local=force_local_override,
                         )
                     else:
-                        resp = self.llm.chat(messages=messages, tools=tool_schemas)
+                        resp = self.llm.chat(
+                            messages=messages,
+                            tools=step_tools,
+                            model_override=eff_model_override,
+                            num_predict_override=eff_num_predict_override,
+                            force_local=force_local_override,
+                        )
                 except Exception as exc:
                     turn_ok = False
-                    logger.exception("Fallo al consultar el modelo local Ollama")
-                    # OpenUltron #509: siempre dar guía accionable cuando ninguna IA responde
-                    return (
-                        f"El modelo '{self.config.llm.model}' no respondió a tiempo ({exc}). "
-                        "Verifica que Ollama esté abierto o cambia en la pestaña Modelo a un modelo más ligero como `qwen3:1.7b`."
+                    save_to_history = False
+                    logger.exception("Fallo al consultar el modelo de IA")
+                    is_loc = force_local_override or not (
+                        eng_cfg and eng_cfg.mode in ("hybrid", "openai_compat") and eng_cfg.openai_base_url and not is_local_url(eng_cfg.openai_base_url)
+                    )
+                    eff_url = self.config.llm.base_url if is_loc else (eng_cfg.openai_base_url if eng_cfg else self.config.llm.base_url)
+                    return classify_llm_error(
+                        exc,
+                        is_local=is_loc,
+                        model=eff_model_override or orig_cfg_model,
+                        base_url=eff_url,
                     )
 
                 total_p_tok += int(getattr(resp, "prompt_tokens", 0) or 0)
@@ -795,12 +892,12 @@ class JarvisAgent:
                         empty_retries += 1
                         starved_think = bool(resp.thinking) or int(getattr(resp, "completion_tokens", 0) or 0) >= max(128, int(self.config.llm.num_predict * 0.9))
                         if starved_think:
-                            self.config.llm.num_predict = max(512, int(orig_num_predict * 2))
+                            eff_num_predict_override = max(512, int(orig_num_predict * 2))
                             logger.warning(
                                 "Detectado agotamiento de tokens pensando (%s, c_tok=%d); reintentando 1 vez con /no_think y num_predict=%d.",
-                                self.config.llm.model,
+                                eff_model_override or orig_cfg_model,
                                 int(getattr(resp, "completion_tokens", 0) or 0),
-                                self.config.llm.num_predict,
+                                eff_num_predict_override,
                             )
                         else:
                             logger.warning("El modelo devolvió respuesta vacía sin herramientas (intento 1); pidiendo continuar.")
@@ -910,12 +1007,42 @@ class JarvisAgent:
                                     }
                                 )
                             continue
+                        # Anti-parroting (OpenUltron #571): si repite casi textual la respuesta anterior ante otra pregunta, reintentar 1 vez
+                        if (
+                            not had_tool_calls
+                            and not parrot_retried
+                            and step < max_steps
+                            and prev_assistant_txt
+                            and prev_user_txt
+                            and len(content) >= 24
+                        ):
+                            c_n = re.sub(r"\W+", " ", content.lower()).strip()
+                            p_n = re.sub(r"\W+", " ", prev_assistant_txt.lower()).strip()
+                            u_n = re.sub(r"\W+", " ", user_text.lower()).strip()
+                            pu_n = re.sub(r"\W+", " ", prev_user_txt.lower()).strip()
+                            if (
+                                difflib.SequenceMatcher(None, u_n, pu_n).ratio() < 0.72
+                                and difflib.SequenceMatcher(None, c_n, p_n).ratio() >= 0.85
+                            ):
+                                parrot_retried = True
+                                logger.warning("Anti-parroting: respuesta idéntica al turno previo ante nueva consulta; reintentando.")
+                                messages.append(
+                                    {
+                                        "role": "user",
+                                        "content": (
+                                            "No repitas tu respuesta anterior. Responde únicamente a mi nueva pregunta "
+                                            f"de forma directa y nueva: «{user_text}»."
+                                        ),
+                                    }
+                                )
+                                continue
                         final_reply = content
                         break
                     final_reply = (
                         "No obtuve una respuesta clara tras varios intentos. "
                         "¿Puedes repetirme brevemente qué paso deseas que haga?"
                     )
+                    save_to_history = False
                     break
 
                 had_tool_calls = True
@@ -938,6 +1065,7 @@ class JarvisAgent:
 
                 pending_images: list[str] = []
 
+                step_all_blocked = True
                 for tc in resp.tool_calls:
                     verdict = loop_guard.check_call(tc.name, tc.arguments)
                     if verdict.blocked:
@@ -945,15 +1073,18 @@ class JarvisAgent:
                         messages.append(
                             {
                                 "role": "tool",
+                                "tool_call_id": tc.id,
                                 "tool_name": tc.name,
                                 "content": f'{{"ok": false, "error": "LoopGuard: {verdict.reason} No repitas esta llamada; responde al usuario con lo que ya tienes."}}',
                             }
                         )
                         continue
+                    step_all_blocked = False
                     tools_used_names.append(tc.name)
                     self.state.set_state(AgentState.EXECUTING, f"Ejecutando: {tc.name}")
                     _emit("tool_call", {"name": tc.name, "arguments": tc.arguments, "step": step})
                     result = self.tools.execute(tc.name, tc.arguments)
+                    err_verdict = loop_guard.record_tool_result(tc.name, result.ok, result.output)
                     record_command_event(
                         user_query=user_text,
                         tool_name=tc.name,
@@ -969,15 +1100,24 @@ class JarvisAgent:
                     tool_msg_txt = result.to_message_text()
                     if verdict.warned:
                         tool_msg_txt += f"\n[AVISO LoopGuard: {verdict.reason} Cambia de estrategia o finaliza la respuesta.]"
+                    elif err_verdict.warned or err_verdict.blocked:
+                        tool_msg_txt += f"\n[AVISO LoopGuard: {err_verdict.reason} Detén los reintentos e informa al usuario.]"
+                        if err_verdict.blocked:
+                            consec_loop_blocks += 1
                     messages.append(
                         {
                             "role": "tool",
+                            "tool_call_id": tc.id,
                             "tool_name": tc.name,
                             "content": tool_msg_txt,
                         }
                     )
                     if result.image_path and Path(result.image_path).exists():
                         pending_images.append(result.image_path)
+                if step_all_blocked:
+                    consec_loop_blocks += 1
+                elif not pending_images:
+                    consec_loop_blocks = max(0, consec_loop_blocks - 1)
 
                 # Si alguna herramienta produjo una captura de pantalla, adjuntarla al modelo multimodal (Gemma 4)
                 if pending_images:
@@ -989,12 +1129,10 @@ class JarvisAgent:
                             logger.warning("No se pudo leer captura %s", p)
                     if b64_images:
                         if eng_cfg and eng_cfg.mode in ("hybrid", "openai_compat"):
-                            from jarvis.core.engine import is_local_url
-
                             if eng_cfg.openai_base_url and not is_local_url(eng_cfg.openai_base_url) and eng_cfg.fallback_to_local:
-                                eng_cfg.mode = "local"
+                                force_local_override = True
                                 if eng_cfg.vision_model:
-                                    self.config.llm.model = eng_cfg.vision_model
+                                    eff_model_override = eng_cfg.vision_model
                         messages.append(
                             {
                                 "role": "user",
@@ -1012,11 +1150,8 @@ class JarvisAgent:
                     "Alcancé el límite de pasos para esta tarea. "
                     "Puedes decirme si deseas que continúe desde donde quedé."
                 )
+                save_to_history = False
         finally:
-            self.config.llm.model = orig_cfg_model
-            self.config.llm.num_predict = orig_num_predict
-            if eng_cfg is not None:
-                eng_cfg.mode = orig_eng_mode
             if getattr(getattr(self.config, "telemetry", None), "enabled", True):
                 record_trace(
                     model=last_model_used,
@@ -1032,8 +1167,8 @@ class JarvisAgent:
             if tools_used_names:
                 def _refresh_learning() -> None:
                     try:
-                        from jarvis.core.learning import rebuild_learning_state
-                        rebuild_learning_state()
+                        from jarvis.core.learning import maybe_rebuild_learning_state
+                        maybe_rebuild_learning_state()
                     except Exception:
                         pass
                 threading.Thread(target=_refresh_learning, name="JarvisLearningUpdate", daemon=True).start()
@@ -1042,10 +1177,11 @@ class JarvisAgent:
                 next_state = AgentState.PAUSED if self.state.is_paused else AgentState.LISTENING
                 self.state.set_state(next_state, "Listo")
 
-        # Guardar turno limpio en memoria conversacional (sin texto falso de logs de herramientas)
-        self.history.append({"role": "user", "content": history_user_text})
-        self.history.append({"role": "assistant", "content": final_reply})
-        if len(self.history) > self._max_history_turns * 2:
-            self.history = self.history[-(self._max_history_turns * 2) :]
+        # Guardar turno limpio en memoria conversacional (sin errores/fallbacks ni sintaxis de herramientas)
+        if save_to_history and final_reply and not self.cancel_event.is_set():
+            self.history.append({"role": "user", "content": history_user_text})
+            self.history.append({"role": "assistant", "content": final_reply})
+            if len(self.history) > self._max_history_turns * 2:
+                self.history = self.history[-(self._max_history_turns * 2) :]
 
         return final_reply

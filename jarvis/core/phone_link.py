@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hmac
 import html
+import json
 import re
 import secrets
 import socket
@@ -185,6 +186,7 @@ def render_mobile_hud_html(
 ) -> str:
     """Genera el HUD Móvil Web autónomo (cero CDN externos, 100% local y privado)."""
     safe_name = html.escape(assistant_name or "Jarvis")
+    safe_name_js = json.dumps(assistant_name or "Jarvis")
     safe_accent = accent_hex if accent_hex.startswith("#") and len(accent_hex) == 7 else "#f59e0b"
     safe_model = html.escape(f"{model_name or 'local'} · :{int(port)}")
     return f"""<!DOCTYPE html>
@@ -303,15 +305,16 @@ function saveInstanceEntry(label, baseOrigin, key) {{
   localStorage.setItem('jarvis_instances_v1', JSON.stringify(list.slice(0, 12)));
 }}
 
+const instLabel = {safe_name_js} + ' (' + location.host + ')';
 if (urlKey) {{
   localStorage.setItem(hostKey, urlKey);
   sessionStorage.setItem('jarvis_phone_key', urlKey);
-  saveInstanceEntry('{safe_name} (' + location.host + ')', location.origin, urlKey);
+  saveInstanceEntry(instLabel, location.origin, urlKey);
   history.replaceState(null, '', location.pathname);
 }}
 const apiKey = localStorage.getItem(hostKey) || sessionStorage.getItem('jarvis_phone_key') || '';
 if (apiKey) {{
-  saveInstanceEntry('{safe_name} (' + location.host + ')', location.origin, apiKey);
+  saveInstanceEntry(instLabel, location.origin, apiKey);
 }}
 
 const instBar = document.getElementById('instBar');

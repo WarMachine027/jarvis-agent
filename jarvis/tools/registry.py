@@ -23,9 +23,10 @@ class ToolResult:
     def to_message_text(self) -> str:
         payload = {"ok": self.ok, "result": self.output}
         text = redact_secrets(json.dumps(payload, ensure_ascii=False, default=str))
-        # Evitar inundar el contexto con salidas desproporcionadas
+        # Evitar inundar el contexto manteniendo SIEMPRE JSON válido
         if len(text) > 12000:
-            text = text[:12000] + '... [truncado]"}'
+            preview = redact_secrets(json.dumps(self.output, ensure_ascii=False, default=str))[:11500]
+            text = json.dumps({"ok": self.ok, "result": preview + " ...[truncado]", "truncated": True}, ensure_ascii=False)
         return text
 
 
@@ -63,6 +64,9 @@ class ToolRegistry:
 
     def register(self, spec: ToolSpec) -> None:
         self._tools[spec.name] = spec
+
+    def unregister(self, name: str) -> bool:
+        return self._tools.pop(name, None) is not None
 
     def list_schemas(self) -> list[dict[str, Any]]:
         return [spec.to_ollama_schema() for spec in self._tools.values()]

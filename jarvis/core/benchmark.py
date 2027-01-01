@@ -41,8 +41,20 @@ def benchmark_single_model(
     timeout_sec: float = 75.0,
 ) -> dict[str, Any]:
     """Ejecuta micro-benchmark local de velocidad (TTFT + tok/s + Wh) y precisión de llamada a herramienta."""
+    import json
+
     url = f"{base_url.rstrip('/')}/api/chat"
     watts, power_src = sample_power_watts()
+
+    # Detectar si el modelo soporta 'think' para no provocar HTTP 400 en llama3/mistral/gemma3/phi3
+    supports_think = False
+    try:
+        r_show = httpx.post(f"{base_url.rstrip('/')}/api/show", json={"model": model_name}, timeout=3.0)
+        if r_show.status_code == 200:
+            raw_caps = r_show.json().get("capabilities") or []
+            supports_think = "thinking" in {str(c).lower() for c in raw_caps}
+    except Exception:
+        supports_think = False
 
     # 1. Prueba de streaming (TTFT + tokens/s)
     t0 = time.monotonic()
@@ -50,25 +62,25 @@ def benchmark_single_model(
     chunks = 0
     eval_count = 0
     text_out: list[str] = []
+    req_body: dict[str, Any] = {
+        "model": model_name,
+        "messages": [{"role": "user", "content": BENCH_PROMPT_SPEED}],
+        "stream": True,
+        "options": {"num_ctx": 2048, "num_predict": 96, "temperature": 0.1},
+    }
+    if supports_think:
+        req_body["think"] = False
     try:
         with httpx.stream(
             "POST",
             url,
-            json={
-                "model": model_name,
-                "messages": [{"role": "user", "content": BENCH_PROMPT_SPEED}],
-                "stream": True,
-                "think": False,
-                "options": {"num_ctx": 2048, "num_predict": 96, "temperature": 0.1},
-            },
+            json=req_body,
             timeout=timeout_sec,
         ) as resp:
             resp.raise_for_status()
             for line in resp.iter_lines():
                 if not line:
                     continue
-                import json
-
                 pkt = json.loads(line)
                 tok = (pkt.get("message") or {}).get("content") or ""
                 if tok:
@@ -88,17 +100,19 @@ def benchmark_single_model(
 
     # 2. Prueba rápida de Tool Calling
     tool_ok = False
+    tc_body: dict[str, Any] = {
+        "model": model_name,
+        "messages": [{"role": "user", "content": "Abre la aplicación SolidWorks en mi PC."}],
+        "tools": BENCH_TOOL_SCHEMA,
+        "stream": False,
+        "options": {"num_ctx": 2048, "num_predict": 64, "temperature": 0.0},
+    }
+    if supports_think:
+        tc_body["think"] = False
     try:
         r_tc = httpx.post(
             url,
-            json={
-                "model": model_name,
-                "messages": [{"role": "user", "content": "Abre la aplicación SolidWorks en mi PC."}],
-                "tools": BENCH_TOOL_SCHEMA,
-                "stream": False,
-                "think": False,
-                "options": {"num_ctx": 2048, "num_predict": 64, "temperature": 0.0},
-            },
+            json=tc_body,
             timeout=timeout_sec,
         )
         if r_tc.status_code == 200:

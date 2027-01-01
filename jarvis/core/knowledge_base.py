@@ -16,6 +16,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
 import time
@@ -216,8 +217,16 @@ class LocalKnowledgeBase:
             pass
         return []
 
+    def _resolve_kb_path(self, path: str | Path) -> Path:
+        p = Path(path).expanduser()
+        if not p.is_absolute():
+            # Resolver contra PROJECT_ROOT si cwd es System32 (ej. bajo wscript.exe)
+            if not p.exists() and (PROJECT_ROOT / p).exists():
+                return (PROJECT_ROOT / p).resolve()
+        return p.resolve()
+
     def index_file(self, file_path: str | Path, use_embeddings: bool = True) -> tuple[bool, int, str]:
-        p = Path(file_path).expanduser().resolve()
+        p = self._resolve_kb_path(file_path)
         if not p.exists() or not p.is_file():
             return False, 0, f"No existe el archivo: {p}"
         if is_sensitive_file(p):
@@ -238,7 +247,7 @@ class LocalKnowledgeBase:
             return False, 0, f"Sin texto legible en {p.name}"
 
         embeddings = self._embed_texts(chunks[:64]) if use_embeddings else []
-        source_str = str(p)
+        source_str = os.path.normcase(str(p)) if os.name == "nt" else str(p)
         title = p.name
         doc_type = p.suffix.lower().lstrip(".") or "txt"
         now = time.time()
@@ -267,7 +276,7 @@ class LocalKnowledgeBase:
         return True, len(chunks), title
 
     def index_path(self, path: str | Path, recursive: bool = True, max_files: int = 250) -> dict[str, Any]:
-        target = Path(path).expanduser().resolve()
+        target = self._resolve_kb_path(path)
         if not target.exists():
             return {"ok": False, "error": f"No existe la ruta: {target}"}
         if target.is_file():
@@ -277,11 +286,23 @@ class LocalKnowledgeBase:
         files_ok = 0
         total_chunks = 0
         skipped = 0
-        iterator = target.rglob("*") if recursive else target.glob("*")
-        for p in iterator:
+        if recursive:
+            candidates: list[Path] = []
+            for dirpath, dirnames, filenames in os.walk(target):
+                dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+                for fn in filenames:
+                    candidates.append(Path(dirpath) / fn)
+        else:
+            candidates = list(target.glob("*"))
+
+        for p in candidates:
             if files_ok >= max_files:
                 break
-            if any(part in SKIP_DIRS for part in p.parts):
+            try:
+                rel_parts = p.relative_to(target).parts
+            except ValueError:
+                rel_parts = (p.name,)
+            if any(part in SKIP_DIRS for part in rel_parts):
                 continue
             if not p.is_file() or p.suffix.lower() not in INDEXABLE_EXTS:
                 continue
@@ -330,8 +351,10 @@ class LocalKnowledgeBase:
                 """
                 params: list[Any] = [fts_q]
                 if source_filter.strip():
-                    sql += " AND LOWER(c.source) LIKE ?"
-                    params.append(f"%{source_filter.strip().lower()}%")
+                    sf_norm = source_filter.strip().lower().replace("/", "\\")
+                    sf_esc = sf_norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    sql += " AND LOWER(c.source) LIKE ? ESCAPE '\\'"
+                    params.append(f"%{sf_esc}%")
                 sql += " ORDER BY score ASC LIMIT ?"
                 params.append(k * 3)
                 try:
@@ -348,8 +371,10 @@ class LocalKnowledgeBase:
                 params_l: list[Any] = [f"%{t}%" for t in tokens[:5]]
                 sql_l = f"SELECT id, source, title, doc_type, chunk_index, content FROM kb_chunks WHERE ({conds})"
                 if source_filter.strip():
-                    sql_l += " AND LOWER(source) LIKE ?"
-                    params_l.append(f"%{source_filter.strip().lower()}%")
+                    sf_norm = source_filter.strip().lower().replace("/", "\\")
+                    sf_esc = sf_norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                    sql_l += " AND LOWER(source) LIKE ? ESCAPE '\\'"
+                    params_l.append(f"%{sf_esc}%")
                 sql_l += f" LIMIT {k * 2}"
                 for rank, r in enumerate(conn.execute(sql_l, params_l).fetchall()):
                     cid = r["id"]
@@ -398,19 +423,25 @@ class LocalKnowledgeBase:
         return results
 
     def query_readonly_sql(self, sql: str) -> dict[str, Any]:
-        """Ejecuta consultas analíticas SOLO LECTURA (`SELECT`) sobre `kb_chunks` (como `knowledge_sql` de OpenJarvis)."""
+        """Ejecuta consultas analíticas SOLO LECTURA (`SELECT`) usando SQLite mode=ro."""
+        import urllib.parse
+
         clean = (sql or "").strip().rstrip(";")
-        if not re.match(r"(?is)^select\b", clean):
+        if not re.match(r"(?is)^(?:select|with)\b", clean):
             return {"ok": False, "error": "Solo se permiten consultas SELECT de solo lectura sobre kb_chunks."}
-        if re.search(r"(?is)\b(insert|update|delete|drop|alter|attach|detach|pragma|replace|create)\b", clean):
-            return {"ok": False, "error": "Consulta bloqueada: contiene palabras clave de modificación."}
         if ";" in clean:
             return {"ok": False, "error": "Solo se permite una sentencia SELECT simple."}
         try:
-            with self._connect() as conn:
+            ro_uri = f"file:{urllib.parse.quote(str(self.db_path.resolve()), safe='/:\\')}?mode=ro"
+            conn = sqlite3.connect(ro_uri, uri=True, timeout=5.0)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA query_only = ON;")
                 cur = conn.execute(clean)
                 cols = [d[0] for d in (cur.description or [])]
                 rows = [dict(zip(cols, row)) for row in cur.fetchmany(50)]
+            finally:
+                conn.close()
             return {"ok": True, "columns": cols, "rows": rows, "count": len(rows)}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
@@ -442,11 +473,12 @@ class LocalKnowledgeBase:
     def stats(self) -> dict[str, Any]:
         with self._connect() as conn:
             n_chunks = conn.execute("SELECT COUNT(*) FROM kb_chunks").fetchone()[0]
+            n_docs = conn.execute("SELECT COUNT(DISTINCT source) FROM kb_chunks").fetchone()[0]
             sources = conn.execute(
                 "SELECT title, source, doc_type, COUNT(*) AS chunks FROM kb_chunks GROUP BY source ORDER BY MAX(indexed_at) DESC LIMIT 50"
             ).fetchall()
         return {
-            "total_documents": len(sources),
+            "total_documents": int(n_docs),
             "total_chunks": n_chunks,
             "fts5_enabled": self._fts5_enabled,
             "embed_model": self._detect_local_embed_model() or "ninguno (FTS5 BM25 puro)",
@@ -467,7 +499,9 @@ def register_knowledge_tools(registry: ToolRegistry, kb: LocalKnowledgeBase) -> 
                 },
                 "required": ["path"],
             },
-            handler=lambda path, recursive=True: ToolResult(ok=True, output=kb.index_path(path, recursive=recursive)),
+            handler=lambda path, recursive=True: (
+                lambda res: ToolResult(ok=bool(res.get("ok")), output=res)
+            )(kb.index_path(path, recursive=recursive)),
         )
     )
     registry.register(

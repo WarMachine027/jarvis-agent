@@ -106,7 +106,7 @@ CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
         edge_voice="es-MX-DaliaNeural",
         piper_model="models/rvc/cortana/es_MX-cortana-19669-epoch-high.onnx",
         theme_accent="#38bdf8",
-        mandala_mode="quantum_orbital",
+        mandala_mode="quantum_orbitals",
         sample_quote="Jefe, todos los sistemas de la armadura están operativos. Yo cubro tu espalda.",
     ),
     "char_circ": CharacterVoicePreset(
@@ -119,7 +119,7 @@ CHARACTER_PRESETS: dict[str, CharacterVoicePreset] = {
         edge_voice="es-MX-DaliaNeural",
         piper_model="models/piper/es_MX-claude-high.onnx",
         theme_accent="#a855f7",
-        mandala_mode="sacred_kaleidoscope",
+        mandala_mode="kaleidoscope",
         sample_quote="¡Sistemas listos, Spartan! ¡Qué emoción trabajar contigo en la misión de hoy!",
     ),
     "char_edith": CharacterVoicePreset(
@@ -220,6 +220,10 @@ def resolve_kokoro_voice(voice_key: str) -> str | np.ndarray:
             if arr.shape == (510, 1, 256):
                 return arr
 
+    # Respaldo femenino seguro si un preset femenino (ej. char_edith) no está en character_packs.npz
+    if key in ("char_edith", "char_viernes", "char_cortana", "char_circ"):
+        return "ef_dora"
+
     return key if key else "em_alex"
 
 
@@ -266,7 +270,7 @@ def apply_character_mastering(
     rvc_native: bool = False,
 ) -> np.ndarray:
     """Masterización cálida de estudio (elimina siseo >9.5 kHz y rumble <65 Hz sin comb filters ni distorsión)."""
-    if samples_f32.size < 256 or not character_key or character_key not in CHARACTER_PRESETS:
+    if rvc_native or samples_f32.size < 256 or not character_key or character_key not in CHARACTER_PRESETS:
         return samples_f32
 
     from scipy.signal import butter, sosfilt
@@ -339,14 +343,13 @@ def _decode_any_audio_24k(audio_path: Path) -> tuple[np.ndarray, int]:
     try:
         import av
 
-        container = av.open(str(audio_path))
-        stream = container.streams.audio[0]
-        resampler = av.AudioResampler(format="fltp", layout="mono", rate=24000)
-        chunks = []
-        for frame in container.decode(stream):
-            for rf in resampler.resample(frame):
-                chunks.append(rf.to_ndarray().reshape(-1).astype(np.float32))
-        container.close()
+        with av.open(str(audio_path)) as container:
+            stream = container.streams.audio[0]
+            resampler = av.AudioResampler(format="fltp", layout="mono", rate=24000)
+            chunks = []
+            for frame in container.decode(stream):
+                for rf in resampler.resample(frame):
+                    chunks.append(rf.to_ndarray().reshape(-1).astype(np.float32))
         if chunks:
             return np.concatenate(chunks)[: 24000 * 45], 24000
     except Exception:
@@ -408,7 +411,8 @@ def enroll_custom_kokoro_voice(
 
     clean_slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", (voice_name or src.stem).strip().lower()).strip("_") or "mi_voz"
     try:
-        ensure_kokoro_tuner_weights(progress_cb=progress_cb)
+        if not ensure_kokoro_tuner_weights(progress_cb=progress_cb):
+            return False, "", "No se pudo descargar el adaptador ONNX de clonación para Kokoro."
         if progress_cb:
             progress_cb("Analizando timbre, F0 y cadencia en ONNX (CPU)...")
 
@@ -516,9 +520,19 @@ def enroll_custom_kokoro_voice(
         b = np.concatenate([z / scale, [10.0], np.zeros(ok_m.sum())])
         from scipy.optimize import nnls
         bw, _ = nnls(A, b)
-        bw /= bw.sum()
-        blend = {str(n): float(v) for n, v in zip(np.array(names)[ok_m], bw) if v > 1e-3}
+        bw_sum = float(bw.sum())
+        if bw_sum > 1e-9:
+            bw /= bw_sum
+        else:
+            bw = np.ones_like(bw) / max(1, len(bw))
+        ok_names = np.array(names)[ok_m]
+        blend = {str(n): float(v) for n, v in zip(ok_names, bw) if v > 1e-3}
+        if not blend:
+            top_idx = int(np.argmax(bw))
+            blend = {str(ok_names[top_idx]): 1.0}
         pred = sum(v * rows[names.index(k)] for k, v in blend.items())
+        if isinstance(pred, (int, float)):
+            pred = np.zeros_like(rows[0])
         if head:
             xh = (np.array([f0_mean_st, f0_std_st], dtype=np.float32) - head["mu"]) / head["sd"]
             pred = pred + np.append(xh, 1.0) @ head["W"]

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +25,39 @@ logger = logging.getLogger(__name__)
 
 TRACES_FILE = PROJECT_ROOT / "data" / "traces.jsonl"
 MAX_TRACES = 600
+_TRACES_LOCK = threading.RLock()
+_NVIDIA_SMI_MISSING = False
+
+
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        if val is None or val == "":
+            return default
+        return float(val)
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        if val is None or val == "":
+            return default
+        return int(float(val))
+    except (TypeError, ValueError):
+        return default
+
+
+def _parse_ts_epoch(raw_ts: Any) -> float:
+    s = str(raw_ts or "").strip()
+    if not s:
+        return 0.0
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.year < 2000 or dt.year > 2100:
+            return 0.0
+        return dt.timestamp()
+    except Exception:
+        return 0.0
 
 # Referencia conservadora (USD por 1M de tokens) de un asistente cloud estándar (input / output)
 CLOUD_REF_INPUT_PER_M = 2.50
@@ -35,13 +70,14 @@ _GPU_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 
 def sample_power_watts(has_nvidia_gpu: Optional[bool] = None) -> tuple[float, str]:
     """Obtiene consumo estimado en Watts (GPU real vía nvidia-smi o TDP estimado en CPU)."""
+    global _NVIDIA_SMI_MISSING
     now = time.monotonic()
     cached = _GPU_CACHE.get("data")
     if cached is not None and (now - float(_GPU_CACHE.get("ts", 0.0))) < 5.0:
         return cached
 
-    # Intentar nvidia-smi primero (solo si no se indicó explícitamente que no hay GPU)
-    if has_nvidia_gpu is not False:
+    # Intentar nvidia-smi primero (solo si no se indicó explícitamente que no hay GPU ni faltó antes)
+    if has_nvidia_gpu is not False and not _NVIDIA_SMI_MISSING:
         try:
             out = subprocess.check_output(
                 ["nvidia-smi", "--query-gpu=power.draw", "--format=csv,noheader,nounits"],
@@ -57,6 +93,8 @@ def sample_power_watts(has_nvidia_gpu: Optional[bool] = None) -> tuple[float, st
                 _GPU_CACHE["ts"] = now
                 _GPU_CACHE["data"] = res
                 return res
+        except FileNotFoundError:
+            _NVIDIA_SMI_MISSING = True
         except Exception:
             pass
 
@@ -117,21 +155,25 @@ def record_trace(
     }
 
     try:
-        TRACES_FILE.parent.mkdir(parents=True, exist_ok=True)
-        with TRACES_FILE.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        with _TRACES_LOCK:
+            TRACES_FILE.parent.mkdir(parents=True, exist_ok=True)
+            with TRACES_FILE.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            if TRACES_FILE.stat().st_size > 800_000:
+                compact_traces_file(MAX_TRACES)
     except Exception as exc:
         logger.debug("No se pudo guardar traza de telemetría: %s", exc)
     return entry
 
 
 def load_traces(limit: int = MAX_TRACES) -> list[dict[str, Any]]:
-    """Carga trazas saltando líneas truncadas/corruptas y preservando orden estable en empates de timestamp (#525)."""
+    """Carga trazas tolerando líneas truncadas y timestamps corruptos (#499/#525)."""
     if not TRACES_FILE.exists():
         return []
     try:
-        lines = TRACES_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
-        parsed: list[tuple[str, int, dict[str, Any]]] = []
+        with _TRACES_LOCK:
+            lines = TRACES_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+        parsed: list[tuple[float, int, dict[str, Any]]] = []
         for idx, ln in enumerate(lines[-max(1, limit * 2) :]):
             ln = ln.strip()
             if not ln:
@@ -142,8 +184,8 @@ def load_traces(limit: int = MAX_TRACES) -> list[dict[str, Any]]:
                 continue
             if not isinstance(obj, dict):
                 continue
-            parsed.append((str(obj.get("ts") or ""), idx, obj))
-        # Orden estable descendente por (timestamp, índice original) para no perder mensajes simultáneos
+            parsed.append((_parse_ts_epoch(obj.get("ts")), idx, obj))
+        # Orden estable descendente por (epoch válido, índice original)
         parsed.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [it[2] for it in parsed[:limit]]
     except Exception:
@@ -152,15 +194,14 @@ def load_traces(limit: int = MAX_TRACES) -> list[dict[str, Any]]:
 
 def compact_traces_file(max_keep: int = MAX_TRACES) -> None:
     """Compacta traces.jsonl de forma atómica eliminando líneas corruptas y exceso antiguo."""
-    import os
-
     if not TRACES_FILE.exists():
         return
     try:
-        rows = list(reversed(load_traces(limit=max_keep)))
-        tmp = TRACES_FILE.with_suffix(".jsonl.tmp")
-        tmp.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + ("\n" if rows else ""), encoding="utf-8")
-        os.replace(tmp, TRACES_FILE)
+        with _TRACES_LOCK:
+            rows = list(reversed(load_traces(limit=max_keep)))
+            tmp = TRACES_FILE.with_name(f"{TRACES_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            tmp.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + ("\n" if rows else ""), encoding="utf-8")
+            os.replace(tmp, TRACES_FILE)
     except Exception:
         pass
 
@@ -188,13 +229,13 @@ def get_telemetry_summary(limit: int = MAX_TRACES) -> dict[str, Any]:
     turns = len(traces)
     ok_cnt = sum(1 for t in traces if t.get("ok"))
     fp_cnt = sum(1 for t in traces if t.get("fast_path"))
-    llm_latencies = [float(t.get("latency_ms", 0)) for t in traces if not t.get("fast_path")]
-    all_latencies = [float(t.get("latency_ms", 0)) for t in traces]
-    tps_vals = [float(t.get("tokens_per_sec", 0)) for t in traces if float(t.get("tokens_per_sec", 0)) > 0]
-    p_tok = sum(int(t.get("prompt_tokens", 0)) for t in traces)
-    c_tok = sum(int(t.get("completion_tokens", 0)) for t in traces)
-    energy = sum(float(t.get("energy_wh", 0)) for t in traces)
-    saved = sum(float(t.get("cost_saved_usd", 0)) for t in traces)
+    llm_latencies = [_safe_float(t.get("latency_ms", 0)) for t in traces if not t.get("fast_path")]
+    all_latencies = [_safe_float(t.get("latency_ms", 0)) for t in traces]
+    tps_vals = [_safe_float(t.get("tokens_per_sec", 0)) for t in traces if _safe_float(t.get("tokens_per_sec", 0)) > 0]
+    p_tok = sum(_safe_int(t.get("prompt_tokens", 0)) for t in traces)
+    c_tok = sum(_safe_int(t.get("completion_tokens", 0)) for t in traces)
+    energy = sum(_safe_float(t.get("energy_wh", 0)) for t in traces)
+    saved = sum(_safe_float(t.get("cost_saved_usd", 0)) for t in traces)
     backends: dict[str, int] = {}
     for t in traces:
         b = str(t.get("backend") or "ollama")

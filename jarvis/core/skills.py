@@ -94,17 +94,21 @@ class SkillManager:
             root = self._resolve_root(raw_root)
             if not root.exists():
                 continue
+            candidates: list[Path] = []
             try:
-                candidates = sorted(root.rglob("SKILL.md"))
+                import os
+
+                skip = {"node_modules", ".git", "__pycache__", ".venv", "venv", "target"}
+                for dirpath, dirnames, filenames in os.walk(root):
+                    dirnames[:] = [d for d in dirnames if d.lower() not in skip]
+                    if "SKILL.md" in filenames:
+                        candidates.append(Path(dirpath) / "SKILL.md")
+                candidates.sort()
             except Exception as exc:
                 logger.warning("No se pudo escanear la raíz de skills %s: %s", root, exc)
                 continue
 
             for md_path in candidates:
-                # Evitar carpetas ocultas pesadas o node_modules
-                low_parts = {p.lower() for p in md_path.parts}
-                if "node_modules" in low_parts or ".git" in low_parts or "__pycache__" in low_parts:
-                    continue
                 try:
                     raw = md_path.read_text(encoding="utf-8", errors="replace")
                 except Exception:
@@ -229,6 +233,7 @@ class SkillManager:
             content = s.skill_md_path.read_text(encoding="utf-8", errors="replace")
         except Exception as exc:
             return ToolResult(ok=False, output=f"No pude leer {s.skill_md_path}: {exc}")
+        scan = scan_skill_security(content, source_name=f"{s.name} ({s.source})")
         truncated = False
         if len(content) > max_chars:
             content = content[:max_chars] + "\n... [truncado]"
@@ -242,18 +247,19 @@ class SkillManager:
                         break
         except Exception:
             pass
-        return ToolResult(
-            ok=True,
-            output={
-                "id": s.skill_id,
-                "name": s.name,
-                "source": s.source,
-                "skill_dir": str(s.skill_dir),
-                "companion_files": siblings,
-                "truncated": truncated,
-                "content": content,
-            },
-        )
+        out_payload: dict[str, Any] = {
+            "id": s.skill_id,
+            "name": s.name,
+            "source": s.source,
+            "skill_dir": str(s.skill_dir),
+            "companion_files": siblings,
+            "truncated": truncated,
+            "security_safe": bool(scan.get("safe", True)),
+            "content": content,
+        }
+        if scan.get("findings"):
+            out_payload["security_warning"] = "; ".join(f["reason"] for f in scan["findings"][:3])
+        return ToolResult(ok=True, output=out_payload)
 
     def read_skill_resource(self, skill_name: str, relative_path: str, max_chars: int = 8000) -> ToolResult:
         s = self._find_skill(skill_name)
@@ -340,9 +346,10 @@ class SkillManager:
                 _, body = _parse_frontmatter(raw)
             except Exception:
                 continue
-            budget = max(250, min(900, max_chars - used))
-            if budget <= 0:
+            remaining = max_chars - used
+            if remaining < 120:
                 break
+            budget = min(900, remaining)
             excerpt = body[:budget]
             if len(body) > budget:
                 excerpt += "\n... (usa read_skill para ver completo)"

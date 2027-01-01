@@ -61,10 +61,8 @@ def choose_routed_model(
 
     def _resolve_installed(candidate: str) -> str:
         c = (candidate or "").strip()
-        if not c:
+        if not c or not installed_models:
             return ""
-        if not installed_models:
-            return c
         for inst in installed_models:
             if inst == c or inst.startswith(f"{c}:") or c.startswith(f"{inst}:"):
                 return inst

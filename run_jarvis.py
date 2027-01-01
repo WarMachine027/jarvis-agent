@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import ctypes
+from ctypes import wintypes
 import hashlib
 import os
 import subprocess
@@ -16,6 +18,19 @@ from pathlib import Path
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 os.environ.setdefault("NUMEXPR_NUM_THREADS", "1")
+
+# Conciencia DPI Per-Monitor v2 antes de crear cualquier ventana Tkinter/Win32
+if sys.platform == "win32":
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
 
 # Fijar AppUserModelID propio ANTES de inicializar cualquier UI/COM para que Windows 11
 # muestre el ícono mandala en la barra de tareas y nunca el ícono genérico de Python.
@@ -35,30 +50,62 @@ from jarvis.app import JarvisApplication
 from jarvis.config import PROJECT_ROOT, load_config
 from jarvis.voice.audio import list_audio_devices
 
-_MUTEX_HANDLE = None
+_MUTEX_HANDLES: list[int] = []
+_KERNEL32 = None
+if sys.platform == "win32":
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    _KERNEL32.CreateMutexW.restype = wintypes.HANDLE
+    _KERNEL32.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    _KERNEL32.OpenMutexW.restype = wintypes.HANDLE
+    _KERNEL32.ReleaseMutex.argtypes = [wintypes.HANDLE]
+    _KERNEL32.ReleaseMutex.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
+
+
+def release_instance_mutexes() -> None:
+    """Libera y cierra todos los mutex de instancia única (evita bloqueos en reinicios)."""
+    if _KERNEL32 is None:
+        return
+    while _MUTEX_HANDLES:
+        h = _MUTEX_HANDLES.pop()
+        try:
+            _KERNEL32.ReleaseMutex(h)
+        except Exception:
+            pass
+        try:
+            _KERNEL32.CloseHandle(h)
+        except Exception:
+            pass
+
+
+atexit.register(release_instance_mutexes)
 
 
 def _acquire_single_instance_mutex(name: str = "Local\\JarvisLocalAssistantSingleton") -> bool:
     """Evita abrir múltiples instancias simultáneas de Jarvis en segundo plano."""
-    global _MUTEX_HANDLE
+    if _KERNEL32 is None:
+        return True
     ERROR_ALREADY_EXISTS = 183
-    kernel32 = ctypes.windll.kernel32
-    handle = kernel32.CreateMutexW(None, False, name)
+    handle = _KERNEL32.CreateMutexW(None, False, name)
     if not handle:
         return True
-    if kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
-        kernel32.CloseHandle(handle)
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        _KERNEL32.CloseHandle(handle)
         return False
-    _MUTEX_HANDLE = handle
+    _MUTEX_HANDLES.append(int(handle))
     return True
 
 
 def _is_mutex_held(name: str) -> bool:
     """Comprueba si otro proceso ya mantiene el mutex indicado (sin bloquear)."""
+    if _KERNEL32 is None:
+        return False
     SYNCHRONIZE = 0x00100000
-    h = ctypes.windll.kernel32.OpenMutexW(SYNCHRONIZE, False, name)
+    h = _KERNEL32.OpenMutexW(SYNCHRONIZE, False, name)
     if h:
-        ctypes.windll.kernel32.CloseHandle(h)
+        _KERNEL32.CloseHandle(h)
         return True
     return False
 
@@ -133,37 +180,13 @@ def main() -> int:
         print(run_doctor(config).format_text())
         return 0
 
-    app = JarvisApplication(config=config, cli_mode=args.cli, config_path=args.config)
-
-    if args.serve:
-        import time
-
-        if args.port:
-            app.config.api_server.port = args.port
-        ok, msg = app.start_api_server()
-        print(f"Servidor API local OpenAI-compatible: {msg}")
-        if not ok:
-            return 1
-        print("Endpoints: /health | /v1/models | /v1/chat/completions (Ctrl+C para detener)")
-        try:
-            while True:
-                time.sleep(0.5)
-        except KeyboardInterrupt:
-            app.shutdown()
-        return 0
-
-    if args.setup_browser:
-        app.run_setup_browser()
-        return 0
-
     sfx = _instance_mutex_suffix(args.config)
 
+    # Comprobar mutex de instancia única y señal .show_panel_signal ANTES de inicializar JarvisApplication
     if args.chat:
-        # Selector de interfaz gráfica: CLI --ui tiene prioridad; en --ui auto se respeta config.yaml -> ui.engine
-        # ("tkinter" por defecto con 100% paridad y bandeja 24/7 con aro de colores; "native" = Rust egui GPU 60 fps).
         ui_mode = args.ui
         if ui_mode == "auto":
-            ui_mode = str(getattr(app.config.ui, "engine", "tkinter") or "tkinter").strip().lower()
+            ui_mode = str(getattr(config.ui, "engine", "tkinter") or "tkinter").strip().lower()
         native_candidates = [
             PROJECT_ROOT / "bin" / "AsistenteIALocal-UI.exe",
             PROJECT_ROOT / "ui_rust" / "target" / "release" / "asistente-ia-local-ui.exe",
@@ -173,6 +196,7 @@ def main() -> int:
             if not _acquire_single_instance_mutex(f"Local\\JarvisChatWindowSingleton{sfx}"):
                 print("La ventana de chat de esta instancia ya está abierta.")
                 return 0
+            app = JarvisApplication(config=config, cli_mode=args.cli, config_path=args.config)
             _ensure_background_voice_running(args.config)
             import secrets
             import socket
@@ -204,12 +228,13 @@ def main() -> int:
                     proc.wait()
                 finally:
                     srv.stop()
+                    app.shutdown()
                 return 0
             print(f"No se pudo iniciar servidor Studio ({msg}); usando fallback Tkinter.")
+            app.shutdown()
 
-        # MODO UNIFICADO (1 SOLO proceso Python): Voz 24/7 + Bandeja con aro de colores + Panel Studio comparten memoria
+        # MODO UNIFICADO (1 SOLO proceso Python)
         if not _acquire_single_instance_mutex(f"Local\\JarvisLocalAssistantSingleton{sfx}"):
-            # Si ya hay una instancia UNIFICADA con GUI en la bandeja, mostrar su ventana al instante (<50 ms).
             if _is_mutex_held(f"Local\\JarvisUnifiedGUISingleton{sfx}"):
                 try:
                     sig = PROJECT_ROOT / "data" / ".show_panel_signal"
@@ -219,22 +244,47 @@ def main() -> int:
                     pass
                 print("La instancia unificada ya está activa; abriendo panel de control.")
                 return 0
-            # Si solo está corriendo el daemon headless (ej. autoinicio start_jarvis.vbs), abrir el panel igualmente.
             if not _acquire_single_instance_mutex(f"Local\\JarvisChatWindowSingleton{sfx}"):
                 print("La ventana de chat de esta instancia ya está abierta.")
                 return 0
+            app = JarvisApplication(config=config, cli_mode=args.cli, config_path=args.config)
             app.run_chat_gui(config_path=args.config)
             return 0
         _acquire_single_instance_mutex(f"Local\\JarvisUnifiedGUISingleton{sfx}")
+        app = JarvisApplication(config=config, cli_mode=args.cli, config_path=args.config)
         app.run_unified_gui(config_path=args.config)
+        return 0
+
+    if not args.cli and not args.serve and not args.setup_browser:
+        if not _acquire_single_instance_mutex(f"Local\\JarvisLocalAssistantSingleton{sfx}"):
+            print("Esta instancia ya se encuentra ejecutándose en segundo plano (revisa el ícono en la bandeja del sistema).")
+            return 0
+
+    app = JarvisApplication(config=config, cli_mode=args.cli, config_path=args.config)
+
+    if args.serve:
+        import time
+
+        if args.port:
+            app.config.api_server.port = args.port
+        ok, msg = app.start_api_server()
+        print(f"Servidor API local OpenAI-compatible: {msg}")
+        if not ok:
+            return 1
+        print("Endpoints: /health | /v1/models | /v1/chat/completions (Ctrl+C para detener)")
+        try:
+            while True:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            app.shutdown()
+        return 0
+
+    if args.setup_browser:
+        app.run_setup_browser()
         return 0
 
     if args.cli:
         app.run_cli()
-        return 0
-
-    if not _acquire_single_instance_mutex(f"Local\\JarvisLocalAssistantSingleton{sfx}"):
-        print("Esta instancia ya se encuentra ejecutándose en segundo plano (revisa el ícono en la bandeja del sistema).")
         return 0
 
     app.run_voice_tray(use_tray=not args.no_tray)

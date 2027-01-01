@@ -10,6 +10,7 @@ use std::time::Duration;
 pub struct ApiClient {
     pub base_url: String,
     pub token: String,
+    pub ctx: Option<egui::Context>,
 }
 
 pub enum BackendMsg {
@@ -29,7 +30,18 @@ impl ApiClient {
             .trim_end_matches('/')
             .to_string();
         let token = std::env::var("JARVIS_STUDIO_TOKEN").unwrap_or_default();
-        Self { base_url: url, token }
+        Self { base_url: url, token, ctx: None }
+    }
+
+    pub fn with_ctx(mut self, ctx: egui::Context) -> Self {
+        self.ctx = Some(ctx);
+        self
+    }
+
+    fn wake(&self) {
+        if let Some(ctx) = &self.ctx {
+            ctx.request_repaint();
+        }
     }
 
     fn auth_hdr(&self) -> String {
@@ -46,10 +58,10 @@ impl ApiClient {
             }
             match req.call() {
                 Ok(resp) => match resp.into_json::<Value>() {
-                    Ok(v) => { let _ = tx.send(BackendMsg::Bootstrap(v)); }
-                    Err(e) => { let _ = tx.send(BackendMsg::BootstrapErr(e.to_string())); }
+                    Ok(v) => { let _ = tx.send(BackendMsg::Bootstrap(v)); cli.wake(); }
+                    Err(e) => { let _ = tx.send(BackendMsg::BootstrapErr(e.to_string())); cli.wake(); }
                 },
-                Err(e) => { let _ = tx.send(BackendMsg::BootstrapErr(e.to_string())); }
+                Err(e) => { let _ = tx.send(BackendMsg::BootstrapErr(e.to_string())); cli.wake(); }
             }
         });
     }
@@ -66,6 +78,7 @@ impl ApiClient {
                 let mut buf = Vec::new();
                 if std::io::Read::read_to_end(&mut resp.into_reader(), &mut buf).is_ok() && !buf.is_empty() {
                     let _ = tx.send(BackendMsg::LogoBytes(buf));
+                    cli.wake();
                 }
             }
         });
@@ -92,6 +105,7 @@ impl ApiClient {
                                     if tx.send(BackendMsg::Sse { event: event.clone(), data: v }).is_err() {
                                         return;
                                     }
+                                    cli.wake();
                                 }
                                 data.clear();
                                 event = "message".to_string();
@@ -102,6 +116,7 @@ impl ApiClient {
                         if let Some(rest) = line.strip_prefix("event:") {
                             event = rest.trim().to_string();
                         } else if let Some(rest) = line.strip_prefix("data:") {
+                            if !data.is_empty() { data.push('\n'); }
                             data.push_str(rest.trim());
                         }
                     }
@@ -131,9 +146,10 @@ impl ApiClient {
                         } else {
                             let _ = tx.send(BackendMsg::ActionResult { tag, data: v });
                         }
+                        cli.wake();
                     }
                 }
-                Err(e) => { let _ = tx.send(BackendMsg::Error(format!("{}: {}", path, e))); }
+                Err(e) => { let _ = tx.send(BackendMsg::Error(format!("{}: {}", path, e))); cli.wake(); }
             }
         });
     }

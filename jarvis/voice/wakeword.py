@@ -54,7 +54,8 @@ CHARACTER_PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
     "cortana": ("cortana", "cartana", "hortana", "cortan", "joyeuse", "yoyes", "joyes", "el arma", "hey cortana", "oye cortana"),
     "joyeuse": ("joyeuse", "yoyes", "joyes", "cortana", "el arma"),
     "el arma": ("el arma", "cortana", "joyeuse"),
-    "circ": ("circ", "sirc", "cirk", "zirc", "cir", "sir", "circo", "silk", "hey circ", "oye circ"),
+    "circ": ("circ", "sirc", "cirk", "zirc", "silk", "hey circ", "oye circ"),
+    "edith": ("edith", "e d i t h", "edif", "edit", "edid", "edis", "hey edith", "oye edith"),
 }
 
 
@@ -77,14 +78,15 @@ def expand_character_keywords(keywords: list[str], assistant_name: str = "", act
         _add(f"oye {nm}")
         _add(f"hey {nm}")
 
-    # Añadir variantes fonéticas SOLO si el nombre del asistente o alguna keyword del usuario corresponde a un personaje
-    # (nunca por el nombre de archivo de un donante Piper ni forzando un personaje distinto al elegido por el usuario).
+    # Añadir variantes fonéticas SOLO si el nombre del asistente o alguna keyword coincide por palabra completa
+    # (evita que 'circuito' dispare los alias de 'circ').
     vk = ""
     if active_voice_key and "/" not in active_voice_key and "\\" not in active_voice_key and ".onnx" not in active_voice_key.lower():
         vk = _normalize_text(active_voice_key).replace("char_", "")
     seeds = set(seen) | ({vk} if vk and not assistant_name else set())
     for char_key, aliases in CHARACTER_PHONETIC_ALIASES.items():
-        if any(char_key == s or f" {char_key}" in f" {s}" for s in seeds):
+        pat = re.compile(rf"\b{re.escape(char_key)}\b")
+        if any(pat.search(s) for s in seeds):
             for al in aliases:
                 _add(al)
     return out
@@ -94,18 +96,32 @@ _WAKE_ALLOWED_PREFIXES = frozenset(
     {"oye", "hey", "ey", "eh", "hola", "ok", "okay", "bueno", "disculpa", "perdona", "por", "favor", "oiga", "eyy", "ay", "poie"}
 )
 _WAKE_FUZZY_BLOCKLIST = frozenset(
-    {"otro", "otra", "otros", "otras", "entre", "sobre", "hasta", "ahora", "antes", "cuatro", "dentro", "centro", "pronto", "cuanto", "cierto", "corto", "corta", "carta", "parte", "tarde", "nuestro", "vuestro", "video", "videos"}
+    {
+        "otro", "otra", "otros", "otras", "entre", "sobre", "hasta", "ahora", "antes", "cuatro",
+        "dentro", "centro", "pronto", "cuanto", "cierto", "cierta", "ciertos", "ciertas", "corto",
+        "corta", "cortada", "cortado", "cortando", "cortina", "carta", "parte", "tarde", "nuestro",
+        "vuestro", "video", "videos", "vienes", "viene", "vienen", "vernos", "cercana", "cercano",
+        "editar", "edito", "circo", "circuito", "circuitos",
+    }
 )
 
 
-def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
-    """Si la transcripción contiene la palabra de activación al inicio, devuelve el comando posterior (o '').
+def _slice_after_word_index(original: str, words_consumed: int) -> str:
+    """Devuelve el resto del texto ORIGINAL (preservando acentos, decimales y puntuación) tras `words_consumed` palabras."""
+    tokens = list(re.finditer(r"[^\s,;:.!?¡¿\"'()]+", original or ""))
+    if words_consumed <= 0:
+        return (original or "").strip()
+    if words_consumed >= len(tokens):
+        return ""
+    # Si el token anterior era un número decimal partido o puntuación, avanzar al inicio del siguiente token real
+    start = tokens[words_consumed].start()
+    return (original[start:] if start < len(original) else "").strip()
 
-    Evita falsos positivos de TV:
-    - Solo acepta prefijos breves de saludo/llamada ('oye', 'hey', 'hola', etc.), nunca frases ajenas ('ansito el otro...').
-    - La coincidencia difusa solo compara palabras >=5 letras contra keywords >=5 letras, bloqueando palabras comunes ('otro').
-    """
-    norm = _normalize_text(transcript)
+
+def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
+    """Si la transcripción contiene la palabra de activación al inicio, devuelve el comando posterior preservando acentos/puntuación."""
+    raw = (transcript or "").strip()
+    norm = _normalize_text(raw)
     if not norm:
         return None
 
@@ -118,9 +134,14 @@ def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
             if len(prefix_words) == 0 or (
                 len(prefix_words) <= 2 and all(pw in _WAKE_ALLOWED_PREFIXES for pw in prefix_words)
             ):
-                return norm[m.end() :].strip()
+                # Contar cuántas palabras normalizadas fueron consumidas para cortar sobre el texto original
+                consumed = len(prefix_words) + len(kw.split())
+                tail = _slice_after_word_index(raw, consumed)
+                if not tail and norm[m.end() :].strip():
+                    return norm[m.end() :].strip()
+                return tail
 
-    # 2. Coincidencia difusa estricta (solo palabras >=5 letras y fuera de palabras comunes como 'otro')
+    # 2. Coincidencia difusa estricta (solo palabras >=5 letras y ratio >= 0.85, bloqueando palabras comunes de TV)
     words = norm.split()
     single_kws = [k for k in sorted_kw if " " not in k and len(k) >= 5]
     for idx, w in enumerate(words[:3]):
@@ -130,8 +151,11 @@ def extract_wake_command(transcript: str, keywords: list[str]) -> Optional[str]:
         if prefix_words and not all(pw in _WAKE_ALLOWED_PREFIXES for pw in prefix_words):
             continue
         for kw in single_kws:
-            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.82:
-                return " ".join(words[idx + 1 :]).strip()
+            if difflib.SequenceMatcher(None, w, kw).ratio() >= 0.85:
+                tail = _slice_after_word_index(raw, idx + 1)
+                if not tail and idx + 1 < len(words):
+                    return " ".join(words[idx + 1 :]).strip()
+                return tail
     return None
 
 
@@ -184,6 +208,13 @@ class WakeWordDetector:
             return (band / total) >= 0.45
         try:
             audio_f32 = clip_int16.astype(np.float32) / 32768.0
+            cur_sr = int(self.voice_config.sample_rate or 16000)
+            if cur_sr != 16000 and audio_f32.size > 0:
+                from math import gcd
+                from scipy.signal import resample_poly
+
+                g = gcd(16000, cur_sr)
+                audio_f32 = resample_poly(audio_f32, 16000 // g, cur_sr // g).astype(np.float32)
             # Pad to multiple of 512 samples as Silero expects
             rem = audio_f32.size % 512
             if rem:
@@ -194,7 +225,8 @@ class WakeWordDetector:
             max_p = float(np.max(probs))
             mean_top = float(np.mean(np.sort(np.asarray(probs).ravel())[-min(5, len(probs)):]))
             return max_p >= 0.42 and mean_top >= 0.25
-        except Exception:
+        except Exception as exc:
+            logger.debug("Error en Silero VAD: %s", exc)
             return True
 
     def _poll_live_config_in_wake(self) -> None:
@@ -248,21 +280,34 @@ class WakeWordDetector:
                 kwargs["embedding_model_path"] = str(self.oww_model_dir / "embedding_model.onnx")
 
             import onnxruntime as ort
+            import threading as _th
 
-            _orig_sess_init = ort.InferenceSession.__init__
+            _patch_lock = getattr(WakeWordDetector, "_ort_patch_lock", None)
+            if _patch_lock is None:
+                _patch_lock = _th.Lock()
+                WakeWordDetector._ort_patch_lock = _patch_lock  # type: ignore[attr-defined]
 
-            def _single_thread_sess_init(sess_self, path_or_bytes, sess_options=None, providers=None, **kw):
-                if sess_options is None:
-                    sess_options = ort.SessionOptions()
-                sess_options.intra_op_num_threads = 1
-                sess_options.inter_op_num_threads = 1
-                return _orig_sess_init(sess_self, path_or_bytes, sess_options=sess_options, providers=providers, **kw)
+            with _patch_lock:
+                _orig_sess_init = ort.InferenceSession.__init__
 
-            ort.InferenceSession.__init__ = _single_thread_sess_init  # type: ignore[method-assign]
-            try:
-                self._oww_model = Model(**kwargs)
-            finally:
-                ort.InferenceSession.__init__ = _orig_sess_init  # type: ignore[method-assign]
+                def _single_thread_sess_init(sess_self, path_or_bytes, sess_options=None, providers=None, **kw):
+                    if sess_options is None:
+                        sess_options = ort.SessionOptions()
+                    sess_options.intra_op_num_threads = 1
+                    sess_options.inter_op_num_threads = 1
+                    return _orig_sess_init(
+                        sess_self,
+                        path_or_bytes,
+                        sess_options=sess_options,
+                        providers=["CPUExecutionProvider"],
+                        **kw,
+                    )
+
+                ort.InferenceSession.__init__ = _single_thread_sess_init  # type: ignore[method-assign]
+                try:
+                    self._oww_model = Model(**kwargs)
+                finally:
+                    ort.InferenceSession.__init__ = _orig_sess_init  # type: ignore[method-assign]
             keys = list(self._oww_model.models.keys())
             if keys:
                 self._oww_key = keys[0]
@@ -352,198 +397,236 @@ class WakeWordDetector:
             return True
 
         last_cfg_poll = time.monotonic()
+        cached_kw_sig = None
+        effective_kws: list[str] = []
+        jarvis_kw_active = True
 
-        with sd.InputStream(
-            samplerate=self.voice_config.sample_rate,
-            channels=1,
-            dtype="int16",
-            blocksize=self.FRAME_SAMPLES,
-            device=self.voice_config.input_device,
-            callback=_callback,
-        ):
-            while not self.state.should_stop:
-                now_m = time.monotonic()
-                if (now_m - last_cfg_poll) >= 1.2:
-                    last_cfg_poll = now_m
-                    self._poll_live_config_in_wake()
+        # Bucle exterior para cerrar el micrófono por completo mientras está pausado (apaga LED/Bluetooth HFP)
+        # y reabrir automáticamente si cambia el dispositivo de entrada o la frecuencia de muestreo.
+        while not self.state.should_stop:
+            if self.state.consume_manual_trigger():
+                return WakeEvent(triggered=True, inline_command="", source="manual", confidence=1.0)
+            if self.state.is_paused:
+                if in_speech or speech_frames or oww_ring:
+                    in_speech = False
+                    speech_frames.clear()
+                    pre_roll.clear()
+                    oww_ring.clear()
+                    silence_frames = 0
+                    self.reset_buffer()
+                self._poll_live_config_in_wake()
+                time.sleep(0.20)
+                continue
 
-                if self.state.consume_manual_trigger():
-                    return WakeEvent(triggered=True, inline_command="", source="manual", confidence=1.0)
+            cur_dev = self.voice_config.input_device
+            cur_sr = int(self.voice_config.sample_rate)
 
-                if self.state.is_paused:
-                    # Al pausar: descartar inmediatamente cualquier frase/buffer pendiente (ej. TV) y dormir
-                    if in_speech or speech_frames or oww_ring:
+            with sd.InputStream(
+                samplerate=cur_sr,
+                channels=1,
+                dtype="int16",
+                blocksize=self.FRAME_SAMPLES,
+                device=cur_dev,
+                callback=_callback,
+            ):
+                while not self.state.should_stop:
+                    now_m = time.monotonic()
+                    if (now_m - last_cfg_poll) >= 1.2:
+                        last_cfg_poll = now_m
+                        self._poll_live_config_in_wake()
+                        if self.voice_config.input_device != cur_dev or int(self.voice_config.sample_rate) != cur_sr:
+                            logger.info("Dispositivo de entrada o sample_rate cambiado; reabriendo micrófono...")
+                            break
+
+                    if self.state.consume_manual_trigger():
+                        return WakeEvent(triggered=True, inline_command="", source="manual", confidence=1.0)
+
+                    if self.state.is_paused:
+                        # Salir del `with sd.InputStream` para liberar el micrófono por completo
                         in_speech = False
                         speech_frames.clear()
                         pre_roll.clear()
                         oww_ring.clear()
                         silence_frames = 0
                         self.reset_buffer()
-                    while not audio_q.empty():
-                        try:
-                            audio_q.get_nowait()
-                        except queue.Empty:
-                            break
-                    time.sleep(0.15)
-                    continue
+                        while not audio_q.empty():
+                            try:
+                                audio_q.get_nowait()
+                            except queue.Empty:
+                                break
+                        break
 
-                try:
-                    frame = audio_q.get(timeout=0.15)
-                except queue.Empty:
-                    continue
+                    try:
+                        frame = audio_q.get(timeout=0.15)
+                    except queue.Empty:
+                        continue
 
-                rms = compute_rms(frame)
-                thresh = self.current_rms_threshold
-                oww_ring.append(frame)
-                if len(oww_ring) > 22:  # ~1.76 s recientes para verificar Voice ID en openWakeWord
-                    oww_ring.pop(0)
+                    rms = compute_rms(frame)
+                    thresh = self.current_rms_threshold
+                    oww_ring.append(frame)
+                    if len(oww_ring) > 16:  # ~1.28 s recientes para Voice ID sin arrastrar TV previa
+                        oww_ring.pop(0)
 
-                # 1. Evaluación ultraligera con openWakeWord ONNX (solo cuando 'jarvis' está entre las wake words efectivas)
-                tts_eng = (self.voice_config.tts.engine or "").strip().lower()
-                if tts_eng == "rvc":
-                    active_vkey = getattr(self.voice_config.tts, "rvc_voice", "")
-                elif tts_eng == "kokoro":
-                    active_vkey = self.voice_config.tts.kokoro_voice
-                else:
-                    active_vkey = ""
-                effective_kws = expand_character_keywords(self.cfg.keywords, self.assistant_name, active_vkey)
-                jarvis_kw_active = any("jarvis" in k for k in effective_kws)
-                if self._oww_model is not None and jarvis_kw_active:
-                    oww_gate = thresh * 0.50
-                    if rms < oww_gate and not in_speech:
-                        oww_idle_frames += 1
-                        if oww_idle_frames > 12:
-                            oww_sleeping = True
+                    # Cachear expansión de keywords para evitar trabajo redundante 12.5x/s
+                    tts_eng = (self.voice_config.tts.engine or "").strip().lower()
+                    if tts_eng == "rvc":
+                        active_vkey = getattr(self.voice_config.tts, "rvc_voice", "")
+                    elif tts_eng == "kokoro":
+                        active_vkey = self.voice_config.tts.kokoro_voice
                     else:
-                        if oww_sleeping:
-                            for pf in pre_roll:
-                                self._oww_model.predict(pf)
-                            oww_sleeping = False
-                        oww_idle_frames = 0
+                        active_vkey = ""
+                    kw_sig = (tuple(self.cfg.keywords or ()), self.assistant_name, active_vkey)
+                    if kw_sig != cached_kw_sig:
+                        cached_kw_sig = kw_sig
+                        effective_kws = expand_character_keywords(self.cfg.keywords, self.assistant_name, active_vkey)
+                        jarvis_kw_active = any("jarvis" in k for k in effective_kws)
 
-                    if not oww_sleeping:
-                        preds = self._oww_model.predict(frame)
-                        score = float(preds.get(self._oww_key, 0.0))
-                        if score >= self.cfg.oww_threshold:
-                            if oww_ring and not _passes_wake_voice_id(np.concatenate(oww_ring), "openwakeword"):
-                                self.reset_buffer()
-                                oww_ring.clear()
-                                continue
-                            logger.info("Wake word detectada por openWakeWord (score=%.3f)", score)
-                            self.reset_buffer()
-                            return WakeEvent(
-                                triggered=True,
-                                inline_command="",
-                                source="openwakeword",
-                                confidence=score,
-                            )
+                    if self._oww_model is not None and jarvis_kw_active:
+                        oww_gate = thresh * 0.50
+                        if rms < oww_gate and not in_speech:
+                            oww_idle_frames += 1
+                            if oww_idle_frames > 12:
+                                if not oww_sleeping:
+                                    self.reset_buffer()
+                                oww_sleeping = True
+                        else:
+                            if oww_sleeping:
+                                for pf in pre_roll:
+                                    self._oww_model.predict(pf)
+                                oww_sleeping = False
+                            oww_idle_frames = 0
 
-                # 2. Seguimiento adaptativo de ruido ambiente + detección híbrida de "Jarvis"
-
-                if not in_speech:
-                    # Actualizar piso de ruido suavemente durante silencio
-                    if rms < thresh:
-                        self._noise_floor = 0.97 * self._noise_floor + 0.03 * rms
-
-                    pre_roll.append(frame)
-                    if len(pre_roll) > 4:
-                        pre_roll.pop(0)
-
-                    if self.cfg.mode == "hybrid" and rms >= thresh:
-                        in_speech = True
-                        speech_frames = list(pre_roll)
-                        silence_frames = 0
-                else:
-                    speech_frames.append(frame)
-                    if rms < thresh * 0.85:
-                        silence_frames += 1
-                    else:
-                        silence_frames = 0
-
-                    if silence_frames >= hybrid_silence_needed or len(speech_frames) >= max_hybrid_frames:
-                        if self.state.is_paused:
-                            in_speech = False
-                            speech_frames = []
-                            silence_frames = 0
-                            continue
-                        # Verificar solo si el segmento tiene al menos 0.4s de audio
-                        if len(speech_frames) >= 5:
-                            clip = np.concatenate(speech_frames)
-                            # 0) Pre-filtro Silero VAD / energía vocal (~2 ms): descarta clicks, golpes y silencio antes de Voice ID/Whisper
-                            if not self._has_speech_silero(clip):
-                                logger.debug("Segmento descartado por pre-filtro Silero VAD (sin voz humana clara).")
-                                self.reset_buffer()
-                                in_speech = False
-                                speech_frames = []
-                                silence_frames = 0
-                                continue
-                            # 1) Pre-filtro ultrarrápido de Voice ID (~5 ms) ANTES de Whisper (~500 ms):
-                            #    descarta TV/voces ajenas al instante y evita bloquear el detector ni alucinar comandos.
-                            if not _passes_wake_voice_id(clip, "hybrid_pre"):
-                                self.reset_buffer()
-                                in_speech = False
-                                speech_frames = []
-                                silence_frames = 0
-                                continue
-                            # 2) En ráfagas largas (>2.6 s, ~62% de falsos positivos de charla/TV), evaluar primero
-                            #    la cabeza de 2.0 s con tiny SIN initial_prompt sesgado (evita que invente 'Ultrón.' sobre ruido).
-                            sr = int(self.voice_config.sample_rate)
-                            clip_sec = len(clip) / float(sr)
-                            eval_clip = clip[: int(sr * 2.0)] if clip_sec > 2.6 else clip
-                            logger.info(
-                                "Analizando audio (%.2f s%s) con Whisper (%s) para wake word...",
-                                len(eval_clip) / float(sr),
-                                f" de {clip_sec:.2f} s" if len(eval_clip) < len(clip) else "",
-                                self.stt.wake_model_label,
-                            )
-                            t_wake = time.monotonic()
-                            transcript = self.stt.transcribe_wake_pcm(
-                                eval_clip,
-                                sample_rate=sr,
-                                initial_prompt=None,
-                            )
-                            cmd = extract_wake_command(transcript, effective_kws)
-                            if cmd is not None and len(eval_clip) < len(clip):
-                                # Re-evaluar el clip completo para no cortar comandos inline ("Ultrón, abre Spotify")
-                                transcript = self.stt.transcribe_wake_pcm(clip, sample_rate=sr, initial_prompt=None)
-                                cmd = extract_wake_command(transcript, effective_kws)
-                            wake_ms = int((time.monotonic() - t_wake) * 1000)
-                            cmd = extract_wake_command(transcript, effective_kws)
-                            if cmd is not None:
-                                # Si el resto después de la wake word es solo otro alias/wake word (ej. 'cortana joyeuse'),
-                                # tratarlo como activación simple ('') y jamás enviarlo al LLM como comando.
-                                cmd_norm = _normalize_text(cmd)
-                                kw_set = {_normalize_text(k) for k in effective_kws} | {"oye", "hey", "ey", "ok", "hola"}
-                                if cmd_norm and all(tok in kw_set for tok in cmd_norm.split()):
-                                    cmd = ""
-                                logger.info(
-                                    "Wake word detectada en %d ms (escuché='%s', comando directo='%s')",
-                                    wake_ms,
-                                    (transcript or "").strip(),
-                                    cmd,
-                                )
+                        if not oww_sleeping:
+                            preds = self._oww_model.predict(frame)
+                            score = float(preds.get(self._oww_key, 0.0))
+                            if score >= self.cfg.oww_threshold:
+                                if oww_ring and not _passes_wake_voice_id(np.concatenate(oww_ring), "openwakeword"):
+                                    self.reset_buffer()
+                                    oww_ring.clear()
+                                    continue
+                                logger.info("Wake word detectada por openWakeWord (score=%.3f)", score)
                                 self.reset_buffer()
                                 return WakeEvent(
                                     triggered=True,
-                                    inline_command=cmd,
-                                    source="hybrid_stt",
-                                    confidence=0.9,
+                                    inline_command="",
+                                    source="openwakeword",
+                                    confidence=score,
                                 )
-                            else:
-                                user_kws_norm = [_normalize_text(k) for k in (self.cfg.keywords or []) if k.strip()]
-                                user_kws_uniq = list(dict.fromkeys(user_kws_norm))
-                                extra_cnt = max(0, len(effective_kws) - len(user_kws_uniq))
-                                shown = ", ".join(user_kws_uniq) if user_kws_uniq else ", ".join(effective_kws)
-                                extra_txt = f" (+{extra_cnt} variantes)" if extra_cnt > 0 else ""
+
+                    if not in_speech:
+                        if rms < thresh:
+                            self._noise_floor = 0.97 * self._noise_floor + 0.03 * rms
+
+                        pre_roll.append(frame)
+                        if len(pre_roll) > 4:
+                            pre_roll.pop(0)
+
+                        if self.cfg.mode == "hybrid" and rms >= thresh:
+                            in_speech = True
+                            speech_frames = list(pre_roll)
+                            silence_frames = 0
+                    else:
+                        speech_frames.append(frame)
+                        if rms < thresh * 0.85:
+                            silence_frames += 1
+                        else:
+                            silence_frames = 0
+
+                        if silence_frames >= hybrid_silence_needed or len(speech_frames) >= max_hybrid_frames:
+                            if self.state.is_paused:
+                                in_speech = False
+                                speech_frames = []
+                                silence_frames = 0
+                                continue
+                            if len(speech_frames) >= 5:
+                                clip = np.concatenate(speech_frames)
+                                # 0) Pre-filtro Silero VAD: descarta clicks/ruido continuo y adapta suavemente piso de ruido hacia arriba
+                                if not self._has_speech_silero(clip):
+                                    med_rms = float(np.median([compute_rms(fr) for fr in speech_frames[-10:]]))
+                                    cap_nf = float(self.cfg.min_rms_threshold) * 1.4
+                                    self._noise_floor = min(cap_nf, 0.85 * self._noise_floor + 0.15 * med_rms)
+                                    logger.debug("Segmento descartado por pre-filtro Silero VAD (noise_floor=%.1f).", self._noise_floor)
+                                    self.reset_buffer()
+                                    in_speech = False
+                                    speech_frames = []
+                                    silence_frames = 0
+                                    continue
+                                if not _passes_wake_voice_id(clip, "hybrid_pre"):
+                                    self.reset_buffer()
+                                    in_speech = False
+                                    speech_frames = []
+                                    silence_frames = 0
+                                    continue
+                                sr = int(self.voice_config.sample_rate)
+                                clip_sec = len(clip) / float(sr)
+                                eval_clip = clip[: int(sr * 2.0)] if clip_sec > 2.6 else clip
                                 logger.info(
-                                    "Wake word no coincidió en %d ms: escuché '%s' (esperadas: %s%s)",
-                                    wake_ms,
-                                    (transcript or "").strip() or "(silencio/ruido)",
-                                    shown,
-                                    extra_txt,
+                                    "Analizando audio (%.2f s%s) con Whisper (%s) para wake word...",
+                                    len(eval_clip) / float(sr),
+                                    f" de {clip_sec:.2f} s" if len(eval_clip) < len(clip) else "",
+                                    self.stt.wake_model_label,
                                 )
-                        in_speech = False
-                        speech_frames = []
-                        silence_frames = 0
+                                t_wake = time.monotonic()
+                                transcript = self.stt.transcribe_wake_pcm(
+                                    eval_clip,
+                                    sample_rate=sr,
+                                    initial_prompt=None,
+                                )
+                                cmd = extract_wake_command(transcript, effective_kws)
+                                if cmd is not None and len(eval_clip) < len(clip):
+                                    # Transcribir el clip completo con el modelo principal (sin tope de 24 tokens)
+                                    full_transcript = self.stt.transcribe_pcm(clip, sample_rate=sr, fast=True, initial_prompt=None)
+                                    full_cmd = extract_wake_command(full_transcript, effective_kws)
+                                    if full_cmd is not None:
+                                        transcript = full_transcript
+                                        cmd = full_cmd
+                                wake_ms = int((time.monotonic() - t_wake) * 1000)
+
+                                # Re-verificar pausa/stop tras inferencia Whisper + limpiar cola vieja
+                                if self.state.is_paused or self.state.should_stop:
+                                    in_speech = False
+                                    speech_frames = []
+                                    silence_frames = 0
+                                    break
+                                while not audio_q.empty():
+                                    try:
+                                        audio_q.get_nowait()
+                                    except queue.Empty:
+                                        break
+
+                                if cmd is not None:
+                                    cmd_norm = _normalize_text(cmd)
+                                    kw_set = {_normalize_text(k) for k in effective_kws} | {"oye", "hey", "ey", "ok", "hola"}
+                                    if cmd_norm and all(tok in kw_set for tok in cmd_norm.split()):
+                                        cmd = ""
+                                    logger.info(
+                                        "Wake word detectada en %d ms (escuché='%s', comando directo='%s')",
+                                        wake_ms,
+                                        (transcript or "").strip(),
+                                        cmd,
+                                    )
+                                    self.reset_buffer()
+                                    return WakeEvent(
+                                        triggered=True,
+                                        inline_command=cmd,
+                                        source="hybrid_stt",
+                                        confidence=0.9,
+                                    )
+                                else:
+                                    user_kws_norm = [_normalize_text(k) for k in (self.cfg.keywords or []) if k.strip()]
+                                    user_kws_uniq = list(dict.fromkeys(user_kws_norm))
+                                    extra_cnt = max(0, len(effective_kws) - len(user_kws_uniq))
+                                    shown = ", ".join(user_kws_uniq) if user_kws_uniq else ", ".join(effective_kws)
+                                    extra_txt = f" (+{extra_cnt} variantes)" if extra_cnt > 0 else ""
+                                    logger.info(
+                                        "Wake word no coincidió en %d ms: escuché '%s' (esperadas: %s%s)",
+                                        wake_ms,
+                                        (transcript or "").strip() or "(silencio/ruido)",
+                                        shown,
+                                        extra_txt,
+                                    )
+                            in_speech = False
+                            speech_frames = []
+                            silence_frames = 0
 
         return WakeEvent(triggered=False)

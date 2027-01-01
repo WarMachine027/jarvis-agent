@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import fnmatch
 import html
 import logging
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import httpx
 
+from jarvis.core.known_folders import resolve_path_accent_insensitive
 from jarvis.core.redact import is_sensitive_file, validate_public_url
 from jarvis.tools.registry import ToolRegistry, ToolResult, ToolSpec
 
@@ -95,25 +98,40 @@ def fetch_url(url: str, max_chars: int = 8000) -> ToolResult:
         return ToolResult(ok=False, output=f"URL bloqueada por seguridad SSRF: {reason}")
     try:
         current = u
-        r = None
+        status_code = 0
+        final_url = u
+        ctype = ""
+        raw_bytes = b""
+        max_bytes = 2 * 1024 * 1024
         with httpx.Client(headers={"User-Agent": _UA}, timeout=15.0, follow_redirects=False) as client:
             for _hop in range(6):
-                r = client.get(current)
-                if r.status_code in (301, 302, 303, 307, 308):
-                    loc = (r.headers.get("location") or "").strip()
-                    if not loc:
-                        break
-                    nxt = urljoin(current, loc)
-                    ok_hop, reason_hop = validate_public_url(nxt, resolve_dns=True)
-                    if not ok_hop:
-                        return ToolResult(ok=False, output=f"Redirección bloqueada por seguridad SSRF: {reason_hop}")
-                    current = nxt
-                    continue
-                break
-        assert r is not None
-        r.raise_for_status()
-        ctype = r.headers.get("content-type", "").lower()
-        text = r.text
+                with client.stream("GET", current) as r:
+                    if r.status_code in (301, 302, 303, 307, 308):
+                        loc = (r.headers.get("location") or "").strip()
+                        if not loc:
+                            break
+                        nxt = urljoin(current, loc)
+                        ok_hop, reason_hop = validate_public_url(nxt, resolve_dns=True)
+                        if not ok_hop:
+                            return ToolResult(ok=False, output=f"Redirección bloqueada por seguridad SSRF: {reason_hop}")
+                        current = nxt
+                        continue
+                    r.raise_for_status()
+                    status_code = r.status_code
+                    final_url = str(r.url)
+                    ctype = r.headers.get("content-type", "").lower()
+                    if any(b in ctype for b in ("image/", "audio/", "video/", "application/octet-stream", "application/zip", "application/pdf")):
+                        return ToolResult(ok=False, output=f"Tipo de contenido binario no legible como texto ({ctype}).")
+                    chunks: list[bytes] = []
+                    total = 0
+                    for ch in r.iter_bytes():
+                        total += len(ch)
+                        if total > max_bytes:
+                            break
+                        chunks.append(ch)
+                    raw_bytes = b"".join(chunks)
+                    break
+        text = raw_bytes.decode("utf-8", errors="replace")
         if "html" in ctype or "<html" in text[:400].lower():
             text = _strip_html(text)
         limit = max(500, min(int(max_chars), 20000))
@@ -122,7 +140,7 @@ def fetch_url(url: str, max_chars: int = 8000) -> ToolResult:
             text = text[:limit] + "\n... [truncado]"
         return ToolResult(
             ok=True,
-            output={"url": str(r.url), "status": r.status_code, "truncated": truncated, "content": text},
+            output={"url": final_url, "status": status_code, "truncated": truncated, "content": text},
         )
     except Exception as exc:
         logger.warning("Error en fetch_url(%r): %s", u, exc)
@@ -136,38 +154,49 @@ def search_files(
     max_results: int = 40,
 ) -> ToolResult:
     """Busca archivos por nombre (glob) y opcionalmente por texto interno."""
-    root = Path(directory).expanduser()
+    resolved = resolve_path_accent_insensitive(directory)
+    root = resolved if resolved is not None else Path(directory).expanduser()
     if not root.exists() or not root.is_dir():
         return ToolResult(ok=False, output=f"El directorio no existe: {directory}")
     limit = max(1, min(int(max_results), 150))
     needle = content_query.strip().lower()
-    skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__"}
+    pat = (pattern or "*").strip()
+    skip_dirs = {".git", ".venv", "venv", "node_modules", "__pycache__", "target"}
     matches: list[dict[str, Any]] = []
 
     try:
-        for p in root.rglob(pattern or "*"):
-            if any(part.lower() in skip_dirs for part in p.parts):
-                continue
-            if not p.is_file() or is_sensitive_file(p):
-                continue
-            if not needle:
-                matches.append({"path": str(p), "size": p.stat().st_size})
-            else:
-                if p.stat().st_size > 2_000_000:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d.lower() not in skip_dirs]
+            for fn in filenames:
+                if not fnmatch.fnmatch(fn.lower(), pat.lower()):
+                    continue
+                p = Path(dirpath) / fn
+                if is_sensitive_file(p):
                     continue
                 try:
-                    txt = p.read_text(encoding="utf-8", errors="ignore")
-                except Exception:
+                    sz = p.stat().st_size
+                except OSError:
                     continue
-                if needle in txt.lower():
-                    hit_line = ""
-                    hit_num = 0
-                    for idx, ln in enumerate(txt.splitlines(), 1):
-                        if needle in ln.lower():
-                            hit_num = idx
-                            hit_line = ln.strip()[:200]
-                            break
-                    matches.append({"path": str(p), "line": hit_num, "preview": hit_line})
+                if not needle:
+                    matches.append({"path": str(p), "size": sz})
+                else:
+                    if sz > 2_000_000:
+                        continue
+                    try:
+                        txt = p.read_text(encoding="utf-8", errors="ignore")
+                    except Exception:
+                        continue
+                    if needle in txt.lower():
+                        hit_line = ""
+                        hit_num = 0
+                        for idx, ln in enumerate(txt.splitlines(), 1):
+                            if needle in ln.lower():
+                                hit_num = idx
+                                hit_line = ln.strip()[:200]
+                                break
+                        matches.append({"path": str(p), "line": hit_num, "preview": hit_line})
+                if len(matches) >= limit:
+                    break
             if len(matches) >= limit:
                 break
         return ToolResult(

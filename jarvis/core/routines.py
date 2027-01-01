@@ -93,11 +93,23 @@ def load_routines() -> list[VoiceRoutine]:
 
 
 def save_routines(routines: list[VoiceRoutine]) -> None:
+    import os
+    import threading
+
     ROUTINES_FILE.parent.mkdir(parents=True, exist_ok=True)
-    ROUTINES_FILE.write_text(
-        json.dumps([asdict(r) for r in routines], ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
+    tmp = ROUTINES_FILE.with_name(f"{ROUTINES_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    try:
+        tmp.write_text(
+            json.dumps([asdict(r) for r in routines], ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        os.replace(tmp, ROUTINES_FILE)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def match_routine(user_text: str) -> Optional[VoiceRoutine]:
@@ -130,62 +142,73 @@ def execute_routine(
     state: StateManager,
     emit: Callable[[str, dict[str, Any]], None],
 ) -> str:
-    """Ejecuta todos los pasos de la rutina al instante."""
+    """Ejecuta todos los pasos de la rutina al instante, restaurando siempre el estado previo."""
+    prev_state = state.state
+    prev_detail = state.detail
     state.set_state(AgentState.EXECUTING, f"Rutina: {routine.name}")
     ok_count = 0
-    for act in routine.actions:
-        kind = act.get("kind", "").strip().lower()
-        target = act.get("target", "").strip()
-        try:
-            if kind == "release_vram":
-                emit("tool_call", {"name": "release_vram", "arguments": {}})
-                res = tools.execute("release_vram", {})
-                emit("tool_result", {"name": "release_vram", "ok": res.ok, "preview": str(res.output)[:180]})
-            elif kind == "open_app" and target:
-                emit("tool_call", {"name": "open_app", "arguments": {"app_name": target}})
-                res = tools.execute("open_app", {"app_name": target})
-                emit("tool_result", {"name": "open_app", "ok": res.ok, "preview": str(res.output)[:180]})
-            elif kind == "close_app" and target:
-                emit("tool_call", {"name": "close_app", "arguments": {"app_name": target}})
-                res = tools.execute("close_app", {"app_name": target})
-                emit("tool_result", {"name": "close_app", "ok": res.ok, "preview": str(res.output)[:180]})
-            elif kind == "open_url" and target:
-                m_sp = re.search(r"open\.spotify\.com/(playlist|track|album|artist)/([A-Za-z0-9]+)", target, re.I)
-                if m_sp:
-                    sp_uri = f"spotify:{m_sp.group(1).lower()}:{m_sp.group(2)}"
-                    emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
-                    res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
+    try:
+        for act in routine.actions:
+            kind = act.get("kind", "").strip().lower()
+            target = act.get("target", "").strip()
+            try:
+                if kind == "release_vram":
+                    emit("tool_call", {"name": "release_vram", "arguments": {}})
+                    res = tools.execute("release_vram", {})
+                    emit("tool_result", {"name": "release_vram", "ok": res.ok, "preview": str(res.output)[:180]})
+                elif kind == "open_app" and target:
+                    emit("tool_call", {"name": "open_app", "arguments": {"app_name": target}})
+                    res = tools.execute("open_app", {"app_name": target})
+                    emit("tool_result", {"name": "open_app", "ok": res.ok, "preview": str(res.output)[:180]})
+                elif kind == "close_app" and target:
+                    emit("tool_call", {"name": "close_app", "arguments": {"title_or_app": target}})
+                    res = tools.execute("close_app", {"title_or_app": target})
+                    emit("tool_result", {"name": "close_app", "ok": res.ok, "preview": str(res.output)[:180]})
+                elif kind == "open_url" and target:
+                    m_sp = re.search(r"open\.spotify\.com/(playlist|track|album|artist)/([A-Za-z0-9]+)", target, re.I)
+                    if m_sp:
+                        sp_uri = f"spotify:{m_sp.group(1).lower()}:{m_sp.group(2)}"
+                        emit("tool_call", {"name": "run_powershell", "arguments": {"command": f"Start-Process '{sp_uri}'"}})
+                        res = tools.execute("run_powershell", {"command": f"Start-Process '{sp_uri}'"})
+                    else:
+                        emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url_or_query": target}})
+                        res = tools.execute("open_in_my_edge", {"url_or_query": target})
+                    emit("tool_result", {"name": "open_url", "ok": res.ok, "preview": target})
+                elif kind == "powershell" and target:
+                    emit("tool_call", {"name": "run_powershell", "arguments": {"command": target}})
+                    res = tools.execute("run_powershell", {"command": target})
+                    emit("tool_result", {"name": "run_powershell", "ok": res.ok, "preview": str(res.output)[:180]})
+                elif kind == "wait":
+                    try:
+                        secs = max(0.1, min(15.0, float(target or "1")))
+                    except ValueError:
+                        secs = 1.0
+                    emit("tool_call", {"name": "desktop_wait", "arguments": {"seconds": secs}})
+                    time.sleep(secs)
+                    emit("tool_result", {"name": "desktop_wait", "ok": True, "preview": f"{secs:.1f}s"})
+                    ok_count += 1
+                    continue
+                elif kind == "hotkey" and target:
+                    keys = [k.strip().lower() for k in re.split(r"[+,]", target) if k.strip()]
+                    emit("tool_call", {"name": "desktop_hotkey", "arguments": {"keys": keys}})
+                    res = tools.execute("desktop_hotkey", {"keys": keys})
+                    emit("tool_result", {"name": "desktop_hotkey", "ok": res.ok, "preview": "+".join(keys)})
+                elif kind == "type" and target:
+                    emit("tool_call", {"name": "desktop_type", "arguments": {"text": target}})
+                    res = tools.execute("desktop_type", {"text": target, "press_enter": False})
+                    emit("tool_result", {"name": "desktop_type", "ok": res.ok, "preview": f"{len(target)} chars"})
                 else:
-                    emit("tool_call", {"name": "open_in_my_edge", "arguments": {"url": target}})
-                    res = tools.execute("open_in_my_edge", {"url": target})
-                emit("tool_result", {"name": "open_url", "ok": res.ok, "preview": target})
-            elif kind == "powershell" and target:
-                emit("tool_call", {"name": "run_powershell", "arguments": {"command": target}})
-                res = tools.execute("run_powershell", {"command": target})
-                emit("tool_result", {"name": "run_powershell", "ok": res.ok, "preview": str(res.output)[:180]})
-            elif kind == "wait":
-                try:
-                    secs = max(0.1, min(15.0, float(target or "1")))
-                except ValueError:
-                    secs = 1.0
-                emit("tool_call", {"name": "desktop_wait", "arguments": {"seconds": secs}})
-                time.sleep(secs)
-                emit("tool_result", {"name": "desktop_wait", "ok": True, "preview": f"{secs:.1f}s"})
-                ok_count += 1
-                continue
-            elif kind == "hotkey" and target:
-                keys = [k.strip().lower() for k in re.split(r"[+,]", target) if k.strip()]
-                emit("tool_call", {"name": "desktop_hotkey", "arguments": {"keys": keys}})
-                res = tools.execute("desktop_hotkey", {"keys": keys})
-                emit("tool_result", {"name": "desktop_hotkey", "ok": res.ok, "preview": "+".join(keys)})
-            elif kind == "type" and target:
-                emit("tool_call", {"name": "desktop_type", "arguments": {"text": target}})
-                res = tools.execute("desktop_type", {"text": target, "press_enter": False})
-                emit("tool_result", {"name": "desktop_type", "ok": res.ok, "preview": f"{len(target)} chars"})
+                    continue
+                if res.ok:
+                    ok_count += 1
+            except Exception as exc:
+                logger.warning("Error ejecutando acción %s(%s) en rutina %s: %s", kind, target, routine.name, exc)
+    finally:
+        if not state.should_stop:
+            if state.is_paused:
+                state.set_state(AgentState.PAUSED, "Escucha pausada por el usuario")
+            elif prev_state in (AgentState.LISTENING, AgentState.PAUSED):
+                state.set_state(prev_state, prev_detail)
             else:
-                continue
-            if res.ok:
-                ok_count += 1
-        except Exception as exc:
-            logger.warning("Error ejecutando acción %s(%s) en rutina %s: %s", kind, target, routine.name, exc)
+                state.set_state(AgentState.LISTENING, "Esperando activación...")
     return routine.reply or f"Rutina '{routine.name}' completada ({ok_count}/{len(routine.actions)} acciones)."

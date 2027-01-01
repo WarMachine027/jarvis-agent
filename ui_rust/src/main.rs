@@ -5,7 +5,7 @@ mod mandala;
 
 use api::{ApiClient, BackendMsg};
 use egui::{
-    Color32, CornerRadius, FontId, Frame, Margin, RichText, ScrollArea, Stroke, TextureHandle,
+    Color32, CornerRadius, Frame, Margin, RichText, ScrollArea, Stroke, TextureHandle,
     Vec2, ViewportBuilder, ViewportCommand, ViewportId,
 };
 use global_hotkey::{hotkey::HotKey, GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
@@ -13,11 +13,8 @@ use mandala::{hex_to_rgb, MandalaEngine, MANDALA_MODES};
 use serde_json::{json, Value};
 use std::str::FromStr;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Instant;
-use tray_icon::{
-    menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
-    Icon, TrayIcon, TrayIconBuilder,
-};
+use std::time::{Duration, Instant};
+use tray_icon::{menu::MenuEvent, TrayIcon};
 
 const ICON_PNG: &[u8] = include_bytes!("../icons/icon.png");
 
@@ -54,7 +51,6 @@ struct ChatBubble {
 
 #[derive(Clone)]
 struct LogLine {
-    ts: String,
     level: String,
     text: String,
 }
@@ -90,7 +86,6 @@ struct StudioApp {
     selected_skill_idx: Option<usize>,
     skill_search: String,
     mm_search: String,
-    mm_provider: String,
     mm_vram: f32,
     mm_tools: bool,
     mm_vision: bool,
@@ -98,7 +93,6 @@ struct StudioApp {
     vm_search: String,
     vm_status: String,
     hq_search: String,
-    hq_cat: String,
     updater_text: String,
     doctor_text: String,
     phone_text: String,
@@ -156,8 +150,10 @@ struct StudioApp {
     // Native OS integrations (zero extra processes!)
     _tray: Option<TrayIcon>,
     hk_mgr: Option<GlobalHotKeyManager>,
+    hk_objs: Vec<HotKey>,
     hk_ids: Vec<(u32, String)>,
     pilot_status: String,
+    last_boot_retry: Instant,
 }
 
 fn c32(hex: &str, fallback: Color32) -> Color32 {
@@ -210,7 +206,7 @@ fn load_window_icon() -> Option<egui::IconData> {
 
 impl StudioApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let client = ApiClient::from_env();
+        let client = ApiClient::from_env().with_ctx(cc.egui_ctx.clone());
         let (tx, rx) = channel();
         client.fetch_bootstrap(tx.clone());
         client.fetch_logo(tx.clone());
@@ -229,7 +225,7 @@ impl StudioApp {
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(35, 42, 59);
         visuals.widgets.active.bg_fill = Color32::from_rgb(245, 158, 11);
         visuals.selection.bg_fill = Color32::from_rgb(39, 27, 9);
-        visuals.selection.stroke = Stroke::new(1.0, Color32::from_rgb(245, 158, 11));
+        visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(245, 158, 11));
         cc.egui_ctx.set_visuals(visuals);
 
         Self {
@@ -243,10 +239,10 @@ impl StudioApp {
             composer: String::new(), attachments: Vec::new(), logs: Vec::new(),
             agent_state: "listening".to_string(), agent_detail: "Listo".to_string(),
             vram_label: "VRAM: …".to_string(), selected_skill_idx: None,
-            skill_search: String::new(), mm_search: String::new(), mm_provider: "Todos".to_string(),
+            skill_search: String::new(), mm_search: String::new(),
             mm_vram: 12.0, mm_tools: false, mm_vision: false, mm_custom_tag: String::new(),
             vm_search: String::new(), vm_status: "Listo.".to_string(),
-            hq_search: String::new(), hq_cat: "Todas".to_string(),
+            hq_search: String::new(),
             updater_text: "Consultando GitHub...".to_string(), doctor_text: "Cargando...".to_string(),
             phone_text: "Cargando...".to_string(),
             f_model: String::new(), f_temp: 0.15, f_ctx: "12288".into(), f_pred: "1024".into(),
@@ -264,7 +260,8 @@ impl StudioApp {
             f_show_orb: false, f_show_pilot: false, f_adhd: false,
             f_hk_inv: "ctrl+space".into(), f_hk_can: "ctrl+alt+c".into(),
             f_hk_pau: "ctrl+alt+p".into(), f_hk_pan: "ctrl+alt+j".into(), f_api_port: "8765".into(),
-            _tray: tray, hk_mgr, hk_ids: Vec::new(), pilot_status: "Listo".into(),
+            _tray: tray, hk_mgr, hk_objs: Vec::new(), hk_ids: Vec::new(), pilot_status: "Listo".into(),
+            last_boot_retry: Instant::now(),
         }
     }
 
@@ -335,6 +332,10 @@ impl StudioApp {
 
     fn register_hotkeys(&mut self) {
         let Some(mgr) = self.hk_mgr.as_ref() else { return };
+        for old_hk in self.hk_objs.drain(..) {
+            let _ = mgr.unregister(old_hk);
+        }
+        self.hk_ids.clear();
         for (raw, name) in [
             (&self.f_hk_inv, "invoke"),
             (&self.f_hk_can, "cancel"),
@@ -345,6 +346,7 @@ impl StudioApp {
             if let Ok(hk) = HotKey::from_str(&norm) {
                 let id = hk.id();
                 if mgr.register(hk).is_ok() {
+                    self.hk_objs.push(hk);
                     self.hk_ids.push((id, name.to_string()));
                 }
             }
@@ -352,7 +354,7 @@ impl StudioApp {
     }
 
     fn push_log(&mut self, level: &str, text: String) {
-        self.logs.push(LogLine { ts: String::new(), level: level.to_string(), text });
+        self.logs.push(LogLine { level: level.to_string(), text });
         if self.logs.len() > 400 { self.logs.remove(0); }
     }
 
@@ -396,7 +398,10 @@ impl StudioApp {
                         "invoke" => self.client.action("dictate", json!({}), "dictate", self.tx.clone()),
                         "cancel" => self.client.cancel(self.tx.clone()),
                         "panel" => { ctx.send_viewport_cmd(ViewportCommand::Visible(true)); ctx.send_viewport_cmd(ViewportCommand::Focus); }
-                        "pause" => self.push_log("info", "Pausa / reanudación solicitada (atajo global).".into()),
+                        "pause" => {
+                            self.client.action("pause_toggle", json!({}), "pause_toggle", self.tx.clone());
+                            self.push_log("info", "Pausa / reanudación solicitada (atajo global).".into());
+                        }
                         _ => {}
                     }
                 }
@@ -502,6 +507,13 @@ impl StudioApp {
                     }
                     "clear_traces" => if !data["telemetry"].is_null() { self.boot["telemetry"] = data["telemetry"].clone(); },
                     "test_ollama" => self.push_log(if data["ok"].as_bool() == Some(true) { "ok" } else { "err" }, format!("Ollama: {:?}", data["ok"])),
+                    "switch_tk" => {
+                        if data["ok"].as_bool() == Some(true) {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        } else {
+                            self.push_log("err", format!("No se pudo cambiar a Tkinter: {}", data["error"].as_str().unwrap_or("desconocido")));
+                        }
+                    }
                     _ => {}
                 },
                 BackendMsg::Sse { event, data } => match event.as_str() {
@@ -586,6 +598,10 @@ impl StudioApp {
         if txt.is_empty() && self.attachments.is_empty() { return; }
         let atts = std::mem::take(&mut self.attachments);
         self.composer.clear();
+        if self.f_keep_hidden && self.bubbles_visible {
+            self.bubbles_visible = false;
+            self.mandala.showcase_target = 1.0;
+        }
         self.client.send_chat(&txt, atts, self.tx.clone());
     }
 
@@ -594,8 +610,16 @@ impl StudioApp {
         let bdr = self.border();
         let acc = self.accent();
         egui::TopBottomPanel::top("header")
-            .frame(Frame::new().fill(bg_s).inner_margin(Margin::symmetric(12, 6)).stroke(Stroke::new(1.0, bdr)))
+            .frame(Frame::new().fill(bg_s).inner_margin(Margin::symmetric(12, 6)).stroke(Stroke::new(1.0_f32, bdr)))
             .show(ctx, |ui| {
+                let drag_resp = ui.interact(ui.max_rect(), egui::Id::new("hdr_drag"), egui::Sense::click_and_drag());
+                if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
+                if drag_resp.double_clicked() {
+                    let max = ui.input(|i| i.viewport().maximized.unwrap_or(false));
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!max));
+                }
                 ui.horizontal(|ui| {
                     // Drag region
                     if let Some(tex) = &self.logo_tex {
@@ -656,7 +680,6 @@ impl StudioApp {
                     ui.label(RichText::new(&self.vram_label).color(Color32::from_rgb(154, 166, 186)).size(11.0));
                     if ui.small_button(RichText::new("UI: Rust -> Tkinter").color(Color32::from_rgb(16, 185, 129)).size(11.0)).on_hover_text("Cambiar a Tkinter estable (100% paridad) y reiniciar.").clicked() {
                         self.client.action("switch_to_tkinter", json!({}), "switch_tk", self.tx.clone());
-                        ctx.send_viewport_cmd(ViewportCommand::Close);
                     }
                 });
             });
@@ -672,7 +695,7 @@ impl StudioApp {
             .resizable(true)
             .default_width(396.0)
             .width_range(330.0..=580.0)
-            .frame(Frame::new().fill(bg_s).inner_margin(Margin::same(8)).stroke(Stroke::new(1.0, bdr)))
+            .frame(Frame::new().fill(bg_s).inner_margin(Margin::same(8)).stroke(Stroke::new(1.0_f32, bdr)))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     for (t, lbl) in [(Tab::Model, "Modelo"), (Tab::Voice, "Voz"), (Tab::Skills, "Skills"), (Tab::Theme, "Tema"), (Tab::System, "Sistema")] {
@@ -699,7 +722,7 @@ impl StudioApp {
 
     fn card<F: FnOnce(&mut egui::Ui)>(ui: &mut egui::Ui, bg: Color32, bdr: Color32, title: &str, tip: &str, f: F) {
         let card_w = (ui.available_width() - 6.0).max(200.0);
-        Frame::new().fill(bg).corner_radius(CornerRadius::same(11)).stroke(Stroke::new(1.0, bdr)).inner_margin(Margin::same(10)).show(ui, |ui| {
+        Frame::new().fill(bg).corner_radius(CornerRadius::same(11)).stroke(Stroke::new(1.0_f32, bdr)).inner_margin(Margin::same(10)).show(ui, |ui| {
             ui.set_width((card_w - 20.0).max(160.0));
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title).strong().size(11.0).color(Color32::from_rgb(180, 192, 210)));
@@ -818,7 +841,7 @@ impl StudioApp {
                 }
                 if ui.button("▶ Probar").clicked() {
                     let quote = chars.iter().find(|x| x["key"].as_str() == Some(&self.f_char_key)).and_then(|x| x["sample_quote"].as_str()).unwrap_or("");
-                    self.client.action("test_voice", json!({ "text": quote }), "test_voice", self.tx.clone());
+                    self.client.action("test_voice", json!({ "text": quote, "character_key": self.f_char_key }), "test_voice", self.tx.clone());
                 }
             });
         });
@@ -859,7 +882,7 @@ impl StudioApp {
                     "sapi" => tts["sapi_voice"] = json!(self.f_tts_key),
                     _ => tts["kokoro_voice"] = json!(self.f_tts_key),
                 }
-                self.client.save_config(json!({ "voice": { "tts": tts, "speaker_id": { "enabled": self.f_sp_en, "threshold": self.f_sp_thr } } }), self.tx.clone());
+                self.client.save_config(json!({ "voice": { "tts": tts, "wake_word": { "continuous_followup": self.f_cont_follow }, "speaker_id": { "enabled": self.f_sp_en, "threshold": self.f_sp_thr } } }), self.tx.clone());
             }
             if ui.add_sized([92.0, 30.0], egui::Button::new("▶ Probar voz")).clicked() { self.client.action("test_voice", json!({}), "test_voice", self.tx.clone()); }
         });
@@ -984,7 +1007,6 @@ impl StudioApp {
             ui.label(RichText::new("Activo ahora: Rust nativo (GPU 60 fps · 0 Chromium)").size(11.0).color(Color32::from_rgb(16, 185, 129)));
             if ui.add_sized([ui.available_width(), 28.0], egui::Button::new("Cambiar a Tkinter estable y reiniciar")).clicked() {
                 self.client.action("switch_to_tkinter", json!({}), "switch_tk", self.tx.clone());
-                ui.ctx().send_viewport_cmd(ViewportCommand::Close);
             }
         });
 
@@ -996,7 +1018,9 @@ impl StudioApp {
             if ui.checkbox(&mut self.f_auto, "Iniciar automáticamente con Windows").changed() {
                 self.client.action("toggle_autostart", json!({ "enabled": self.f_auto }), "auto", self.tx.clone());
             }
-            ui.checkbox(&mut self.f_show_orb, "Mostrar Orbe flotante (viewport nativo)");
+            if ui.checkbox(&mut self.f_show_orb, "Mostrar Orbe flotante (viewport nativo)").changed() {
+                self.client.save_config(json!({ "ui": { "show_orb": self.f_show_orb } }), self.tx.clone());
+            }
             ui.checkbox(&mut self.f_show_pilot, "Mostrar cápsula HUD Piloto");
             if ui.checkbox(&mut self.f_adhd, "Modo Enfoque / TDAH (un paso a la vez)").changed() {
                 self.client.save_config(json!({ "ui": { "adhd_focus_mode": self.f_adhd } }), self.tx.clone());
@@ -1162,6 +1186,7 @@ impl StudioApp {
 
     fn draw_aux_viewports(&mut self, ctx: &egui::Context, now: f32) {
         if self.f_show_orb {
+            let sc = self.state_color();
             let vp = ViewportBuilder::default()
                 .with_title("Orbe")
                 .with_inner_size([64.0, 64.0])
@@ -1172,9 +1197,13 @@ impl StudioApp {
             ctx.show_viewport_immediate(ViewportId::from_hash_of("orb_vp"), vp, |ctx, _class| {
                 egui::CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
                     let rect = ui.max_rect();
-                    self.mandala.draw_orb(ui.painter(), rect, now);
+                    self.mandala.draw_orb(ui.painter(), rect, now, sc);
                     let resp = ui.interact(rect, egui::Id::new("orb_click"), egui::Sense::click_and_drag());
-                    if resp.clicked() { self.client.action("dictate", json!({}), "dictate", self.tx.clone()); }
+                    if resp.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    } else if resp.clicked() {
+                        self.client.action("dictate", json!({}), "dictate", self.tx.clone());
+                    }
                 });
             });
         }
@@ -1185,6 +1214,7 @@ impl StudioApp {
                 .with_decorations(false)
                 .with_transparent(true)
                 .with_always_on_top()
+                .with_mouse_passthrough(true)
                 .with_taskbar(false);
             ctx.show_viewport_immediate(ViewportId::from_hash_of("pilot_vp"), vp, |ctx, _class| {
                 egui::CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
@@ -1199,11 +1229,15 @@ impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump_events(ctx);
 
-        // Drag & drop nativo de archivos + Ctrl+V para pegar imágenes del portapapeles
-        let paste_pressed = ctx.input_mut(|i| {
-            i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::V))
-                || i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))
-        });
+        // Auto-retry bootstrap si el backend Python todavía estaba arrancando
+        if !self.ready && self.last_boot_retry.elapsed() > Duration::from_secs(2) {
+            self.last_boot_retry = Instant::now();
+            self.client.fetch_bootstrap(self.tx.clone());
+            self.client.fetch_logo(self.tx.clone());
+        }
+
+        // Drag & drop nativo de archivos + Ctrl+V inteligente (solo intercepta si el portapapeles contiene una imagen)
+        let ctrl_v = ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::V));
         ctx.input(|i| {
             for f in &i.raw.dropped_files {
                 if let Some(p) = &f.path {
@@ -1211,9 +1245,12 @@ impl eframe::App for StudioApp {
                 }
             }
         });
-        if paste_pressed {
+        if ctrl_v {
             if let Ok(mut cb) = arboard::Clipboard::new() {
                 if let Ok(img) = cb.get_image() {
+                    ctx.input_mut(|i| {
+                        i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::V));
+                    });
                     if let Some(rgba) = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned()) {
                         let dir = std::env::temp_dir().join("jarvis_studio_uploads");
                         let _ = std::fs::create_dir_all(&dir);
@@ -1243,7 +1280,7 @@ impl eframe::App for StudioApp {
         // Statusbar inferior
         egui::TopBottomPanel::bottom("footer")
             .exact_height(24.0)
-            .frame(Frame::new().fill(self.bg_surf()).inner_margin(Margin::symmetric(12, 3)).stroke(Stroke::new(1.0, self.border())))
+            .frame(Frame::new().fill(self.bg_surf()).inner_margin(Margin::symmetric(12, 3)).stroke(Stroke::new(1.0_f32, self.border())))
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("100% Local • Ctrl+V pega fotos • Arrastrar y soltar activo • Enter envía • Rust Nativo").size(10.5).color(Color32::from_rgb(100, 114, 138)));
@@ -1264,7 +1301,7 @@ impl eframe::App for StudioApp {
                 .resizable(true)
                 .default_height(136.0)
                 .height_range(80.0..=360.0)
-                .frame(Frame::new().fill(self.bg_surf()).inner_margin(Margin::same(6)).stroke(Stroke::new(1.0, self.border())))
+                .frame(Frame::new().fill(self.bg_surf()).inner_margin(Margin::same(6)).stroke(Stroke::new(1.0_f32, self.border())))
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("CONSOLA · HERRAMIENTAS, PENSAMIENTO Y EVENTOS").strong().size(10.0).color(Color32::from_rgb(120, 132, 152)));
@@ -1301,7 +1338,7 @@ impl eframe::App for StudioApp {
             // Área de chat + Mandala GPU
             let (chat_rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), chat_h), egui::Sense::hover());
             ui.painter().rect_filled(chat_rect, 12.0, self.bg_surf());
-            ui.painter().rect_stroke(chat_rect, 12.0, Stroke::new(1.0, bdr), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(chat_rect, 12.0, Stroke::new(1.0_f32, bdr), egui::StrokeKind::Inside);
             if !minimized {
                 self.mandala.paint(&ui.painter_at(chat_rect), chat_rect, dt, now_s);
             }
@@ -1315,7 +1352,7 @@ impl eframe::App for StudioApp {
                             _ => (Color32::from_rgba_unmultiplied(20, 24, 34, 220), if self.f_layout == "ai_right" { egui::Align::RIGHT } else { egui::Align::LEFT }),
                         };
                         ui.with_layout(egui::Layout::top_down(align), |ui| {
-                            Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0, bdr)).inner_margin(Margin::symmetric(11, 8)).show(ui, |ui| {
+                            Frame::new().fill(fill).corner_radius(CornerRadius::same(10)).stroke(Stroke::new(1.0_f32, bdr)).inner_margin(Margin::symmetric(11, 8)).show(ui, |ui| {
                                 if b.role != "system" {
                                     let who = if b.role == "user" { "Tú" } else { &self.f_name };
                                     ui.label(RichText::new(format!("{} {}", who, b.ts)).size(10.5).color(Color32::from_rgb(130, 142, 162)));
@@ -1351,6 +1388,7 @@ impl eframe::App for StudioApp {
                     if ui.small_button(vl).clicked() {
                         self.bubbles_visible = !self.bubbles_visible;
                         self.mandala.showcase_target = if self.bubbles_visible { 0.0 } else { 1.0 };
+                        self.client.save_config(json!({ "ui": { "chat_bubbles_visible": self.bubbles_visible } }), self.tx.clone());
                     }
                 });
             });
@@ -1367,11 +1405,15 @@ impl eframe::App for StudioApp {
             }
 
             // Compositor
-            Frame::new().fill(bg_c).corner_radius(CornerRadius::same(11)).stroke(Stroke::new(1.0, bdr)).inner_margin(Margin::same(6)).show(ui, |ui| {
+            Frame::new().fill(bg_c).corner_radius(CornerRadius::same(11)).stroke(Stroke::new(1.0_f32, bdr)).inner_margin(Margin::same(6)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let te = ui.add_sized([ui.available_width() - 220.0, 50.0], egui::TextEdit::multiline(&mut self.composer).hint_text("Escribe un mensaje… (Enter envía, Ctrl+V pega fotos)"));
                     if te.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift) {
-                        self.send_current_message();
+                        if !self.composer.trim().is_empty() || !self.attachments.is_empty() {
+                            self.send_current_message();
+                        } else {
+                            self.composer.clear();
+                        }
                     }
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {

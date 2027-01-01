@@ -523,7 +523,7 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
         had_installed_ids: set[str] = set()
         for it in rvc_items:
             char_dir = (PROJECT_ROOT / it.files[0][1]).parent
-            if char_dir.exists() and any(f.is_file() and f.suffix.lower() in (".pth", ".index") for f in char_dir.iterdir()):
+            if char_dir.exists() and any(f.is_file() and f.suffix.lower() in (".pth", ".index", ".onnx") for f in char_dir.iterdir()):
                 had_installed_ids.add(it.id)
 
         removed = _ti.prune_obsolete_rvc_files()
@@ -596,10 +596,11 @@ def apply_update(progress_cb: Optional[Callable[[str, int], None]] = None) -> tu
     return True, new_sha
 
 
-def restart_updated_application() -> None:
+def restart_updated_application(wait_pid: Optional[int] = None) -> None:
     """Detiene procesos antiguos en segundo plano y relanza Jarvis Studio + Voz 24/7."""
-    my_pid = os.getpid()
-    # Detener cualquier otro proceso run_jarvis.py (ej. el servicio de voz viejo en segundo plano)
+    from jarvis.core.win_hidden import hidden_subprocess_kwargs
+
+    my_pid = int(wait_pid or os.getpid())
     ps_kill = (
         f"Get-CimInstance Win32_Process | "
         f"Where-Object {{ $_.ProcessId -ne {my_pid} -and $_.CommandLine -match 'run_jarvis\\.py' }} | "
@@ -610,20 +611,32 @@ def restart_updated_application() -> None:
             ["powershell", "-NoProfile", "-Command", ps_kill],
             capture_output=True,
             timeout=8,
-            creationflags=0x08000000,
+            **hidden_subprocess_kwargs(),
         )
     except Exception:
         pass
 
-    # Lanzar la nueva instancia en cuanto esta ventana suelte el mutex
+    # Escapar comillas simples para PowerShell (ej. rutas con apóstrofes)
     vbs_chat = PROJECT_ROOT / "start_jarvis_chat.vbs"
+    ps_root = str(PROJECT_ROOT).replace("'", "''")
+    if vbs_chat.exists():
+        ps_vbs = str(vbs_chat).replace("'", "''")
+        launch_cmd = f"Start-Process -FilePath 'wscript.exe' -ArgumentList '\"{ps_vbs}\"' -WorkingDirectory '{ps_root}'"
+    else:
+        py_exe = sys.executable.replace("python.exe", "pythonw.exe")
+        if not Path(py_exe).exists():
+            py_exe = sys.executable
+        ps_py = str(py_exe).replace("'", "''")
+        ps_script = str(PROJECT_ROOT / "run_jarvis.py").replace("'", "''")
+        launch_cmd = f"Start-Process -FilePath '{ps_py}' -ArgumentList '\"{ps_script}\" --chat' -WorkingDirectory '{ps_root}'"
+
     ps_relaunch = (
-        f"Wait-Process -Id {my_pid} -Timeout 5 -ErrorAction SilentlyContinue; "
-        f"Start-Sleep -Milliseconds 300; "
-        f'Start-Process -FilePath "wscript.exe" -ArgumentList \'"{vbs_chat}"\' -WorkingDirectory \'{PROJECT_ROOT}\''
+        f"Wait-Process -Id {my_pid} -Timeout 25 -ErrorAction SilentlyContinue; "
+        f"Start-Sleep -Milliseconds 350; "
+        f"{launch_cmd}"
     )
     subprocess.Popen(
         ["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_relaunch],
         cwd=str(PROJECT_ROOT),
-        creationflags=0x08000000,
+        **hidden_subprocess_kwargs(),
     )

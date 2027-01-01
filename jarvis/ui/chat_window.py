@@ -282,7 +282,7 @@ def _set_windows_app_id(app_id: str = "Jarvis.Agent.Studio.1") -> None:
         logger.debug("SetCurrentProcessExplicitAppUserModelID falló: %s", exc)
 
 
-_HICON_CACHE: list[int] = []
+_HICON_CACHE: dict[str, tuple[float, int, int]] = {}
 
 
 def _hex_to_colorref(hex_color: str) -> int:
@@ -414,6 +414,9 @@ def _apply_windows_taskbar_icon(
         user32.LoadImageW.argtypes = [wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT]
         user32.LoadImageW.restype = ctypes.c_void_p
 
+        user32.DestroyIcon.argtypes = [wintypes.HICON]
+        user32.DestroyIcon.restype = wintypes.BOOL
+
         user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
         user32.SendMessageW.restype = ctypes.c_ssize_t
 
@@ -421,21 +424,33 @@ def _apply_windows_taskbar_icon(
         set_class_ptr.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
         set_class_ptr.restype = ctypes.c_void_p
 
-        hicon_big = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 48, 48, LR_LOADFROMFILE)
-        hicon_small = user32.LoadImageW(None, str(ico_path), IMAGE_ICON, 16, 16, LR_LOADFROMFILE)
-
-        if hicon_big:
-            _HICON_CACHE.append(int(hicon_big))
-        if hicon_small:
-            _HICON_CACHE.append(int(hicon_small))
+        ico_key = str(ico_path)
+        try:
+            ico_mtime = ico_path.stat().st_mtime
+        except OSError:
+            ico_mtime = 0.0
+        cached = _HICON_CACHE.get(ico_key)
+        if cached and cached[0] == ico_mtime:
+            hicon_big, hicon_small = cached[1], cached[2]
+        else:
+            if cached:
+                for old_h in (cached[1], cached[2]):
+                    if old_h:
+                        try:
+                            user32.DestroyIcon(wintypes.HICON(old_h))
+                        except Exception:
+                            pass
+            hicon_big = int(user32.LoadImageW(None, ico_key, IMAGE_ICON, 48, 48, LR_LOADFROMFILE) or 0)
+            hicon_small = int(user32.LoadImageW(None, ico_key, IMAGE_ICON, 16, 16, LR_LOADFROMFILE) or 0)
+            _HICON_CACHE[ico_key] = (ico_mtime, hicon_big, hicon_small)
 
         for hwnd in targets:
             if hicon_big:
-                user32.SendMessageW(hwnd, WM_SETICON, 1, int(hicon_big))
-                set_class_ptr(hwnd, GCLP_HICON, ctypes.c_void_p(int(hicon_big)))
+                user32.SendMessageW(hwnd, WM_SETICON, 1, hicon_big)
+                set_class_ptr(hwnd, GCLP_HICON, ctypes.c_void_p(hicon_big))
             if hicon_small:
-                user32.SendMessageW(hwnd, WM_SETICON, 0, int(hicon_small))
-                set_class_ptr(hwnd, GCLP_HICONSM, ctypes.c_void_p(int(hicon_small)))
+                user32.SendMessageW(hwnd, WM_SETICON, 0, hicon_small)
+                set_class_ptr(hwnd, GCLP_HICONSM, ctypes.c_void_p(hicon_small))
 
         _set_window_aumid_properties(root_hwnd, app_id, f"{ico_path},0", display_name)
     except Exception as exc:
@@ -545,7 +560,7 @@ def _draw_rounded_rect(
     fill: str = "",
     outline: str = "",
     width: int = 1,
-) -> None:
+) -> int:
     """Dibuja un rectángulo redondeado continuo y exacto (sin cortes en esquinas ni desfases en HiDPI)."""
     import math
 
@@ -554,7 +569,6 @@ def _draw_rounded_rect(
     r = max(1.0, min(float(radius), w / 2.0 - 0.5, h / 2.0 - 0.5))
     steps = 10
     pts: list[float] = []
-    # Esquina superior derecha -> inferior derecha -> inferior izquierda -> superior izquierda
     corners = [
         (x2 - r, y1 + r, -math.pi / 2.0, 0.0),
         (x2 - r, y2 - r, 0.0, math.pi / 2.0),
@@ -567,7 +581,7 @@ def _draw_rounded_rect(
             pts.append(cx + r * math.cos(ang))
             pts.append(cy + r * math.sin(ang))
 
-    canvas.create_polygon(
+    return canvas.create_polygon(
         pts,
         fill=fill,
         outline=outline if (outline and width > 0) else "",
@@ -1330,7 +1344,8 @@ class JarvisChatWindow:
         self._voice_dl_pct: float = 0.0
         self._voice_dl_ui_cb: Optional[Callable[[bool], None]] = None
 
-        self.app.safety.confirm_callback = self._gui_confirm
+        self._stream_flush_job: Optional[str] = None
+        self.app.safety.set_callback(self._gui_confirm)
 
         _apply_theme_palette(getattr(app.config, "theme", None))
         _set_windows_app_id("Jarvis.Agent.Studio.1")
@@ -1385,7 +1400,15 @@ class JarvisChatWindow:
         self._attach_live_voice_telemetry()
 
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.bind("<Escape>", lambda _e: self._cancel_operation() if self._is_busy else None)
+
+        def _on_escape(_e: tk.Event) -> None:
+            focused = self.root.focus_get()
+            if isinstance(focused, ttk.Combobox):
+                return
+            if self._is_busy:
+                self._cancel_operation()
+
+        self.root.bind("<Escape>", _on_escape)
         self.root.after(80, self._drain_queue)
         self.root.after(180, self._update_bubble_wraplengths)
         self.root.after(200, self._refresh_all_async)
@@ -3378,7 +3401,8 @@ class JarvisChatWindow:
             "Abrir PowerShell (ollama list)",
             lambda: subprocess.Popen(["cmd", "/c", "start", "powershell", "-NoExit", "-Command", "ollama list"]),
         ).pack(side=tk.LEFT)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
@@ -4490,7 +4514,8 @@ class JarvisChatWindow:
         self._make_btn(
             foot, "Abrir models/piper", lambda: subprocess.Popen(["explorer.exe", str(PROJECT_ROOT / "models" / "piper")])
         ).pack(side=tk.LEFT)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
@@ -4578,10 +4603,7 @@ class JarvisChatWindow:
             win.destroy()
 
         win.protocol("WM_DELETE_WINDOW", _on_modal_close)
-        # Reconectar el botón Cerrar del pie al mismo cierre limpio
-        for ch in foot.winfo_children():
-            if isinstance(ch, tk.Button) and ch.cget("text") == "Cerrar":
-                ch.config(command=_on_modal_close)
+        close_btn.config(command=_on_modal_close)
 
         prog_lbl = tk.Label(body, text=self._voice_dl_msg, bg=BG_CANVAS, fg=FG_MUTED, font=("Consolas", 8), anchor="w")
         prog_lbl.pack(fill=tk.X, pady=(0, 2))
@@ -4753,11 +4775,17 @@ class JarvisChatWindow:
                 pass
 
     def _enqueue_voice_download(self, item: VoiceCatalogItem) -> None:
-        """Encola una voz en segundo plano (FIFO); no cancela descargas previas ni al cerrar la ventana con X."""
+        """Encola una voz en segundo plano (FIFO); auto-encola base RVC v2 si falta para actores neuronales."""
+        extras: list[VoiceCatalogItem] = []
+        if item.engine == "rvc" and item.id != "rvc_base_frontends" and "cortana" not in item.id.lower():
+            base_it = next((v for v in VOICE_CATALOG if v.id == "rvc_base_frontends"), None)
+            if base_it is not None and not is_item_installed(base_it):
+                extras.append(base_it)
         with self._voice_dl_lock:
-            if self._voice_dl_active_id == item.id or any(x.id == item.id for x in self._voice_dl_queue):
-                return
-            self._voice_dl_queue.append(item)
+            for cand in (*extras, item):
+                if self._voice_dl_active_id == cand.id or any(x.id == cand.id for x in self._voice_dl_queue):
+                    continue
+                self._voice_dl_queue.append(cand)
             pos = len(self._voice_dl_queue)
             already_running = self._voice_dl_running
             if already_running:
@@ -4877,7 +4905,8 @@ class JarvisChatWindow:
             "Abrir carpeta gems",
             lambda: subprocess.Popen(["explorer.exe", str(self.app.memory.gems_dir)]),
         ).pack(side=tk.RIGHT, padx=(6, 0))
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=6)
@@ -5218,7 +5247,8 @@ class JarvisChatWindow:
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(fill=tk.X, padx=14, pady=(0, 10))
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
     def _open_vram_dialog(self) -> None:
         win = _DarkModal(self.root, "Control de VRAM y Modelos en GPU", width=580, height=400)
@@ -5374,12 +5404,19 @@ class JarvisChatWindow:
         for widget in (self.chat_canvas, self.console_text, self.skills_listbox, self.sys_status_box):
             self._bind_touch_pan(widget)
 
-        # 3. Atajo global Ctrl+V cuando el foco no está en otro Entry (pegar captura en cualquier momento)
+        # 3. Atajo global Ctrl+V: dejar pasar pegado normal de texto en campos editables si no hay imagen
         def _root_paste(ev: tk.Event) -> Optional[str]:
             focused = self.root.focus_get()
             if focused is self.input_box:
                 return None
-            if isinstance(focused, tk.Entry):
+            if isinstance(focused, (tk.Entry, ttk.Entry, ttk.Combobox, tk.Text)):
+                try:
+                    from PIL import ImageGrab
+
+                    if ImageGrab.grabclipboard() is None:
+                        return None
+                except Exception:
+                    return None
                 return None
             return self._on_paste_clipboard(ev)
 
@@ -5707,10 +5744,16 @@ class JarvisChatWindow:
                 elif kind == "update_check":
                     info, silent = payload
                     self._apply_update_badge(info, silent=silent)
+                elif kind == "call":
+                    payload()
         except queue.Empty:
             pass
         if self.root.winfo_exists():
-            self.root.after(80, self._drain_queue)
+            try:
+                is_hidden = self.root.state() in ("withdrawn", "iconic")
+            except Exception:
+                is_hidden = False
+            self.root.after(300 if is_hidden else 80, self._drain_queue)
 
     def _scroll_chat_bottom(self) -> None:
         try:
@@ -5947,10 +5990,25 @@ class JarvisChatWindow:
         self._streaming_text += delta
         if not self._chat_bubbles_visible and bool(getattr(self.app.config.ui, "keep_chat_hidden_on_send", True)):
             return
+        if self._stream_flush_job is None and self.root.winfo_exists():
+            self._stream_flush_job = self.root.after(40, self._flush_streaming_bubble)
+
+    def _flush_streaming_bubble(self) -> None:
+        self._stream_flush_job = None
+        if not self._streaming_active or not self.root.winfo_exists():
+            return
         self._layout_canvas_bubbles()
         self._scroll_chat_bottom()
 
     def _finalize_streaming_if_any(self) -> None:
+        if self._stream_flush_job is not None:
+            try:
+                self.root.after_cancel(self._stream_flush_job)
+            except Exception:
+                pass
+            self._stream_flush_job = None
+        if self._streaming_active:
+            self._layout_canvas_bubbles()
         self._streaming_bubble = None
         self._streaming_hdr_lbl = None
         self._streaming_lbl = None
@@ -6265,10 +6323,10 @@ class JarvisChatWindow:
 
         self._enqueue("busy", True)
         self._enqueue("status", (VIOLET, "Pensando..."))
+        speak_live = bool(self.speak_var.get() and not getattr(self.app.config.ui, "silent_mode", False))
 
         def worker() -> None:
             t0 = time.monotonic()
-            speak_live = bool(self.speak_var.get() and not getattr(self.app.config.ui, "silent_mode", False))
             tts_q: queue.Queue[Optional[str]] = queue.Queue()
             sent_buf: dict[str, Any] = {"buf": "", "sent_any": False}
             tts_thread: Optional[threading.Thread] = None
@@ -6599,7 +6657,8 @@ class JarvisChatWindow:
         self._make_soft_btn(foot, "📋 Copiar todo", _copy_all).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(foot, "💾 Exportar...", _export).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(foot, "🗑 Limpiar", lambda: (clear_command_history(), _render()), bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d").pack(side=tk.LEFT)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
         _render()
 
     def _apply_hw_profile(self, profile: str) -> None:
@@ -6663,10 +6722,27 @@ class JarvisChatWindow:
         self._log_console(f"✓ Perfil aplicado y guardado: {label}", "ok")
 
     def _save_hotkeys_settings(self) -> None:
+        from jarvis.ui.hotkeys import MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN, parse_hotkey
+
         inv = self.hk_invoke_var.get().strip().lower() or "ctrl+space"
-        can = self.hk_cancel_var.get().strip().lower() or "ctrl+shift+x"
+        can = self.hk_cancel_var.get().strip().lower() or "ctrl+alt+c"
         pau = self.hk_pause_var.get().strip().lower() or "ctrl+alt+p"
         pan = self.hk_panel_var.get().strip().lower() or "ctrl+alt+j"
+        combos = [("Invocar", inv), ("Cancelar", can), ("Pausar", pau), ("Panel", pan)]
+        seen: dict[tuple[int, int], str] = {}
+        for lbl, combo in combos:
+            parsed = parse_hotkey(combo)
+            if not parsed:
+                self._log_console(f"✗ Atajo inválido para '{lbl}': '{combo}'.", "err")
+                return
+            mods, vk = parsed
+            if not (mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN)):
+                self._log_console(f"✗ '{lbl}' ('{combo}') debe incluir un modificador (ctrl/alt/shift/win).", "err")
+                return
+            if parsed in seen:
+                self._log_console(f"✗ Atajo duplicado entre '{seen[parsed]}' y '{lbl}': '{combo}'.", "err")
+                return
+            seen[parsed] = lbl
         self.app.config.ui.hotkey_invoke = inv
         self.app.config.ui.hotkey_cancel = can
         self.app.config.ui.hotkey_pause = pau
@@ -6674,6 +6750,8 @@ class JarvisChatWindow:
         save_config(self.app.config, self.config_path)
         if self._hotkeys is not None:
             self._hotkeys.reload("", can, pau, pan)
+        if getattr(self.app, "hotkeys", None) is not None:
+            self.app.hotkeys.reload(inv, can, pau, pan)
         self._log_console(
             f"✓ Atajos globales guardados: Invocar='{inv}' | Cancelar='{can}' | Pausar/Reanudar='{pau}' | Panel='{pan}' (sincronizado con voz 24/7).",
             "ok",
@@ -6756,7 +6834,8 @@ class JarvisChatWindow:
         st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._make_btn(foot, "🗑 Vaciar índice", lambda: _clear_kb(), bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d").pack(side=tk.LEFT, padx=(0, 8))
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
@@ -6861,7 +6940,8 @@ class JarvisChatWindow:
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
         st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
@@ -6984,7 +7064,8 @@ class JarvisChatWindow:
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
         st_lbl = tk.Label(foot, text="Listo.", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
@@ -7077,7 +7158,8 @@ class JarvisChatWindow:
             border_color="#5b1f2d",
         ).pack(side=tk.LEFT, padx=(0, 8))
         self._make_primary_btn(foot, "💾 Guardar todo", lambda: _save_all(), padx=14, pady=4).pack(side=tk.RIGHT, padx=(6, 0))
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
@@ -7220,6 +7302,9 @@ class JarvisChatWindow:
         self.voice_id_status_lbl.config(text="Escuchando 5 s... habla normal.", fg=BLUE_INFO)
 
         def _worker() -> None:
+            was_paused = self.app.state.is_paused
+            if not was_paused:
+                self.app.state.pause()
             try:
                 audio = record_command(
                     sample_rate=self.app.config.voice.sample_rate,
@@ -7230,15 +7315,18 @@ class JarvisChatWindow:
                     initial_wait_sec=5.0,
                 )
                 ok, msg = enroll_owner_voiceprint(audio, sample_rate=self.app.config.voice.sample_rate)
-                self.root.after(
-                    0,
+                self._enqueue(
+                    "call",
                     lambda: (
                         self.voice_id_status_lbl.config(text=msg, fg=GREEN if ok else RED),
                         self._save_speaker_id_settings() if ok else None,
                     ),
                 )
             except Exception as exc:
-                self.root.after(0, lambda: self.voice_id_status_lbl.config(text=f"Error: {exc}", fg=RED))
+                self._enqueue("call", lambda e=exc: self.voice_id_status_lbl.config(text=f"Error: {e}", fg=RED))
+            finally:
+                if not was_paused:
+                    self.app.state.resume()
 
         threading.Thread(target=_worker, name="JarvisEnrollVoiceID", daemon=True).start()
 
@@ -7302,7 +7390,8 @@ class JarvisChatWindow:
         st_lbl = tk.Label(foot, text="Analizando...", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._make_btn(foot, "↻ Re-analizar", lambda: _run(), padx=10).pack(side=tk.RIGHT, padx=(6, 0))
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
@@ -7356,7 +7445,8 @@ class JarvisChatWindow:
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 12))
         st_lbl = tk.Label(foot, text="", bg=BG_CANVAS, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
         st_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        self._make_btn(foot, "Cerrar", win.destroy).pack(side=tk.RIGHT)
+        close_btn = self._make_btn(foot, "Cerrar", win.destroy)
+        close_btn.pack(side=tk.RIGHT)
 
         body = tk.Frame(win, bg=BG_CANVAS)
         body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
@@ -8524,7 +8614,7 @@ class JarvisChatWindow:
             match_disp = next((item for item in installed_rvc if item.split(" — ", 1)[0].strip() == cur), installed_rvc[0])
             self.voice_key_var.set(match_disp)
         elif eng == "kokoro":
-            self.voice_sel_lbl.config(text="Voz Kokoro (5 personajes + clones ONNX + español)")
+            self.voice_sel_lbl.config(text="Voz Kokoro (6 personajes + clones ONNX + español)")
             raw_keys = list_all_kokoro_voice_options()
             formatted = [
                 f"{k} — {CHARACTER_PRESETS[k].display_name}" if k in CHARACTER_PRESETS else k
@@ -8643,7 +8733,12 @@ class JarvisChatWindow:
         val = var.get().strip()
         if re.fullmatch(r"#[0-9a-fA-F]{6}", val):
             try:
-                swatch.config(bg=val)
+                swatch.config(bg=val, highlightbackground=BORDER)
+            except Exception:
+                pass
+        else:
+            try:
+                swatch.config(highlightbackground=RED)
             except Exception:
                 pass
 
@@ -9269,14 +9364,15 @@ class JarvisChatWindow:
             os.startfile(str(log_path.parent))  # type: ignore[attr-defined]
 
     def _on_combobox_wheel_passthrough(self, event: tk.Event) -> str:
-        """Bloquea cambios accidentales en Combobox al usar la rueda y reenvía el scroll al panel padre."""
+        """Bloquea cambios accidentales en Combobox al usar la rueda y reenvía el scroll (soporta touchpad de precisión)."""
         w = event.widget
         p = w.master if w is not None else None
         while p is not None:
             if isinstance(p, tk.Canvas) and not isinstance(p, _RoundedCard) and p.cget("yscrollcommand"):
                 try:
-                    steps = int(-1 * (event.delta / 120)) if getattr(event, "delta", 0) else 0
-                    if steps:
+                    d = int(getattr(event, "delta", 0) or 0)
+                    if d != 0:
+                        steps = int(-d / 120) if abs(d) >= 120 else (-1 if d > 0 else 1)
                         p.yview_scroll(steps, "units")
                 except Exception:
                     pass
@@ -9325,12 +9421,18 @@ class JarvisChatWindow:
         try:
             from jarvis.core.win_hidden import hidden_subprocess_kwargs
 
+            try:
+                from run_jarvis import release_instance_mutexes
+
+                release_instance_mutexes()
+            except Exception:
+                pass
             my_pid = os.getpid()
             py = sys.executable
             script = str(PROJECT_ROOT / "run_jarvis.py")
             cfg_arg = f' --config "{self.config_path}"' if self.config_path else ""
             ps_relaunch = (
-                f"Wait-Process -Id {my_pid} -Timeout 5 -ErrorAction SilentlyContinue; "
+                f"Wait-Process -Id {my_pid} -Timeout 35 -ErrorAction SilentlyContinue; "
                 f"Start-Sleep -Milliseconds 350; "
                 f"Start-Process -FilePath '{py}' -ArgumentList '\"{script}\" --chat{cfg_arg}' -WorkingDirectory '{PROJECT_ROOT}'"
             )
@@ -9346,29 +9448,17 @@ class JarvisChatWindow:
         self._on_close()
 
     def show_window(self) -> None:
-        """Trae al frente la ventana unificada en <50 ms desde la bandeja o atajo global."""
-        if not self.root.winfo_exists():
-            return
-        try:
-            self.root.after(0, lambda: (self.root.deiconify(), self.root.lift(), self.root.focus_force(), self._render_mandala_once()))
-        except Exception:
-            pass
+        """Trae al frente la ventana unificada en <50 ms desde la bandeja o atajo global (hilo seguro)."""
+        self._enqueue("call", lambda: (self.root.deiconify(), self.root.lift(), self.root.focus_force(), self._render_mandala_once()) if self.root.winfo_exists() else None)
 
     def request_cancel(self) -> None:
-        """Propaga cancelación al hilo UI desde atajos/bandeja del mismo proceso."""
-        if self.root.winfo_exists():
-            try:
-                self.root.after(0, self._cancel_operation)
-            except Exception:
-                pass
+        """Propaga cancelación al hilo UI desde atajos/bandeja del mismo proceso (hilo seguro)."""
+        self._enqueue("call", self._cancel_operation)
 
     def force_quit(self) -> None:
         """Cierra definitivamente la instancia unificada (panel + voz 24/7 + bandeja)."""
         self._force_quitting = True
-        try:
-            self.root.after(0, self._on_close)
-        except Exception:
-            self._on_close()
+        self._enqueue("call", self._on_close)
 
     def _on_close(self) -> None:
         # En modo unificado, pulsar 'X' oculta el panel a la bandeja (0.0% CPU gráfico) sin apagar la voz 24/7.
@@ -9381,12 +9471,23 @@ class JarvisChatWindow:
                 return
             except Exception:
                 pass
-        if self._mandala_job is not None:
+        if self._studio_log_handler is not None:
             try:
-                self.root.after_cancel(self._mandala_job)
+                logging.getLogger().removeHandler(self._studio_log_handler)
+                self._studio_log_handler.close()
             except Exception:
                 pass
-            self._mandala_job = None
+            self._studio_log_handler = None
+        if hasattr(self.app, "voice_transcript_cb"):
+            self.app.voice_transcript_cb = None
+        for job_attr in ("_mandala_job", "_stream_flush_job", "_chat_wrap_job"):
+            job = getattr(self, job_attr, None)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except Exception:
+                    pass
+                setattr(self, job_attr, None)
         if getattr(self, "_pilot_hud", None) is not None and self._pilot_hud is not None:
             self._pilot_hud.destroy()
         if self._orb is not None:

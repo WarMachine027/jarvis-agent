@@ -545,12 +545,13 @@ def run_tests() -> tuple[bool, list[str]]:
 
     wake_cases = [
         (["ultron"], "Ultrón", "char_ultron", "Oye utron abre el navegador", "abre el navegador"),
-        (["jarvis"], "Jarvis", "char_jarvis", "Yarvis pon mi música", "pon mi musica"),
-        (["viernes"], "Viernes", "char_viernes", "Hey fraidey qué hora es", "que hora es"),
+        (["jarvis"], "Jarvis", "char_jarvis", "Yarvis pon mi música", "pon mi música"),
+        (["viernes"], "Viernes", "char_viernes", "Hey fraidey qué hora es", "qué hora es"),
         (["cortana"], "Cortana", "char_cortana", "Joyeuse revisa el sistema", "revisa el sistema"),
-        (["cortana"], "Cortana", "char_cortana", "El arma estado de batería", "estado de bateria"),
-        (["circ"], "CIRC", "char_circ", "Sirc abre SolidWorks", "abre solidworks"),
-        (["circ"], "CIRC", "char_circ", "Sir", ""),
+        (["cortana"], "Cortana", "char_cortana", "El arma estado de batería", "estado de batería"),
+        (["circ"], "CIRC", "char_circ", "Sirc abre SolidWorks", "abre SolidWorks"),
+        (["circ"], "CIRC", "char_circ", "Sir", None),  # Evita falsos positivos de TV
+        (["edith"], "E.D.I.T.H.", "char_edith", "E.D.I.T.H. dime el clima", "dime el clima"),
     ]
     wake_ok = True
     wake_fail = []

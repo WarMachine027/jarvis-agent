@@ -50,7 +50,19 @@ class StateManager:
 
     def subscribe(self, listener: StateListener) -> None:
         with self._lock:
-            self._listeners.append(listener)
+            if listener not in self._listeners:
+                self._listeners.append(listener)
+
+    def unsubscribe(self, listener: StateListener) -> None:
+        with self._lock:
+            try:
+                self._listeners.remove(listener)
+            except ValueError:
+                pass
+
+    @property
+    def stop_event(self) -> threading.Event:
+        return self._stop_event
 
     def set_state(self, state: AgentState, detail: str = "") -> None:
         with self._lock:
@@ -70,7 +82,7 @@ class StateManager:
 
     def resume(self) -> None:
         self._paused_event.clear()
-        self.set_state(AgentState.LISTENING, "Esperando 'Jarvis'...")
+        self.set_state(AgentState.LISTENING, "Esperando activación...")
 
     @property
     def is_paused(self) -> bool:
