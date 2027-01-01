@@ -851,6 +851,7 @@ class JarvisAgent:
                     break
                 if step > 1 and (time.monotonic() - turn_t0) >= turn_budget_sec:
                     logger.warning("Presupuesto de tiempo de turno alcanzado (%.1f s); cerrando limpiamente.", time.monotonic() - turn_t0)
+                    _emit("stream_discard", {})
                     final_reply = (
                         "El modelo está tardando demasiado en este equipo y detuve el bucle para no bloquearte. "
                         "En portátil sin GPU te recomiendo usar `qwen3:1.7b` (o el perfil Gama Baja) en la pestaña Modelo."
@@ -1001,25 +1002,22 @@ class JarvisAgent:
                         )
                         narrated_tool = (
                             bool(tool_schemas)
+                            and not had_tool_calls
                             and step < max_steps
                             and tool_nudge_retries < 2
                             and (
                                 fake_completion
                                 or promised_next
-                                or (
-                                    not had_tool_calls
-                                    and (
-                                        "llamando a las herramientas" in low_c
-                                        or "llamamos a " in low_c
-                                        or "voy a ejecutar estos pasos" in low_c
-                                        or "ejecutando la herramienta" in low_c
-                                        or any(tn and f"`{tn}`" in content for tn in selected_tool_names)
-                                    )
-                                )
+                                or "llamando a las herramientas" in low_c
+                                or "llamamos a " in low_c
+                                or "voy a ejecutar estos pasos" in low_c
+                                or "ejecutando la herramienta" in low_c
+                                or any(tn and f"`{tn}`" in content for tn in selected_tool_names)
                             )
                         )
                         if narrated_tool:
                             tool_nudge_retries += 1
+                            _emit("stream_discard", {})
                             if fake_completion:
                                 logger.warning(
                                     "El modelo afirmó haber completado la acción SIN llamar herramientas en este turno; forzando ejecución real."

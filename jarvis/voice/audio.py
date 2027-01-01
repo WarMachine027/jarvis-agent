@@ -94,11 +94,12 @@ def play_chime(kind: str = "wake", output_device: Optional[int] = None, volume: 
         # Cola breve para que Windows no corte la nota final
         chunks.append(np.zeros(int(sr * 0.05), dtype=np.float32))
 
-        audio = np.concatenate(chunks)
+        audio = np.concatenate(chunks).astype(np.float32, copy=False)
         with PLAYBACK_LOCK:
             AUDIO_BUS.schedule_playback_envelope(audio, sr, source="chime")
             try:
-                sd.play(audio, samplerate=sr, device=output_device, blocking=True)
+                with sd.OutputStream(samplerate=sr, channels=1, dtype="float32", device=output_device) as stream:
+                    stream.write(audio.reshape(-1, 1))
             finally:
                 AUDIO_BUS.clear_playback()
     except Exception as exc:

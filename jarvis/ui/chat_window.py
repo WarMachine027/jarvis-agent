@@ -1325,6 +1325,7 @@ class JarvisChatWindow:
             pass
         self._ui_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
         self._is_busy = False
+        self._voice_active = False
         self._panel_visible = bool(getattr(app.config.ui, "panel_visible", True))
         self._console_visible = bool(getattr(app.config.ui, "console_visible", True))
         self._show_thinking = bool(getattr(app.config.ui, "chat_show_thinking", False))
@@ -1454,7 +1455,7 @@ class JarvisChatWindow:
             focused = self.root.focus_get()
             if isinstance(focused, ttk.Combobox):
                 return
-            if self._is_busy:
+            if self._is_busy or self._voice_active:
                 self._cancel_operation()
 
         self.root.bind("<Escape>", _on_escape)
@@ -5955,6 +5956,7 @@ class JarvisChatWindow:
             col, base_lbl = state_palette.get(key, (FG_SECONDARY, key))
             lbl = detail.strip() if detail and len(detail.strip()) <= 36 else base_lbl
             self._enqueue("status", (col, lbl))
+            self._enqueue("voice_busy", key in ("recording", "thinking", "executing", "speaking", "confirming"))
 
         try:
             self.app.state.subscribe(_on_state_evt)
@@ -6050,13 +6052,18 @@ class JarvisChatWindow:
                     self.status_label.config(text=label)
                 elif kind == "busy":
                     self._is_busy = bool(payload)
+                    can_cancel = bool(self._is_busy or self._voice_active)
                     self.send_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
-                    self.cancel_btn.config(state=tk.NORMAL if self._is_busy else tk.DISABLED)
+                    self.cancel_btn.config(state=tk.NORMAL if can_cancel else tk.DISABLED)
                     self.mic_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
                     self.attach_btn.config(state=tk.DISABLED if self._is_busy else tk.NORMAL)
                     self.photo_btn.config(
                         state=tk.DISABLED if (self._is_busy or not self._current_caps.vision) else tk.NORMAL
                     )
+                elif kind == "voice_busy":
+                    self._voice_active = bool(payload)
+                    can_cancel = bool(self._is_busy or self._voice_active)
+                    self.cancel_btn.config(state=tk.NORMAL if can_cancel else tk.DISABLED)
                 elif kind == "stream_start":
                     self._start_streaming_bubble()
                 elif kind == "stream_token":
@@ -6786,7 +6793,9 @@ class JarvisChatWindow:
     def _cancel_operation(self) -> None:
         self.app.cancel_current_operation()
         self._finalize_streaming_if_any()
+        self._voice_active = False
         self._enqueue("busy", False)
+        self._enqueue("voice_busy", False)
         self._enqueue("status", (ACCENT, "Cancelado"))
         self._log_console("■ Operación cancelada por el usuario.", "warn")
 

@@ -154,12 +154,25 @@ class StreamingSentenceSpeaker:
 
     def on_event(self, kind: str, payload: dict) -> None:
         """Recibe eventos de `agent.run(..., on_event=...)`."""
+        if kind == "stream_discard":
+            # El agente descartó un paso intermedio (reintento/timeout): abortar audio en cola de inmediato
+            self.abort()
+            with self._lock:
+                self._enqueued_count = 0
+                self._spoken_parts.clear()
+                self._spoken_after_tool = False
+            return
         if kind == "tool_call":
-            # Si el LLM invocó una herramienta, descartar prosa parcial previa al tool_call
+            # Si el LLM invocó una herramienta, descartar prosa parcial previa al tool_call y vaciar cola pendiente
             with self._lock:
                 self._had_tool_in_turn = True
                 self._buf = ""
                 self._spoken_after_tool = False
+            while not self._q.empty():
+                try:
+                    self._q.get_nowait()
+                except Exception:
+                    break
             return
         if kind == "stream_start":
             with self._lock:
@@ -203,15 +216,34 @@ class StreamingSentenceSpeaker:
             rem = self._buf.strip()
             self._buf = ""
             if getattr(self, "_had_tool_in_turn", False) and not getattr(self, "_spoken_after_tool", False):
-                # Solo hubo prosa antes de las herramientas; dejar que app.py hable final_reply completo
-                return False
+                # Solo hubo prosa antes de las herramientas; abortar cualquier cola residual y dejar hablar final_reply
+                if self._enqueued_count > 0:
+                    pass
+                else:
+                    return False
             if self._enqueued_count == 0:
                 return False
-            if rem and not rem.startswith("{") and "tool_calls" not in rem.lower():
+            # Si la respuesta final fue sustituida (ej. timeout/fallback) y no coincide con lo ya encolado, abortar lo viejo
+            norm_final = (final_reply or "").strip().lower()
+            if norm_final and self._spoken_parts:
+                first_spoken = self._spoken_parts[0].strip().lower()[:24]
+                if first_spoken and first_spoken not in norm_final:
+                    need_abort_mismatch = True
+                else:
+                    need_abort_mismatch = False
+            else:
+                need_abort_mismatch = False
+            if not need_abort_mismatch and rem and not rem.startswith("{") and "tool_calls" not in rem.lower():
                 self._enqueue(rem)
+        if need_abort_mismatch or (getattr(self, "_had_tool_in_turn", False) and not getattr(self, "_spoken_after_tool", False)):
+            self.abort()
+            return False
         if self._worker is not None:
             self._q.put(None)
             self._worker.join(timeout=timeout_sec)
+            if self._worker.is_alive():
+                # Jamás dejar un hilo zombi hablando en segundo plano tras expirar el turno
+                self.abort()
         return self._enqueued_count > 0
 
     def abort(self) -> None:
@@ -799,7 +831,7 @@ class LocalTTS:
         if not self._stop_flag.is_set() and pcm.size > 0:
             # 110 ms de cola silenciosa evitan que Windows corte la última letra ('s', 'r', 'n') al cerrar el stream
             tail_pad = np.zeros(int(sr * 0.11), dtype=np.int16)
-            padded = np.concatenate([pcm, tail_pad])
+            padded = np.concatenate([pcm, tail_pad]).astype(np.int16, copy=False)
             from jarvis.voice.audio import PLAYBACK_LOCK
 
             with PLAYBACK_LOCK:
@@ -812,8 +844,30 @@ class LocalTTS:
                         cb_first()
                     except Exception:
                         pass
+                # Reproducción por bloques de ~55 ms en OutputStream propio:
+                # 1) Permite cancelación en <55 ms sin jamás llamar sd.stop() desde otro hilo (evita crash ntdll 0xc0000005).
+                # 2) Aplica fade-out suave de 12 ms al cancelar para evitar chasquidos/clics.
+                block = max(256, int(sr * 0.055))
+                n_total = padded.size
                 try:
-                    sd.play(padded, samplerate=sr, device=self.output_device, blocking=True)
+                    with sd.OutputStream(
+                        samplerate=sr,
+                        channels=1,
+                        dtype="int16",
+                        device=self.output_device,
+                    ) as stream:
+                        pos = 0
+                        while pos < n_total:
+                            if self._stop_flag.is_set():
+                                fo = min(int(sr * 0.012), n_total - pos)
+                                if fo > 16:
+                                    ramp = np.linspace(1.0, 0.0, fo, dtype=np.float32)
+                                    tail = (padded[pos : pos + fo].astype(np.float32) * ramp).astype(np.int16)
+                                    stream.write(tail.reshape(-1, 1))
+                                break
+                            end = min(n_total, pos + block)
+                            stream.write(padded[pos:end].reshape(-1, 1))
+                            pos = end
                 finally:
                     AUDIO_BUS.clear_playback()
 
@@ -1048,13 +1102,10 @@ class LocalTTS:
         logger.info("Motores TTS descargados de RAM/VRAM.")
 
     def stop(self) -> None:
+        """Detiene el audio limpiamente vía bandera atómica (cero llamadas cross-thread a sd.stop() que causan crash en ntdll/PortAudio)."""
         self._speak_gen = getattr(self, "_speak_gen", 0) + 1
         self._stop_flag.set()
         AUDIO_BUS.clear_playback()
-        try:
-            sd.stop()
-        except Exception:
-            pass
 
     def speak(self, text: str) -> None:
         """Habla el texto usando el motor TTS configurado con cancelación instantánea."""

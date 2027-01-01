@@ -222,11 +222,14 @@ class LocalSTT:
             target = 0.1259  # -18 dBFS ideal para Whisper
             gain = max(0.5, min(6.0, target / speech_rms))
             if abs(gain - 1.0) > 0.08:
-                arr = np.tanh(arr * gain * 1.02).astype(np.float32) * 0.96
+                arr = (arr * gain).astype(np.float32)
+                peak_after = float(np.max(np.abs(arr)))
+                if peak_after > 0.92:
+                    arr = (arr * (0.92 / peak_after)).astype(np.float32)
         return np.clip(arr, -1.0, 1.0).astype(np.float32)
 
     def build_hotwords(self, extra: Optional[list[str]] = None) -> str:
-        """Construye la cadena de `hotwords` de CTranslate2 (nombre del asistente + vocabulario personalizado)."""
+        """Construye la cadena de `hotwords` de CTranslate2 (nombre del asistente + verbos/apps frecuentes + vocabulario personalizado)."""
         terms: list[str] = []
         seen: set[str] = set()
 
@@ -242,6 +245,12 @@ class LocalSTT:
         for w in extra or []:
             _add(w)
         for w in getattr(self.config, "custom_hotwords", None) or []:
+            _add(w)
+        # Verbos y apps más frecuentes en comandos Windows (hotwords de CTranslate2 solo impulsan tokens con evidencia acústica)
+        for w in (
+            "cierra", "abre", "SolidWorks", "WhatsApp", "Spotify",
+            "Edge", "Chrome", "busca", "escribe", "pausa", "volumen",
+        ):
             _add(w)
         joined = ", ".join(terms)
         return joined[:260]

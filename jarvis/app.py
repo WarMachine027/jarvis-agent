@@ -306,8 +306,14 @@ class JarvisApplication:
             self._play_cue("end")
 
     def cancel_current_operation(self) -> None:
-        """Cancela la operación activa (LLM, herramientas, TTS y sonido de pensamiento)."""
+        """Cancela la operación activa (LLM, herramientas, TTS streaming y sonido de pensamiento)."""
         self.agent.cancel()
+        ss = getattr(self, "_active_stream_speaker", None)
+        if ss is not None:
+            try:
+                ss.abort()
+            except Exception:
+                pass
         if self.tts is not None:
             self.tts.stop()
         self._heartbeat.stop()
@@ -860,15 +866,26 @@ class JarvisApplication:
                         self._emit_voice_transcript("user", command_text)
                         stream_speaker = None
                         barge_in = None
+                        # Streaming frase-a-frase solo en motores de baja latencia (piper/kokoro/sapi);
+                        # en RVC sobre CPU cada frase tarda 4–8s y acumula cola/colisiones con el pulso de pensamiento.
+                        rvc_is_fast_gpu = False
+                        if self.tts is not None and self.tts.config.engine == "rvc":
+                            try:
+                                import torch  # type: ignore
+
+                                rvc_is_fast_gpu = bool(torch.cuda.is_available())
+                            except Exception:
+                                rvc_is_fast_gpu = False
                         can_stream_tts = (
                             not getattr(self.config.ui, "silent_mode", False)
                             and self.tts is not None
-                            and self.tts.config.engine in ("piper", "kokoro", "sapi", "rvc")
+                            and (self.tts.config.engine in ("piper", "kokoro", "sapi") or rvc_is_fast_gpu)
                         )
                         if can_stream_tts:
                             from jarvis.voice.tts import StreamingSentenceSpeaker
 
                             def _on_stream_start() -> None:
+                                self._heartbeat.stop()
                                 tracker.mark_tts_start()
                                 self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
 
@@ -882,6 +899,7 @@ class JarvisApplication:
                                     or self.state.should_stop
                                 ),
                             )
+                        self._active_stream_speaker = stream_speaker
 
                         def _barge_in_abort() -> None:
                             logger.info("⚡ Interrupción por voz (Barge-in) detectada: silenciando respuesta.")
@@ -955,12 +973,14 @@ class JarvisApplication:
                                     and not self.state.is_paused
                                     and not (barge_in is not None and barge_in.triggered)
                                 ):
+                                    self._heartbeat.stop()
                                     tracker.mark_tts_start()
                                     self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
                                     self.tts.speak(reply)
                             elif stream_speaker is not None:
                                 stream_speaker.abort()
                         finally:
+                            self._active_stream_speaker = None
                             self.tts.on_first_audio_cb = None
                             if barge_in is not None:
                                 barge_in.stop()
