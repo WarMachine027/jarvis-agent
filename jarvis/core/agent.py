@@ -172,8 +172,16 @@ def _select_relevant_tool_schemas(
     if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escrib", "escríb", "mand", "mánd", "envi", "enví", "reenv", "respond", "dile", "digas", "avis", "avís", "chate", "contacto")):
         _add(["whatsapp_open_chat", "whatsapp_write_message", "whatsapp_read_chat"])
 
+    if any(k in q for k in ("app", "programa", "abre", "abra", "abrir", "cierra", "cierre", "cerrar", "ciérr", "apaga", "quita", "mata", "termina", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
+        wants_close_first = any(k in q for k in ("cierra", "cierre", "cerrar", "ciérr", "apaga", "mata", "termina", "quita"))
+        _add(["close_app", "open_app"] if wants_close_first else ["open_app", "close_app"])
+
     if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ", "youtube music", "sonando", "qué suena", "que suena")):
-        _add(["spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"])
+        wants_media_playback = any(k in q for k in ("música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ", "sonando", "qué suena", "que suena"))
+        if wants_media_playback:
+            _add(["spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"])
+        else:
+            _add(["spotify_open", "spotify_control"])
 
     if wants_interactive_browser:
         _add([
@@ -232,8 +240,8 @@ def _select_relevant_tool_schemas(
             "clipboard_set",
         ])
 
-    if any(k in q for k in ("app", "programa", "abre", "abrir", "cierra", "cerrar", "ciérr", "cierre", "apaga", "quita", "mata", "termina", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
-        _add(["open_app", "close_app", "list_apps", "focus_window"])
+    if any(k in q for k in ("app", "programa", "abre", "abra", "abrir", "cierra", "cierre", "cerrar", "ciérr", "apaga", "quita", "mata", "termina", "ventana", "lista de apps", "instalada", "solidworks", "shell:appsfolder")):
+        _add(["open_app", "close_app", "focus_window", "list_apps"])
 
     if any(k in q for k in ("powershell", "comando", "script", "terminal", "cmd", "consola", "servicio", "proceso", "ping")):
         _add(["run_powershell"])
@@ -772,7 +780,7 @@ class JarvisAgent:
                 user_text,
                 self.tools.list_schemas(),
                 has_attachments=bool(att_paths),
-                max_tools=7 if is_compact_cpu else 16,
+                max_tools=9 if is_compact_cpu else 16,
             )
             if use_tools
             else None
