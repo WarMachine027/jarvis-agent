@@ -246,6 +246,23 @@ def run_tests() -> tuple[bool, list[str]]:
 
     _check("PhoneLink HUD & CoreAudio Contract", _t_phone_and_audio_contract)
 
+    # 14. Cancellable Ollama pull_model & persistent UI pull state
+    def _t_cancellable_pull():
+        import threading
+        from jarvis.config import LLMConfig
+        from jarvis.core.llm import LocalLLMClient
+
+        client = LocalLLMClient(LLMConfig())
+        ev = threading.Event()
+        ev.set()
+        msgs = []
+        ok = client.pull_model("dummy:tag", progress_cb=lambda m, p: msgs.append(m), cancel_event=ev)
+        assert ok is False, "pre-cancelled pull must return False"
+        assert msgs and "cancelada" in msgs[0].lower(), f"unexpected msgs={msgs}"
+        return f"cancelled_msg={msgs[0]!r}"
+
+    _check("Cancellable LLM pull_model", _t_cancellable_pull)
+
     return ok, notes
 
 

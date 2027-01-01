@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -400,49 +401,104 @@ class LocalLLMClient:
                 unloaded = 1
         return unloaded
 
-    def pull_model(self, model_name: str, progress_cb=None) -> bool:
-        """Descarga un modelo local en Ollama reportando progreso detallado (sin timeout corto)."""
+    def pull_model(
+        self,
+        model_name: str,
+        progress_cb=None,
+        cancel_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Descarga un modelo local en Ollama reportando progreso detallado y permitiendo cancelación instantánea."""
         target = model_name.strip()
         if not target:
             return False
+        if cancel_event is not None and cancel_event.is_set():
+            if progress_cb is not None:
+                progress_cb("Descarga cancelada por el usuario.", None)
+            return False
+
+        client = httpx.Client(
+            timeout=httpx.Timeout(connect=15.0, read=None, write=15.0, pool=None)
+        )
+        done_ev = threading.Event()
+        watcher: Optional[threading.Thread] = None
+        if cancel_event is not None:
+            def _watch_cancel() -> None:
+                while not done_ev.is_set():
+                    if cancel_event.wait(0.2):
+                        try:
+                            client.close()
+                        except Exception:
+                            pass
+                        return
+
+            watcher = threading.Thread(
+                target=_watch_cancel,
+                name=f"OllamaPullCancelWatch-{target[:20]}",
+                daemon=True,
+            )
+            watcher.start()
+
         try:
-            pull_client = ollama.Client(host=self.config.base_url, timeout=None)
-            stream = pull_client.pull(target, stream=True)
-            for chunk in stream:
-                if progress_cb is not None:
-                    status = (
-                        chunk.get("status", "")
-                        if isinstance(chunk, dict)
-                        else (getattr(chunk, "status", "") or "")
-                    )
-                    total = (
-                        chunk.get("total", 0)
-                        if isinstance(chunk, dict)
-                        else (getattr(chunk, "total", None) or 0)
-                    )
-                    completed = (
-                        chunk.get("completed", 0)
-                        if isinstance(chunk, dict)
-                        else (getattr(chunk, "completed", None) or 0)
-                    )
-                    if total and total > 0:
-                        pct = max(0, min(100, int((completed / total) * 100)))
-                        comp_gb = completed / (1024**3)
-                        tot_gb = total / (1024**3)
-                        if tot_gb >= 0.1:
-                            detail = f"{status} — {comp_gb:.2f} / {tot_gb:.2f} GB"
+            url = f"{self.config.base_url.rstrip('/')}/api/pull"
+            with client.stream("POST", url, json={"name": target, "stream": True}) as resp:
+                resp.raise_for_status()
+                for line in resp.iter_lines():
+                    if cancel_event is not None and cancel_event.is_set():
+                        if progress_cb is not None:
+                            progress_cb("Descarga cancelada por el usuario.", None)
+                        return False
+                    raw = (line or "").strip()
+                    if not raw:
+                        continue
+                    try:
+                        chunk = json.loads(raw)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(chunk, dict):
+                        continue
+                    err_txt = chunk.get("error")
+                    if err_txt:
+                        logger.error("Error de Ollama descargando %s: %s", target, err_txt)
+                        if progress_cb is not None:
+                            progress_cb(f"Error: {err_txt}", None)
+                        return False
+                    if progress_cb is not None:
+                        status = str(chunk.get("status") or "")
+                        total = int(chunk.get("total") or 0)
+                        completed = int(chunk.get("completed") or 0)
+                        if total > 0:
+                            pct = max(0, min(100, int((completed / total) * 100)))
+                            comp_gb = completed / (1024**3)
+                            tot_gb = total / (1024**3)
+                            if tot_gb >= 0.1:
+                                detail = f"{status} — {comp_gb:.2f} / {tot_gb:.2f} GB"
+                            else:
+                                detail = f"{status} — {completed / (1024**2):.1f} / {total / (1024**2):.1f} MB"
+                            progress_cb(detail, pct)
                         else:
-                            detail = f"{status} — {completed / (1024**2):.1f} / {total / (1024**2):.1f} MB"
-                        progress_cb(detail, pct)
-                    else:
-                        progress_cb(status or "Conectando con Ollama...", None)
+                            progress_cb(status or "Conectando con Ollama...", None)
+            if cancel_event is not None and cancel_event.is_set():
+                if progress_cb is not None:
+                    progress_cb("Descarga cancelada por el usuario.", None)
+                return False
             self._caps_cache.pop(target, None)
             return True
         except Exception as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                logger.info("Descarga cancelada por el usuario: %s", target)
+                if progress_cb is not None:
+                    progress_cb("Descarga cancelada por el usuario.", None)
+                return False
             logger.error("Error descargando modelo %s: %s", target, exc)
             if progress_cb is not None:
                 progress_cb(f"Error: {exc}", None)
             return False
+        finally:
+            done_ev.set()
+            try:
+                client.close()
+            except Exception:
+                pass
 
     def delete_model(self, model_name: str) -> bool:
         """Elimina un modelo descargado localmente en Ollama."""

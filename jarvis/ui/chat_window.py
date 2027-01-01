@@ -1370,6 +1370,14 @@ class JarvisChatWindow:
         self._voice_dl_msg: str = "Listo para instalar, activar o desinstalar cualquier voz."
         self._voice_dl_pct: float = 0.0
         self._voice_dl_ui_cb: Optional[Callable[[bool], None]] = None
+        # Estado persistente de descarga de modelos Ollama (soporta cancelar y continuar en segundo plano)
+        self._model_pull_lock = threading.Lock()
+        self._model_pull_active_tag: str = ""
+        self._model_pull_pct: Optional[int] = None
+        self._model_pull_msg: str = "Selecciona 'Descargar' en cualquier tarjeta o escribe un tag arriba para ver el progreso en vivo."
+        self._model_pull_msg_fg: str = ""
+        self._model_pull_cancel_ev: Optional[threading.Event] = None
+        self._model_pull_ui_cb: Optional[Callable[[bool], None]] = None
 
         self._stream_flush_job: Optional[str] = None
         self.app.safety.set_callback(self._gui_confirm)
@@ -3698,7 +3706,6 @@ class JarvisChatWindow:
         cat_canvas.bind("<Configure>", lambda e: cat_canvas.itemconfig(cat_win_id, width=e.width))
         self._bind_touch_pan(cat_canvas)
 
-        pull_state: dict[str, Any] = {"active_tag": "", "pct": None}
         card_pull_btns: dict[str, Any] = {}
 
         def _sync_installed_now() -> None:
@@ -3728,86 +3735,218 @@ class JarvisChatWindow:
                 if str(prog_bar.cget("mode")) != "determinate":
                     prog_bar.config(mode="determinate")
 
-        def _start_pull(target_override: str = "") -> None:
-            if pull_state["active_tag"]:
-                prog_lbl.config(
-                    text=f"⏳ Ya se está descargando '{pull_state['active_tag']}'. Espera a que termine.",
-                    fg=ACCENT_BRIGHT,
-                )
+        def _sync_pull_ui(rerender: bool = False) -> None:
+            if not win.winfo_exists():
                 return
+            with self._model_pull_lock:
+                act = self._model_pull_active_tag
+                pct = self._model_pull_pct
+                msg = self._model_pull_msg
+                fg = self._model_pull_msg_fg or ACCENT_TEXT
+                cancelling = bool(self._model_pull_cancel_ev is not None and self._model_pull_cancel_ev.is_set())
+            prog_lbl.config(text=msg, fg=fg)
+            if act and pct is None:
+                _set_bar_indeterminate(True)
+            else:
+                _set_bar_indeterminate(False)
+                prog_bar["value"] = int(pct) if pct is not None else 0
+            if act:
+                pull_btn.config(state=tk.DISABLED, text="Descargando...")
+                cancel_pull_btn.config(
+                    state=tk.DISABLED if cancelling else tk.NORMAL,
+                    text="Cancelando..." if cancelling else "✕ Cancelar",
+                )
+                cb_ref = card_pull_btns.get(act)
+                if cb_ref is not None and cb_ref.winfo_exists():
+                    cb_ref.config(
+                        state=tk.DISABLED,
+                        text=f"⏳ {pct}%" if pct is not None else "⏳ ...",
+                    )
+            else:
+                pull_btn.config(state=tk.NORMAL, text="Descargar (ollama pull)")
+                cancel_pull_btn.config(state=tk.DISABLED, text="✕ Cancelar")
+            if rerender:
+                self._apply_models_list(self._installed_models)
+                _fill_installed()
+                _render_catalog()
+
+        def _cancel_active_pull() -> None:
+            with self._model_pull_lock:
+                ev = self._model_pull_cancel_ev
+                tag = self._model_pull_active_tag
+                if ev is None or not tag:
+                    return
+                ev.set()
+                self._model_pull_msg = f"⏹ Cancelando descarga de '{tag}'..."
+                self._model_pull_msg_fg = RED
+            self._log_console(f"Cancelando descarga de modelo Ollama: {tag}...", "warn")
+            _sync_pull_ui(False)
+
+        def _start_pull(target_override: str = "") -> None:
             target = (target_override or pull_var.get()).strip()
             if not target:
                 return
+            with self._model_pull_lock:
+                if self._model_pull_active_tag:
+                    busy_tag = self._model_pull_active_tag
+                    self._model_pull_msg = f"⏳ Ya se está descargando '{busy_tag}'. Espera o pulsa '✕ Cancelar'."
+                    self._model_pull_msg_fg = ACCENT_BRIGHT
+                    already = True
+                else:
+                    cancel_ev = threading.Event()
+                    self._model_pull_active_tag = target
+                    self._model_pull_pct = 0
+                    self._model_pull_cancel_ev = cancel_ev
+                    self._model_pull_msg = f"⏳ Iniciando descarga de '{target}' en Ollama..."
+                    self._model_pull_msg_fg = ACCENT_BRIGHT
+                    already = False
+            if already:
+                _sync_pull_ui(False)
+                return
             pull_var.set(target)
-            pull_state["active_tag"] = target
-            pull_state["pct"] = 0
-            pull_btn.config(state=tk.DISABLED, text="Descargando...")
-            cbtn = card_pull_btns.get(target)
-            if cbtn is not None and cbtn.winfo_exists():
-                cbtn.config(state=tk.DISABLED, text="⏳ Iniciando...")
-            prog_lbl.config(text=f"⏳ Iniciando descarga de '{target}' en Ollama...", fg=ACCENT_BRIGHT)
-            _set_bar_indeterminate(True)
+            _sync_pull_ui(False)
 
             def _worker() -> None:
                 def _cb(status: str, pct: Optional[int]) -> None:
-                    if not win.winfo_exists():
-                        return
-
-                    def _ui_step(s: str = status, p: Optional[int] = pct) -> None:
-                        if not win.winfo_exists():
+                    with self._model_pull_lock:
+                        if self._model_pull_active_tag != target:
                             return
-                        pull_state["pct"] = p
-                        cb_ref = card_pull_btns.get(target)
-                        if p is not None:
-                            _set_bar_indeterminate(False)
-                            prog_bar["value"] = p
-                            prog_lbl.config(text=f"⬇ [{target}] {s} ({p}%)", fg=ACCENT_TEXT)
-                            if cb_ref is not None and cb_ref.winfo_exists():
-                                cb_ref.config(state=tk.DISABLED, text=f"⏳ {p}%")
+                        if cancel_ev.is_set():
+                            return
+                        self._model_pull_pct = pct
+                        if pct is not None:
+                            self._model_pull_msg = f"⬇ [{target}] {status} ({pct}%)"
                         else:
-                            _set_bar_indeterminate(True)
-                            prog_lbl.config(text=f"⏳ [{target}] {s}", fg=ACCENT_TEXT)
-                            if cb_ref is not None and cb_ref.winfo_exists():
-                                cb_ref.config(state=tk.DISABLED, text="⏳ ...")
-
-                    win.after(0, _ui_step)
+                            self._model_pull_msg = f"⏳ [{target}] {status}"
+                        self._model_pull_msg_fg = ACCENT_TEXT
+                    self._enqueue(
+                        "call",
+                        lambda: self._model_pull_ui_cb(False) if self._model_pull_ui_cb is not None else None,
+                    )
 
                 self.app.llm.ensure_server_running(wait_seconds=6.0)
-                ok = self.app.llm.pull_model(target, progress_cb=_cb)
+                ok = self.app.llm.pull_model(target, progress_cb=_cb, cancel_event=cancel_ev)
                 fresh_models = self.app.llm.list_models()
                 self._enqueue("models", fresh_models)
+                inst_now = {m.get("name", "") for m in fresh_models if m.get("name")}
+                is_inst = any(n == target or n.startswith(f"{target}:") or target.startswith(f"{n}:") for n in inst_now)
 
-                def _done() -> None:
-                    pull_state["active_tag"] = ""
-                    pull_state["pct"] = None
-                    if not win.winfo_exists():
-                        return
-                    _set_bar_indeterminate(False)
-                    pull_btn.config(state=tk.NORMAL, text="Descargar (ollama pull)")
-                    self._apply_models_list(fresh_models)
-                    _fill_installed()
-                    _render_catalog()
-                    if ok and _is_tag_installed(target):
-                        prog_bar["value"] = 100
-                        prog_lbl.config(
-                            text=f"✓ '{target}' instalado correctamente en Ollama. Haz clic en 'Usar ahora' para activarlo.",
-                            fg=GREEN,
-                        )
-                        self._log_console(f"Modelo Ollama instalado: {target}", "ok")
+                with self._model_pull_lock:
+                    was_cancelled = cancel_ev.is_set()
+                    self._model_pull_active_tag = ""
+                    self._model_pull_cancel_ev = None
+                    if was_cancelled:
+                        self._model_pull_pct = 0
+                        self._model_pull_msg = f"⏹ Descarga de '{target}' cancelada por el usuario."
+                        self._model_pull_msg_fg = ACCENT_BRIGHT
+                        log_msg, log_kind = f"Descarga de modelo cancelada: {target}", "warn"
+                    elif ok and is_inst:
+                        self._model_pull_pct = 100
+                        self._model_pull_msg = f"✓ '{target}' instalado correctamente en Ollama. Haz clic en 'Usar ahora' para activarlo."
+                        self._model_pull_msg_fg = GREEN
+                        log_msg, log_kind = f"Modelo Ollama instalado: {target}", "ok"
                     else:
-                        prog_bar["value"] = 0
-                        prog_lbl.config(
-                            text=f"✗ No se pudo completar la descarga de '{target}'. Verifica tu conexión o el tag.",
-                            fg=RED,
-                        )
-                        self._log_console(f"Error descargando modelo: {target}", "err")
+                        self._model_pull_pct = 0
+                        self._model_pull_msg = f"✗ No se pudo completar la descarga de '{target}'. Verifica tu conexión o el tag."
+                        self._model_pull_msg_fg = RED
+                        log_msg, log_kind = f"Error descargando modelo: {target}", "err"
 
-                win.after(0, _done)
+                self._enqueue("call", lambda m=log_msg, k=log_kind: self._log_console(m, k))
+                self._enqueue(
+                    "call",
+                    lambda: self._model_pull_ui_cb(True) if self._model_pull_ui_cb is not None else None,
+                )
 
             threading.Thread(target=_worker, name=f"OllamaPull-{target}", daemon=True).start()
 
+        cancel_pull_btn = self._make_btn(
+            dl_row,
+            "✕ Cancelar",
+            _cancel_active_pull,
+            bg=RED_SOFT,
+            fg="#fda4af",
+            hover_bg=RED_HOVER,
+            border_color="#5b1f2d",
+            padx=9,
+            pady=4,
+        )
+        cancel_pull_btn.config(state=tk.DISABLED)
+        cancel_pull_btn.pack(side=tk.RIGHT, padx=(6, 0))
         pull_btn = self._make_primary_btn(dl_row, "Descargar (ollama pull)", _start_pull)
         pull_btn.pack(side=tk.RIGHT)
+        self._model_pull_ui_cb = _sync_pull_ui
+
+        def _on_model_modal_close() -> None:
+            with self._model_pull_lock:
+                act = self._model_pull_active_tag
+                pct = self._model_pull_pct
+            if not act:
+                if self._model_pull_ui_cb is _sync_pull_ui:
+                    self._model_pull_ui_cb = None
+                win.destroy()
+                return
+
+            pct_txt = f" ({pct}%)" if pct is not None else ""
+            prompt = _DarkModal(win, "Descarga de modelo en curso", width=490, height=210)
+            p_body = tk.Frame(prompt, bg=BG_CANVAS)
+            p_body.pack(fill=tk.BOTH, expand=True, padx=18, pady=14)
+            tk.Label(
+                p_body,
+                text=f"⏳ Se está descargando '{act}'{pct_txt}",
+                bg=BG_CANVAS,
+                fg="#ffffff",
+                font=("Segoe UI", 10, "bold"),
+                anchor="w",
+            ).pack(fill=tk.X, pady=(0, 6))
+            tk.Label(
+                p_body,
+                text=(
+                    "¿Deseas cancelar la descarga o dejarla continuar en segundo plano?\n"
+                    "Si continúa, puedes reabrir esta ventana para ver el progreso o cancelarla."
+                ),
+                bg=BG_CANVAS,
+                fg=FG_SECONDARY,
+                font=("Segoe UI", 8),
+                justify=tk.LEFT,
+                wraplength=445,
+                anchor="w",
+            ).pack(fill=tk.X, pady=(0, 14))
+            p_btns = tk.Frame(p_body, bg=BG_CANVAS)
+            p_btns.pack(fill=tk.X, side=tk.BOTTOM)
+
+            def _keep_bg() -> None:
+                if self._model_pull_ui_cb is _sync_pull_ui:
+                    self._model_pull_ui_cb = None
+                self._log_console(
+                    f"Descarga de '{act}' continúa en segundo plano. Reabre 'Añadir / Cambiar modelo' para ver el progreso o cancelarla.",
+                    "info",
+                )
+                prompt.destroy()
+                win.destroy()
+
+            def _cancel_and_close() -> None:
+                _cancel_active_pull()
+                if self._model_pull_ui_cb is _sync_pull_ui:
+                    self._model_pull_ui_cb = None
+                prompt.destroy()
+                win.destroy()
+
+            self._make_primary_btn(p_btns, "Continuar en 2º plano", _keep_bg, padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+            self._make_btn(
+                p_btns,
+                "Cancelar descarga",
+                _cancel_and_close,
+                bg=RED_SOFT,
+                fg="#fda4af",
+                hover_bg=RED_HOVER,
+                border_color="#5b1f2d",
+                padx=10,
+                pady=4,
+            ).pack(side=tk.LEFT)
+            self._make_soft_btn(p_btns, "Seguir aquí", prompt.destroy, padx=10, pady=4).pack(side=tk.RIGHT)
+
+        win.protocol("WM_DELETE_WINDOW", _on_model_modal_close)
+        close_btn.config(command=_on_model_modal_close)
 
         def _uninstall_model_tag(tag: str) -> None:
             m_info = next((m for m in self._installed_models if m.get("name") == tag), None)
@@ -4034,10 +4173,12 @@ class JarvisChatWindow:
                         pady=2,
                     ).pack(side=tk.RIGHT)
                 else:
-                    is_downloading = pull_state["active_tag"] == it.tag
+                    with self._model_pull_lock:
+                        is_downloading = self._model_pull_active_tag == it.tag
+                        dl_pct = self._model_pull_pct
                     dl_txt = (
-                        f"⏳ {pull_state['pct']}%"
-                        if (is_downloading and pull_state["pct"] is not None)
+                        f"⏳ {dl_pct}%"
+                        if (is_downloading and dl_pct is not None)
                         else ("⏳ ..." if is_downloading else "Descargar")
                     )
                     cbtn = self._make_primary_btn(top, dl_txt, lambda t=it.tag: _start_pull(t), padx=9, pady=2)
@@ -4073,6 +4214,7 @@ class JarvisChatWindow:
         vram_var.trace_add("write", _schedule_render)
         search_var.trace_add("write", _schedule_render)
         _render_catalog()
+        _sync_pull_ui(False)
         _sync_installed_now()
 
     def _open_voice_clone_dialog(self) -> None:
@@ -9999,6 +10141,8 @@ class JarvisChatWindow:
                 return
             except Exception:
                 pass
+        if self._model_pull_cancel_ev is not None:
+            self._model_pull_cancel_ev.set()
         if self._studio_log_handler is not None:
             try:
                 logging.getLogger().removeHandler(self._studio_log_handler)

@@ -182,6 +182,8 @@ class StudioController:
         self._audio_stop = threading.Event()
         self._last_state_key = ""
         self._chat_history: list[dict[str, Any]] = []
+        self._pull_cancel_ev: Optional[threading.Event] = None
+        self._pull_active_tag: str = ""
         self._start_state_audio_pump()
 
     def _start_state_audio_pump(self) -> None:
@@ -1015,16 +1017,56 @@ class StudioController:
             tag = str(params.get("tag") or "").strip()
             if not tag:
                 return {"ok": False, "error": "Tag vacío."}
+            if self._pull_active_tag:
+                return {"ok": False, "error": f"Ya se está descargando '{self._pull_active_tag}'."}
+            cancel_ev = threading.Event()
+            self._pull_cancel_ev = cancel_ev
+            self._pull_active_tag = tag
+
             def _pull() -> None:
                 self.log_console(f"Descargando modelo Ollama: {tag}...", "info")
-                from jarvis.core.win_hidden import hidden_subprocess_kwargs
 
-                proc = subprocess.run(["ollama", "pull", tag], capture_output=True, text=True, **hidden_subprocess_kwargs())
-                ok = proc.returncode == 0
-                self.log_console(f"Modelo {tag} listo ✓" if ok else f"Error descargando {tag}: {proc.stderr}", "ok" if ok else "err")
-                self.hub.publish("models_changed", {"models": self.app.llm.list_models()})
-            threading.Thread(target=_pull, daemon=True).start()
-            return {"ok": True}
+                def _cb(msg: str, pct: Optional[int]) -> None:
+                    self.hub.publish(
+                        "pull_progress",
+                        {"tag": tag, "msg": msg, "pct": pct, "done": False, "ok": False, "cancelled": False},
+                    )
+
+                try:
+                    ok = bool(self.app.llm.pull_model(tag, progress_cb=_cb, cancel_event=cancel_ev))
+                    cancelled = cancel_ev.is_set()
+                    if cancelled:
+                        self.log_console(f"Descarga de {tag} cancelada.", "warn")
+                    elif ok:
+                        self.log_console(f"Modelo {tag} listo ✓", "ok")
+                    else:
+                        self.log_console(f"Error descargando {tag}.", "err")
+                    self.hub.publish(
+                        "pull_progress",
+                        {
+                            "tag": tag,
+                            "msg": "Cancelada" if cancelled else ("Listo" if ok else "Error"),
+                            "pct": 100 if (ok and not cancelled) else 0,
+                            "done": True,
+                            "ok": ok and not cancelled,
+                            "cancelled": cancelled,
+                        },
+                    )
+                finally:
+                    self._pull_active_tag = ""
+                    self._pull_cancel_ev = None
+                    self.hub.publish("models_changed", {"models": self.app.llm.list_models()})
+
+            threading.Thread(target=_pull, name=f"StudioPull-{tag}", daemon=True).start()
+            return {"ok": True, "tag": tag}
+
+        if action == "cancel_pull_model":
+            ev = self._pull_cancel_ev
+            tag = self._pull_active_tag
+            if ev is not None and tag:
+                ev.set()
+                return {"ok": True, "cancelled": True, "tag": tag}
+            return {"ok": True, "cancelled": False, "tag": ""}
 
         if action == "delete_model":
             tag = str(params.get("tag") or "").strip()
