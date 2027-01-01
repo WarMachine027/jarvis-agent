@@ -109,6 +109,12 @@ También puedes iniciar el **Servidor API local compatible con OpenAI** (estrict
   - **Observadores en segundo plano (`watch_until_done`, `list_watchers`, `cancel_watcher`):** avisan por voz serializada cuando termina un proceso, una descarga o cambia una ventana.
   - **MCP v2 + Descubrimiento completo (`mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_reload_servers`):** reconexión automática ante sesiones cerradas y limpieza de herramientas antiguas.
   - **Seguridad proactiva (`proactive_context`), `release_all_vram()` (Ollama + RVC + TTS + STT) y clasificación clara de errores LLM (`classify_llm_error`).**
+  - **Arquitectura de Voz en Tiempo Real 2027 (inspirada en `huggingface/speech-to-speech`, 0 dependencias extra, 0 MB VRAM):**
+    - **Silero VAD v6 ONNX en streaming (`jarvis/voice/vad.py`):** reutiliza el modelo incluido en `faster-whisper` (~1 ms/ventana) para filtrar ventiladores/clics y cerrar órdenes cortas con fin de turno inteligente.
+    - **Interrupción por voz Barge-in (`jarvis/voice/barge_in.py`):** te permite hablar encima mientras el asistente responde con protección contra falsas interrupciones (380 ms sostenidos + guardia adaptativa contra eco de altavoces) y captura de *pre-roll*.
+    - **Nivelador RMS de sonoridad TTS (`jarvis/voice/leveler.py`):** unifica el volumen entre RVC v2, Kokoro, Piper y Edge a `-16 dBFS` con limitador soft-knee `-1 dBFS`.
+    - **Perfilador de latencia por turno (`jarvis/voice/turn_latency.py`):** mide `stt`, `llm_ttft`, `llm_first_tts`, `tts_ttfa` y `e2e` en cada turno.
+    - **API WebSocket OpenAI Realtime local (`ws://127.0.0.1:8765/v1/realtime`, `jarvis/core/realtime_ws.py`):** RFC 6455 en biblioteca estándar compatible con clientes de la Realtime API de OpenAI (`session.update`, `input_audio_buffer.*`, `response.create/cancel`, streaming de texto + audio PCM16 y metadatos de latencia).
   - **Vinculación criptográfica de teléfono + HUD Móvil Web (`/hud`):** clave de 256 bits por puerto (`data/phone_pair_<puerto>.key`) y revocación en 1 clic.
   - **Lectura Multi-Monitor (`monitor=1, 2, 0`):** capturas y OCR nativo de Windows 11 sobre tu segundo o tercer monitor (*«¿qué hay en mi segundo monitor?»*).
   - **Intérprete Python Científico Aislado (`run_python_sandbox`), Parcheo Verificado de Código (`apply_code_patch`) y Control Multimedia Universal WinRT GSMTC (`universal_media_control`):** consulta qué canción/video suena y controla YouTube Music, Spotify, Edge o VLC.

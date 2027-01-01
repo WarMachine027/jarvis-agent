@@ -364,6 +364,7 @@ class LocalTTS:
         self._donor_piper_cache: dict[str, object] = {}
         self._xtts_model = None
         self.last_fallback_reason: Optional[str] = None
+        self.on_first_audio_cb: Optional[Any] = None
         self._lock = threading.Lock()
         self._stop_flag = threading.Event()
 
@@ -386,6 +387,14 @@ class LocalTTS:
             ckey = infer_active_character_key(voice_hint)
             if ckey:
                 out = apply_character_mastering(out, sr, ckey, rvc_native=rvc_native)
+        if getattr(self.config, "auto_level_loudness", True):
+            try:
+                from jarvis.voice.leveler import level_speech_f32
+
+                target_db = float(getattr(self.config, "target_loudness_dbfs", -16.0))
+                out = level_speech_f32(out, sr, target_dbfs=target_db)
+            except Exception as exc:
+                logger.debug("Nivelador RMS omitido: %s", exc)
         out = np.clip(out * float(self.config.volume), -1.0, 1.0)
         return (out * 32767.0).astype(np.int16)
 
@@ -797,6 +806,12 @@ class LocalTTS:
                 if self._stop_flag.is_set():
                     return
                 AUDIO_BUS.schedule_playback_envelope(padded, sr, source="tts")
+                cb_first = self.on_first_audio_cb
+                if cb_first is not None:
+                    try:
+                        cb_first()
+                    except Exception:
+                        pass
                 try:
                     sd.play(padded, samplerate=sr, device=self.output_device, blocking=True)
                 finally:

@@ -246,6 +246,18 @@ class AudioReactiveBus:
             self._live_source = src_id
         self._write_shm(now, r, src_id, b)
 
+    def current_playback_rms(self) -> float:
+        """Retorna el RMS instantáneo normalizado [0.0..1.0] del audio en reproducción (TTS/chime/heartbeat), o 0.0 si está en silencio."""
+        now = time.time()
+        with self._lock:
+            if self._sched_rms is not None and self._sched_source in (SOURCE_TTS, SOURCE_CHIME, SOURCE_HEARTBEAT):
+                idx = int((now - self._sched_start) * self._sched_fps)
+                if 0 <= idx < len(self._sched_rms):
+                    return float(self._sched_rms[idx])
+            if (now - self._live_ts) < 0.22 and self._live_source in (SOURCE_TTS, SOURCE_CHIME, SOURCE_HEARTBEAT):
+                return float(self._live_rms)
+        return 0.0
+
     def sample_now(self) -> tuple[float, np.ndarray, str]:
         """Devuelve `(rms_suavizado, bandas_24_suavizadas, fuente)` para el frame actual de animación."""
         now = time.time()

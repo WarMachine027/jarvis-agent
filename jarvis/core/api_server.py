@@ -197,6 +197,8 @@ class LocalOpenAIAPIServer:
                 if path == "/health":
                     if self._client_ip() not in ("127.0.0.1", "::1", "::ffff:127.0.0.1") and not self._check_auth():
                         return
+                    from jarvis.voice.turn_latency import TURN_LATENCY_STATS
+
                     self._send_json(
                         200,
                         {
@@ -205,9 +207,19 @@ class LocalOpenAIAPIServer:
                             "model": parent.app.config.llm.model,
                             "engine_mode": getattr(getattr(parent.app.config, "engine", None), "mode", "local"),
                             "phone_link_enabled": parent.phone_link_enabled,
+                            "realtime_ws": f"ws://{parent.host}:{parent.port}/v1/realtime",
+                            "turn_latency": TURN_LATENCY_STATS.summary(),
                             "telemetry": get_telemetry_summary(),
                         },
                     )
+                    return
+                if path == "/v1/realtime" and (self.headers.get("Upgrade") or "").strip().lower() == "websocket":
+                    if not self._check_auth():
+                        return
+                    from jarvis.core.realtime_ws import handle_realtime_websocket
+
+                    handle_realtime_websocket(self, parent.app)
+                    self.close_connection = True
                     return
                 if not self._check_auth():
                     return

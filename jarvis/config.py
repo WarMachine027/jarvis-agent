@@ -52,6 +52,11 @@ class WakeWordConfig(BaseModel):
     heartbeat_volume: float = 0.65
     continuous_followup: bool = True
     followup_window_sec: float = 5.0
+    use_silero_vad: bool = True
+    barge_in_enabled: bool = True
+    barge_in_threshold: float = 0.72
+    barge_in_min_speech_ms: int = 380
+    barge_in_bleed_ratio: float = 1.65
 
 
 class STTConfig(BaseModel):
@@ -89,6 +94,8 @@ class TTSConfig(BaseModel):
     online_timeout_sec: float = 30.0
     length_scale: float = 0.96
     volume: float = 1.0
+    auto_level_loudness: bool = True
+    target_loudness_dbfs: float = -16.0
 
 
 class SpeakerIDConfig(BaseModel):

@@ -255,10 +255,17 @@ def record_command(
     max_duration_sec: float = 18.0,
     initial_wait_sec: float = 6.0,
     stop_event: Optional[threading.Event] = None,
+    use_silero_vad: bool = True,
+    initial_audio: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """Graba un comando de voz desde el micrófono hasta detectar silencio sostenido.
 
-    Retorna un array numpy int16 mono a 16 kHz.
+    Usa Silero VAD v6 ONNX (de `faster-whisper`) cuando está disponible para filtrar
+    ruidos/ventiladores/clics y detectar fin de turno inteligente. Si se pasa
+    `initial_audio` (ej. desde una interrupción barge-in), continúa la grabación sin
+    perder las primeras palabras.
+
+    Retorna un array numpy int16 mono a `sample_rate`.
     """
     frame_ms = 80
     frame_samples = int(sample_rate * frame_ms / 1000)
@@ -270,16 +277,33 @@ def record_command(
         # No ejecutar FFT ni IPC de SharedMemory dentro del hilo RT de PortAudio
         audio_q.put(indata[:, 0].copy())
 
+    vad_stream = None
+    if use_silero_vad:
+        try:
+            from jarvis.voice.vad import SileroVADStream
+
+            cand = SileroVADStream()
+            if cand.available:
+                vad_stream = cand
+        except Exception:
+            vad_stream = None
+
     collected: list[np.ndarray] = []
     pre_roll: list[np.ndarray] = []
     pre_roll_max = 6  # ~480 ms previos al inicio de la voz para no cortar la primera sílaba
 
     speech_started = False
     speech_frames_count = 0
+    if initial_audio is not None and np.asarray(initial_audio).size > 0:
+        seed = np.asarray(initial_audio, dtype=np.int16).reshape(-1)
+        collected.append(seed)
+        speech_started = True
+        speech_frames_count = max(1, seed.size // max(1, frame_samples))
+
     silence_frames = 0
     silence_frames_needed = max(1, int(silence_duration_sec * 1000 / frame_ms))
-    # Fin temprano inteligente estilo OpenUltron: frases cortas y claras terminan antes sin superar silence_frames_needed
-    fast_end_frames = min(silence_frames_needed, max(10, int(1050 / frame_ms)))
+    # Fin temprano inteligente estilo OpenUltron / Smart Turn: órdenes cortas y claras terminan antes
+    fast_end_frames = min(silence_frames_needed, max(10, int(950 / frame_ms)))
     start_time = time.monotonic()
 
     with sd.InputStream(
@@ -307,20 +331,32 @@ def record_command(
 
             AUDIO_BUS.feed_live_chunk(frame, sample_rate, source="mic")
             rms = compute_rms(frame)
+            if vad_stream is not None:
+                vad_prob = vad_stream.process_pcm16(frame, sample_rate=sample_rate)
+            else:
+                vad_prob = -1.0
+
+            if vad_prob >= 0.0:
+                is_voice_start = (vad_prob >= 0.48 and rms >= rms_threshold * 0.45) or (rms >= rms_threshold * 1.85)
+                is_voice_cont = (vad_prob >= 0.35 and rms >= rms_threshold * 0.35) or (rms >= rms_threshold * 0.90)
+            else:
+                is_voice_start = rms >= rms_threshold
+                is_voice_cont = rms >= rms_threshold * 0.85
+
             if not speech_started:
                 pre_roll.append(frame)
                 if len(pre_roll) > pre_roll_max:
                     pre_roll.pop(0)
-                if rms >= rms_threshold:
+                if is_voice_start:
                     speech_started = True
                     speech_frames_count = 1
                     collected.extend(pre_roll)
                     silence_frames = 0
             else:
                 collected.append(frame)
-                if rms < rms_threshold * 0.85:
+                if not is_voice_cont:
                     silence_frames += 1
-                    effective_needed = fast_end_frames if 4 <= speech_frames_count <= 32 else silence_frames_needed
+                    effective_needed = fast_end_frames if 5 <= speech_frames_count <= 28 else silence_frames_needed
                     if silence_frames >= effective_needed:
                         break
                 else:

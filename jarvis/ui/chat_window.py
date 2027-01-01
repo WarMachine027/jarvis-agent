@@ -2659,6 +2659,36 @@ class JarvisChatWindow:
             "Cuando el asistente termina su respuesta por voz haciéndote una pregunta ('?'), mantiene el micrófono atento 5 s para tu respuesta sin obligarte a repetir la wake word.",
             command=self._save_voice_toggles_quick,
             bg=BG_SURFACE,
+        ).pack(fill=tk.X, anchor="w", pady=(0, 3))
+
+        self.auto_level_var = tk.BooleanVar(value=bool(getattr(self.app.config.voice.tts, "auto_level_loudness", True)))
+        self._make_toggle_with_info(
+            c_tts,
+            "Nivelador automático de volumen (-16 dBFS)",
+            self.auto_level_var,
+            "Mantiene la misma sonoridad entre RVC, Kokoro, Piper y Edge con limitador suave (-1 dBFS) para evitar frases muy bajas o picos fuertes.",
+            command=self._save_voice_toggles_quick,
+            bg=BG_SURFACE,
+        ).pack(fill=tk.X, anchor="w", pady=(0, 3))
+
+        self.silero_vad_var = tk.BooleanVar(value=bool(getattr(self.app.config.voice.wake_word, "use_silero_vad", True)))
+        self._make_toggle_with_info(
+            c_tts,
+            "VAD neural Silero ONNX (filtro ruido/TV)",
+            self.silero_vad_var,
+            "Usa Silero VAD v6 (ya incluido en faster-whisper, 0 MB extra) para filtrar ventiladores/teclado y cerrar órdenes cortas más rápido.",
+            command=self._save_voice_toggles_quick,
+            bg=BG_SURFACE,
+        ).pack(fill=tk.X, anchor="w", pady=(0, 3))
+
+        self.barge_in_var = tk.BooleanVar(value=bool(getattr(self.app.config.voice.wake_word, "barge_in_enabled", True)))
+        self._make_toggle_with_info(
+            c_tts,
+            "Interrumpir al asistente con mi voz (Barge-in)",
+            self.barge_in_var,
+            "Si empiezas a hablar mientras el asistente responde, se silencia al instante y escucha tu nueva orden. Incluye protección contra falsas interrupciones (380 ms + guardia de eco).",
+            command=self._save_voice_toggles_quick,
+            bg=BG_SURFACE,
         ).pack(fill=tk.X, anchor="w", pady=(0, 6))
 
         self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X, pady=(0, 3))
@@ -9505,13 +9535,19 @@ class JarvisChatWindow:
 
     def _save_voice_toggles_quick(self) -> None:
         self.app.config.voice.tts.character_fx = bool(self.char_fx_var.get())
+        self.app.config.voice.tts.auto_level_loudness = bool(self.auto_level_var.get())
         self.app.config.voice.wake_word.continuous_followup = bool(self.cont_follow_var.get())
+        self.app.config.voice.wake_word.use_silero_vad = bool(self.silero_vad_var.get())
+        self.app.config.voice.wake_word.barge_in_enabled = bool(self.barge_in_var.get())
         if self.app.tts is not None:
             self.app.tts.config = self.app.config.voice.tts
         save_config(self.app.config, self.config_path)
         self._log_console(
-            f"✓ Ajustes de voz guardados: masterización_personaje={self.app.config.voice.tts.character_fx} | "
-            f"conversación_continua={self.app.config.voice.wake_word.continuous_followup}",
+            f"✓ Ajustes de voz guardados: fx={self.app.config.voice.tts.character_fx} | "
+            f"leveler={self.app.config.voice.tts.auto_level_loudness} | "
+            f"silero_vad={self.app.config.voice.wake_word.use_silero_vad} | "
+            f"barge_in={self.app.config.voice.wake_word.barge_in_enabled} | "
+            f"continua={self.app.config.voice.wake_word.continuous_followup}",
             "ok",
         )
 
@@ -9754,7 +9790,10 @@ class JarvisChatWindow:
             v.tts.kokoro_speed = float(self.kokoro_speed_var.get())
             v.tts.volume = float(self.tts_vol_var.get())
             v.tts.character_fx = bool(self.char_fx_var.get())
+            v.tts.auto_level_loudness = bool(self.auto_level_var.get())
             v.wake_word.continuous_followup = bool(self.cont_follow_var.get())
+            v.wake_word.use_silero_vad = bool(self.silero_vad_var.get())
+            v.wake_word.barge_in_enabled = bool(self.barge_in_var.get())
 
             mic_sel = self.mic_combo_var.get()
             v.input_device = None if not mic_sel or mic_sel.startswith("Predeterminado") else int(mic_sel.split("]", 1)[0].lstrip("["))

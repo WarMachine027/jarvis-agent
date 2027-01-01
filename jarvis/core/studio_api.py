@@ -523,6 +523,7 @@ class StudioController:
             "gems": self._list_gems(),
             "autostart": is_autostart_enabled(),
             "telemetry": get_telemetry_summary(),
+            "turn_latency": __import__("jarvis.voice.turn_latency", fromlist=["TURN_LATENCY_STATS"]).TURN_LATENCY_STATS.summary(),
             "help_categories": list(QA_CATEGORIES),
             "help_qa": help_qa,
             "chat_history": self._chat_history[-100:],

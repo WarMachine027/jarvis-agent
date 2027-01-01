@@ -696,6 +696,19 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         action_key="tab_sys",
         action_label="Ajustar Atajos y Sistema →",
     ),
+    QAEntry(
+        category="Voz y Clonación",
+        question="¿Cómo funcionan Silero VAD, Barge-in (interrumpir por voz), el Nivelador RMS y la API Realtime WebSocket?",
+        answer=(
+            "Inspirados en `huggingface/speech-to-speech`, funcionan 100% local con 0 dependencias extra y 0 MB de VRAM:\n"
+            "• **Silero VAD v6 ONNX**: reutiliza el modelo incluido en `faster-whisper` (~1 ms/ventana) para ignorar ventiladores/clics y cerrar órdenes cortas más rápido.\n"
+            "• **Barge-in (interrupción por voz)**: si hablas mientras el asistente responde, se calla al instante y captura tu nueva orden sin perder las primeras sílabas. Exige 380 ms de voz sostenida y adapta el umbral según el volumen de salida para que los altavoces o una tos no lo corten.\n"
+            "• **Nivelador RMS (-16 dBFS)**: iguala el volumen entre RVC v2, Kokoro, Piper y Edge con limitador suave (-1 dBFS).\n"
+            "• **API OpenAI Realtime local (`ws://127.0.0.1:8765/v1/realtime`)**: permite conectar clientes compatibles con la Realtime API de OpenAI directamente a tu PC con métricas de latencia por turno (`stt`, `llm_ttft`, `tts_ttfa`, `e2e`)."
+        ),
+        action_key="tab_voice",
+        action_label="Abrir ajustes de Voz →",
+    ),
 )
 
 QA_CATEGORIES: tuple[str, ...] = (

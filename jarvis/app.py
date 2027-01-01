@@ -740,65 +740,111 @@ class JarvisApplication:
                     self.tts.speak(f"{assistant_name} listo. Di mi nombre cuando me necesites.")
 
                 consec_errs = 0
+                pending_barge_in_audio: Optional[np.ndarray] = None
                 while not self.state.should_stop:
                     try:
                         self._maybe_reload_live_config()
                         chime_vol = self.config.voice.wake_word.chime_volume
                         assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
-                        if not self.state.is_paused:
-                            self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
+                        use_silero = bool(getattr(self.config.voice.wake_word, "use_silero_vad", True))
+                        from jarvis.voice.turn_latency import TURN_LATENCY_STATS, TurnLatencyTracker
 
-                        event = self.wake.wait_for_wake()
-                        self._maybe_reload_live_config()
-                        assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
-                        if self.state.should_stop or not event.triggered:
-                            break
+                        tracker = TurnLatencyTracker(source="voice")
+                        tracker.mark_turn_start()
 
-                        command_text = event.inline_command.strip()
-
-                        if not command_text:
-                            self.state.set_state(AgentState.RECORDING, "Escuchando tu instrucción...")
-                            if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
-                                play_chime("wake", output_device=self.config.voice.output_device, volume=chime_vol)
-                                time.sleep(0.08)
-
+                        if pending_barge_in_audio is not None and pending_barge_in_audio.size > 0:
+                            seed_audio = pending_barge_in_audio
+                            pending_barge_in_audio = None
+                            logger.info("Turno inmediato por interrupción Barge-in (%d muestras).", seed_audio.size)
+                            self.state.set_state(AgentState.RECORDING, "Escuchando tu interrupción...")
                             audio = record_command(
                                 sample_rate=self.config.voice.sample_rate,
                                 input_device=self.config.voice.input_device,
                                 rms_threshold=self.wake.current_rms_threshold,
                                 silence_duration_sec=self.config.voice.wake_word.silence_duration_sec,
                                 max_duration_sec=self.config.voice.wake_word.max_command_sec,
-                                initial_wait_sec=6.0,
+                                initial_wait_sec=4.0,
                                 stop_event=self.state.stop_event,
+                                use_silero_vad=use_silero,
+                                initial_audio=seed_audio,
                             )
+                            tracker.mark_speech_end()
                             if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                                 play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
-
                             if audio.size == 0 or self.state.is_paused:
-                                if self.state.is_paused:
-                                    logger.info("Escucha pausada: comando descartado.")
-                                else:
-                                    logger.info("No se detectó comando tras wake word.")
                                 consec_errs = 0
                                 continue
-
                             sp_cfg = getattr(self.config.voice, "speaker_id", None)
-                            if sp_cfg and sp_cfg.enabled and event.source != "manual":
-                                cmd_eff = max(0.55, float(sp_cfg.threshold) - 0.12)
+                            if sp_cfg and sp_cfg.enabled:
                                 ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
                                 if not ok_spk:
-                                    logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
-                                    if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
-                                        play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
+                                    logger.info("Barge-in ignorado por Voice ID (similitud %.3f < %.2f)", sim, sp_cfg.threshold)
                                     consec_errs = 0
                                     continue
-                                logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
-
                             self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
+                            tracker.mark_stt_start()
                             command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
+                            tracker.mark_stt_end()
                         else:
-                            if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
-                                play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
+                            if not self.state.is_paused:
+                                self.state.set_state(AgentState.LISTENING, f"Esperando '{assistant_name}'...")
+
+                            event = self.wake.wait_for_wake()
+                            self._maybe_reload_live_config()
+                            assistant_name = (getattr(getattr(self.config, "identity", None), "name", "") or "Jarvis").strip()
+                            if self.state.should_stop or not event.triggered:
+                                break
+
+                            command_text = event.inline_command.strip()
+
+                            if not command_text:
+                                self.state.set_state(AgentState.RECORDING, "Escuchando tu instrucción...")
+                                if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                    play_chime("wake", output_device=self.config.voice.output_device, volume=chime_vol)
+                                    time.sleep(0.08)
+
+                                audio = record_command(
+                                    sample_rate=self.config.voice.sample_rate,
+                                    input_device=self.config.voice.input_device,
+                                    rms_threshold=self.wake.current_rms_threshold,
+                                    silence_duration_sec=self.config.voice.wake_word.silence_duration_sec,
+                                    max_duration_sec=self.config.voice.wake_word.max_command_sec,
+                                    initial_wait_sec=6.0,
+                                    stop_event=self.state.stop_event,
+                                    use_silero_vad=use_silero,
+                                )
+                                tracker.mark_speech_end()
+                                if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                    play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
+
+                                if audio.size == 0 or self.state.is_paused:
+                                    if self.state.is_paused:
+                                        logger.info("Escucha pausada: comando descartado.")
+                                    else:
+                                        logger.info("No se detectó comando tras wake word.")
+                                    consec_errs = 0
+                                    continue
+
+                                sp_cfg = getattr(self.config.voice, "speaker_id", None)
+                                if sp_cfg and sp_cfg.enabled and event.source != "manual":
+                                    cmd_eff = max(0.55, float(sp_cfg.threshold) - 0.12)
+                                    ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
+                                    if not ok_spk:
+                                        logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
+                                        if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                            play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
+                                        consec_errs = 0
+                                        continue
+                                    logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
+
+                                self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
+                                tracker.mark_stt_start()
+                                command_text = self.stt.transcribe_pcm(audio, sample_rate=self.config.voice.sample_rate)
+                                tracker.mark_stt_end()
+                            else:
+                                tracker.mark_speech_end()
+                                if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
+                                    play_chime("done", output_device=self.config.voice.output_device, volume=chime_vol)
 
                         if not command_text or len(command_text.strip()) < 2 or self.state.is_paused:
                             if not self.state.is_paused:
@@ -813,55 +859,121 @@ class JarvisApplication:
                         logger.info("Usuario dijo: %s", command_text)
                         self._emit_voice_transcript("user", command_text)
                         stream_speaker = None
+                        barge_in = None
                         can_stream_tts = (
                             not getattr(self.config.ui, "silent_mode", False)
                             and self.tts is not None
-                            and self.tts.config.engine in ("piper", "kokoro", "sapi")
+                            and self.tts.config.engine in ("piper", "kokoro", "sapi", "rvc")
                         )
                         if can_stream_tts:
                             from jarvis.voice.tts import StreamingSentenceSpeaker
 
+                            def _on_stream_start() -> None:
+                                tracker.mark_tts_start()
+                                self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
+
                             stream_speaker = StreamingSentenceSpeaker(
                                 self.tts,
-                                on_spoken_chunk=lambda ch: self.echo_filter.remember_said(ch),
-                                on_speaking_start=lambda: self.state.set_state(AgentState.SPEAKING, "Respondiendo..."),
+                                on_spoken_chunk=lambda ch: (tracker.mark_llm_first_tts(), self.echo_filter.remember_said(ch)),
+                                on_speaking_start=_on_stream_start,
                                 is_cancelled=lambda: (
                                     self.agent.cancel_event.is_set()
                                     or self.state.is_paused
                                     or self.state.should_stop
                                 ),
                             )
-                        try:
-                            reply = self.agent.run(
-                                command_text,
-                                on_event=stream_speaker.on_event if stream_speaker is not None else None,
+
+                        def _barge_in_abort() -> None:
+                            logger.info("⚡ Interrupción por voz (Barge-in) detectada: silenciando respuesta.")
+                            if stream_speaker is not None:
+                                stream_speaker.abort()
+                            if self.tts is not None:
+                                self.tts.stop()
+                            self.agent.cancel()
+
+                        if (
+                            getattr(self.config.voice.wake_word, "barge_in_enabled", True)
+                            and not getattr(self.config.ui, "silent_mode", False)
+                            and not self.state.is_paused
+                        ):
+                            from jarvis.voice.barge_in import VoiceBargeInMonitor
+
+                            barge_in = VoiceBargeInMonitor(
+                                sample_rate=self.config.voice.sample_rate,
+                                input_device=self.config.voice.input_device,
+                                noise_floor=self.wake.current_rms_threshold if self.wake else float(self.config.voice.wake_word.min_rms_threshold),
+                                speech_threshold=float(getattr(self.config.voice.wake_word, "barge_in_threshold", 0.72)),
+                                min_speech_ms=int(getattr(self.config.voice.wake_word, "barge_in_min_speech_ms", 380)),
+                                bleed_ratio=float(getattr(self.config.voice.wake_word, "barge_in_bleed_ratio", 1.65)),
+                                on_interrupt=_barge_in_abort,
                             )
+
+                        def _tracked_on_event(kind: str, payload: dict) -> None:
+                            if kind == "token" and payload.get("text"):
+                                tracker.mark_llm_first_token()
+                            elif kind == "tool_call":
+                                tracker.llm_rounds += 1
+                            if stream_speaker is not None:
+                                stream_speaker.on_event(kind, payload)
+
+                        self.tts.on_first_audio_cb = tracker.mark_tts_first_audio
+                        try:
+                            tracker.mark_llm_start()
+                            reply = self.agent.run(command_text, on_event=_tracked_on_event)
+                            tracker.mark_llm_end()
                         finally:
                             self.pilot_monitor.end_desktop_run()
                         if self.agent.cancel_event.is_set() or self.state.is_paused or self.state.should_stop:
                             if stream_speaker is not None:
                                 stream_speaker.abort()
+                            if barge_in is not None:
+                                barge_in.stop()
+                                if barge_in.triggered and barge_in.captured_audio.size > 0:
+                                    pending_barge_in_audio = barge_in.captured_audio
+                            self.tts.on_first_audio_cb = None
+                            tracker.mark_turn_end(status="cancelled")
+                            TURN_LATENCY_STATS.record(tracker)
+                            logger.info("%s", tracker.format_log_line())
                             logger.info("Respuesta descartada porque el usuario canceló o pausó la escucha.")
                             consec_errs = 0
                             continue
                         logger.info("%s responde: %s", assistant_name, reply)
-                        if reply:
-                            self._emit_voice_transcript("bot", reply)
-                            self.echo_filter.remember_said(reply)
-                            self._maybe_reload_live_config()
-                            already_spoken = (
-                                stream_speaker.finish(reply) if stream_speaker is not None else False
-                            )
-                            if (
-                                not already_spoken
-                                and not getattr(self.config.ui, "silent_mode", False)
-                                and not self.agent.cancel_event.is_set()
-                                and not self.state.is_paused
-                            ):
-                                self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
-                                self.tts.speak(reply)
-                        elif stream_speaker is not None:
-                            stream_speaker.abort()
+                        try:
+                            if reply:
+                                self._emit_voice_transcript("bot", reply)
+                                self.echo_filter.remember_said(reply)
+                                self._maybe_reload_live_config()
+                                if barge_in is not None and not getattr(self.config.ui, "silent_mode", False):
+                                    barge_in.start()
+                                already_spoken = (
+                                    stream_speaker.finish(reply) if stream_speaker is not None else False
+                                )
+                                if (
+                                    not already_spoken
+                                    and not getattr(self.config.ui, "silent_mode", False)
+                                    and not self.agent.cancel_event.is_set()
+                                    and not self.state.is_paused
+                                    and not (barge_in is not None and barge_in.triggered)
+                                ):
+                                    tracker.mark_tts_start()
+                                    self.state.set_state(AgentState.SPEAKING, "Respondiendo...")
+                                    self.tts.speak(reply)
+                            elif stream_speaker is not None:
+                                stream_speaker.abort()
+                        finally:
+                            self.tts.on_first_audio_cb = None
+                            if barge_in is not None:
+                                barge_in.stop()
+
+                        interrupted = barge_in is not None and barge_in.triggered
+                        tracker.mark_turn_end(status="interrupted" if interrupted else "completed")
+                        TURN_LATENCY_STATS.record(tracker)
+                        logger.info("%s", tracker.format_log_line())
+
+                        if interrupted and barge_in is not None and barge_in.captured_audio.size > 0:
+                            pending_barge_in_audio = barge_in.captured_audio
+                            consec_errs = 0
+                            continue
 
                         if self._pending_vram_unload:
                             self._pending_vram_unload = False
