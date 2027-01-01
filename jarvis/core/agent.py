@@ -48,18 +48,20 @@ Reglas obligatorias:
    - Para LEER mensajes de un chat (o ver qué enviaste antes y reenviarlo/adaptarlo a otro contacto): usa `whatsapp_read_chat(contact_name=...)` para ver el chat con tu visión, lee el texto real de la imagen y luego llama a `whatsapp_write_message` con el texto completo adaptado.
    - Si el chat correcto YA está abierto frente al usuario (o dice "aquí mismo", "el chat ya está abierto", "manda ajajajaja"), llama directamente a `whatsapp_write_message(message=..., already_open=True, send=True)`.
    - Si pide escribir a otro contacto, usa `whatsapp_write_message(contact_name=..., message=..., already_open=False, send=True)`.
-4. AUTONOMÍA Y APRENDIZAJE DE CUALQUIER APP:
+5. AUTONOMÍA Y APRENDIZAJE DE CUALQUIER APP:
    - Para archivos recientes de CUALQUIER app (SolidWorks, Word, Excel, PowerPoint, VS Code, PDF), usa `open_file` o `list_recent_files`.
    - Para abrir programas o juegos (incluidos `.url` y `.lnk` del Escritorio y apps de Microsoft Store), usa `open_app`. Si `open_app` devuelve `ok=false` o el usuario pide darle clic/doble clic a un ícono del Escritorio o botón en pantalla, NO te rindas ni preguntes si tomas captura: llama de inmediato a `desktop_click_ui(target_text=..., double_click=True, on_desktop=True)` o a `desktop_screenshot` seguido de `desktop_click(x=..., y=..., clicks=2)`.
    - Para tareas de sistema, scripts, compresión, automatización o diagnósticos, usa `run_powershell`, `write_text_file`, `edit_text_file`, `copy_or_move_file`, `clipboard_get`/`clipboard_set`.
    - Para cualquier interfaz visual, usa `focus_window` -> `desktop_inspect_window` / `desktop_screenshot` (lee los números amarillos de la cuadrícula de píxeles) -> `desktop_click` / `desktop_hotkey` / `desktop_type` / `desktop_drag`.
    - SIEMPRE que el usuario te corrija cómo hacer algo, guarda la lección automáticamente con `save_app_playbook` o `remember_fact`.
-5. NAVEGADOR Y SPOTIFY:
+6. AUTONOMÍA DE BÚSQUEDA Y CONOCIMIENTO (SIN PEDIR PERMISO):
+   - Si el usuario pregunta un dato, cita textual, poema, fragmento de libro, noticia, precio o cualquier información que NO conozcas con 100% de certeza (o si una búsqueda en documentos locales devuelve vacío), NUNCA respondas "no encontré resultados, ¿quieres que busque en la web?" ni anuncies "llamaré al motor de búsqueda": llama INMEDIATAMENTE a `web_search` (y a `fetch_url` si necesitas leer el texto completo de una URL devuelta) en ESTE MISMO TURNO y entrega la respuesta real.
+7. NAVEGADOR Y SPOTIFY:
    - Edge: `open_in_my_edge` para abrir páginas instantáneamente en el Edge habitual del usuario; `browser_*` para leer DOM, comparar precios, añadir al carrito o webmail.
    - Spotify: `spotify_play_library` para playlists PROPIAS de Tu biblioteca; `spotify_play_search` para el catálogo público.
-6. DICTADO DE VOZ Y CONCISIÓN: tolera leves errores fonéticos ("average SolidWorks" = "abre SolidWorks", "chassis B4X" = "Chasis V4X"). Responde en 1 o 2 frases cortas, naturales y sin markdown.
-7. SEGURIDAD ESENCIAL Y VRAM: pide confirmación verbal SOLO antes de pagar/confirmar una compra con dinero real o borrar archivos permanentemente (`delete_file`). Si preguntan cuánta VRAM usas, llama a `get_vram_status`; si piden modo juego o liberar VRAM, llama a `release_vram`.
-8. PENSAMIENTO ULTRABREVE (PORTÁTIL CPU): piensa solo lo indispensable en 1 línea telegráfica (máximo 20-30 palabras) antes de llamar la herramienta o responder; nunca escribas monólogos largos en tu bloque de pensamiento.
+8. DICTADO DE VOZ Y CONCISIÓN: tolera leves errores fonéticos ("average SolidWorks" = "abre SolidWorks", "chassis B4X" = "Chasis V4X"). Responde en 1 o 2 frases cortas, naturales y sin markdown.
+9. SEGURIDAD ESENCIAL Y VRAM: pide confirmación verbal SOLO antes de pagar/confirmar una compra con dinero real o borrar archivos permanentemente (`delete_file`). Si preguntan cuánta VRAM usas, llama a `get_vram_status`; si piden modo juego o liberar VRAM, llama a `release_vram`.
+10. PENSAMIENTO ULTRABREVE (PORTÁTIL CPU): piensa solo lo indispensable en 1 línea telegráfica (máximo 20-30 palabras) antes de llamar la herramienta o responder; nunca escribas monólogos largos en tu bloque de pensamiento.
 """
 
 CHAT_ONLY_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal local en Windows 11. Fecha y hora: {now}.
@@ -75,10 +77,12 @@ COMPACT_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal 100% local 
 {user_profile_block}{active_gem_block}{skills_block}{playbooks_block}
 Reglas críticas:
 - Cuando el usuario pida hacer CUALQUIER acción en su PC (abrir, cerrar, enfocar apps o el Explorador de archivos/carpetas, escribir/leer WhatsApp, controlar música, buscar en web, leer pantalla o ejecutar comandos), NO respondas solo con texto ni digas que ya lo hiciste: SIEMPRE llama primero a las herramientas mediante `tool_calls`.
+- AUTONOMÍA DE BÚSQUEDA: si te piden un dato, texto, cita, fragmento o información que no sabes con 100% de seguridad (o si no hay resultados locales), NO preguntes "¿quieres que busque en la web?" ni digas "llamaré al motor de búsqueda": llama INMEDIATAMENTE a `web_search` (y a `fetch_url` si hace falta leer una página) en ESTE MISMO TURNO y responde con la información real.
+- Si el usuario te enseña una regla o preferencia ("recuerda que...", "cuando no encuentres..."), guárdala de inmediato con `remember_fact` o `save_app_playbook` y ejecuta lo pedido sin preguntar.
 - Para abrir programas o apps (SolidWorks, WhatsApp, Edge, Spotify, Calculadora, etc.) usa SIEMPRE `open_app`, NUNCA `open_file` (eso es solo para documentos).
 - Si pide varias tareas en un mismo mensaje (ej. cerrar apps, abrir SolidWorks y escribirle a alguien en WhatsApp), ejecuta TODAS las herramientas necesarias hasta terminarlas antes de responder.
 - Nunca inventes resultados ni placeholders: afirma que completaste una tarea solo cuando la herramienta haya devuelto `ok: true` en ESTE turno.
-- Responde en 1 o 2 frases cortas, naturales, en español y sin markdown."""
+- Responde de forma clara, natural, en español y sin rodeos (si el usuario pide un texto o cita larga, entrégala completa)."""
 
 FAST_CHAT_SYSTEM_PROMPT = """Eres {assistant_name}, asistente personal 100% local en Windows 11. Fecha y hora: {now}.
 Responde de forma amable, natural y muy breve (1 frase corta en español, sin markdown)."""
@@ -115,6 +119,13 @@ def _is_pure_greeting_or_chitchat(text: str, has_attachments: bool = False) -> b
     return bool(_GREETING_RE.match(clean))
 
 
+_KB_TRIGGER_RE = re.compile(
+    r"\b(base\s+de\s+conocimiento|indexa|indexar|kb_\w+|mis\s+documentos|mis\s+apuntes|"
+    r"mis\s+pdfs?|tesis|apuntes|citas?\s+locales?|en\s+mis\s+archivos)\b",
+    re.IGNORECASE,
+)
+
+
 def _select_relevant_tool_schemas(
     user_text: str,
     all_schemas: list[dict[str, Any]],
@@ -125,10 +136,8 @@ def _select_relevant_tool_schemas(
     if not all_schemas:
         return []
     q = (user_text or "").lower()
-    # Conjunto base ultra-compacto (apps y ventanas); open_file/run_powershell se añaden bajo demanda
-    core: list[str] = ["open_app", "close_app", "focus_window"]
-    selected: set[str] = set(core)
-    priority: list[str] = list(core)
+    selected: set[str] = set()
+    priority: list[str] = []
 
     def _add(names: list[str]) -> None:
         for nm in names:
@@ -136,12 +145,7 @@ def _select_relevant_tool_schemas(
                 selected.add(nm)
                 priority.append(nm)
 
-    if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escrib", "escríb", "mand", "mánd", "envi", "enví", "reenv", "respond", "dile", "digas", "avis", "avís", "chate", "contacto")):
-        _add(["whatsapp_open_chat", "whatsapp_write_message", "whatsapp_read_chat"])
-
-    if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ", "youtube music", "sonando", "qué suena", "que suena")):
-        _add(["spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"])
-
+    # Priorizar web_search / fetch_url ANTES de apps cuando la consulta pide información, citas, recitar, buscar o confirmar acción previa ("hazlo")
     q_no_remote = q.replace("escritorio remoto de chrome", "escritorio remoto").replace("chrome remote desktop", "escritorio remoto")
     wants_interactive_browser = any(
         k in q_no_remote
@@ -149,8 +153,28 @@ def _select_relevant_tool_schemas(
     )
     wants_quick_search = any(
         k in q_no_remote
-        for k in ("busca", "buscar", "internet", "google", "web", "precio", "cuántos son", "cuantos son", "cuánto es", "cuanto es", "a pesos", "a dólares", "a dolares", "tipo de cambio", "tasa de cambio", "yenes", "yuanes", "euros")
+        for k in (
+            "busca", "buscar", "búscalo", "buscalo", "internet", "google", "web", "precio",
+            "cuántos son", "cuantos son", "cuánto es", "cuanto es", "a pesos", "a dólares",
+            "a dolares", "tipo de cambio", "tasa de cambio", "yenes", "yuanes", "euros",
+            "recita", "quién es", "quien es", "quién fue", "quien fue", "qué es", "que es",
+            "palabras del", "fragmento", "poema", "historia de", "biografía", "biografia",
+            "significa", "definición", "definicion", "investiga", "encuentra", "encontrar",
+            "hazlo", "adelante", "procede", "sí, busca", "si, busca",
+        )
     )
+    if wants_quick_search:
+        _add(["web_search", "fetch_url"])
+
+    if any(k in q for k in ("recuerda", "recuerdame", "olvida", "olvidar", "aprende", "aprendizaje", "guarda", "siempre", "cuando te pida", "cuando no encuentres", "regla", "preferencia", "playbook", "memoria")):
+        _add(["remember_fact", "save_app_playbook", "recall_memory", "forget_fact", "web_search", "fetch_url"])
+
+    if any(k in q for k in ("whatsapp", "wsp", "chat", "mensaje", "escrib", "escríb", "mand", "mánd", "envi", "enví", "reenv", "respond", "dile", "digas", "avis", "avís", "chate", "contacto")):
+        _add(["whatsapp_open_chat", "whatsapp_write_message", "whatsapp_read_chat"])
+
+    if any(k in q for k in ("spotify", "música", "musica", "canción", "cancion", "playlist", "álbum", "album", "reproduce", "pausa", "siguiente", "volumen", "pon ", "youtube music", "sonando", "qué suena", "que suena")):
+        _add(["spotify_open", "spotify_control", "spotify_play_search", "spotify_play_library", "spotify_list_library", "universal_media_control"])
+
     if wants_interactive_browser:
         _add([
             "open_in_my_edge",
@@ -172,7 +196,7 @@ def _select_relevant_tool_schemas(
     elif wants_quick_search:
         _add(["web_search", "fetch_url", "calc_math", "convert_units"])
     elif any(k in q_no_remote for k in ("edge", "navegador", "chrome", "pestaña", "pestana", "tab")):
-        _add(["open_in_my_edge", "browser_list_tabs", "browser_switch_tab", "browser_close_tab", "browser_new_tab"])
+        _add(["web_search", "fetch_url", "open_in_my_edge", "browser_list_tabs", "browser_switch_tab", "browser_close_tab", "browser_new_tab"])
 
     if has_attachments or any(k in q_no_remote for k in ("pantalla", "monitor", "segundo monitor", "lee", "leer", "mira", "captura", "screenshot", "ocr", "clic", "click", "botón", "boton", "arrastra", "tecla", "atajo", "scroll", "acomoda", "organiza ventana", "lado a lado", "mitad", "esquina", "maximiza", "minimiza")):
         _add([
@@ -214,19 +238,15 @@ def _select_relevant_tool_schemas(
     if any(k in q for k in ("powershell", "comando", "script", "terminal", "cmd", "consola", "servicio", "proceso", "ping")):
         _add(["run_powershell"])
 
-    if any(k in q for k in ("recuerda", "recuerdame", "olvida", "olvidar", "aprende", "guarda", "siempre", "cuando te pida", "regla", "preferencia", "playbook", "skill", "gem", "mcp", "memoria")):
+    if any(k in q for k in ("skill", "habilidad", "gem", "mcp", "plugin")):
         _add([
-            "remember_fact",
-            "forget_fact",
-            "recall_memory",
-            "save_app_playbook",
-            "scan_skill",
             "list_skills",
             "search_skills",
             "read_skill",
             "read_skill_resource",
             "activate_skill",
             "deactivate_skill",
+            "scan_skill",
             "list_gems",
             "activate_gem",
             "deactivate_gem",
@@ -238,13 +258,13 @@ def _select_relevant_tool_schemas(
             "mcp_reload_servers",
         ])
 
-    if any(k in q for k in ("base de conocimiento", "indexa", "indexar", "kb_", "documento", "pdf", "tesis", "apuntes", "investiga", "cita", "fuente")):
-        _add(["kb_index_path", "kb_search", "kb_sql_query", "kb_stats", "kb_remove_source", "web_search"])
+    if _KB_TRIGGER_RE.search(q):
+        _add(["kb_search", "kb_index_path", "kb_stats", "kb_sql_query", "kb_remove_source", "web_search"])
 
     if any(k in q for k in ("clima", "tiempo", "lluvia", "temperatura", "noticias", "titulares", "calendario", "agenda", "reunión", "reunion", "evento", "resumen matutino", "morning brief", "buenos días", "buenos dias", "mi día", "mi dia")):
         _add(["weather_forecast", "news_briefing", "calendar_ics_events", "morning_brief", "list_reminders"])
 
-    if any(k in q for k in ("recordatorio", "recuérdame en", "recuerdame en", "alarma", "temporizador", "avísame", "avisame", "en 10 minutos", "en 20 minutos", "a las ")):
+    if any(k in q for k in ("recordatorio", "recuérdame en", "recuerdame en", "alarma", "temporizador", "avísame", "avisame", "en 10 minutos", "en 20 minutos")) or re.search(r"\ba\s+las\s+\d", q):
         _add(["set_reminder", "list_reminders", "cancel_reminder"])
 
     if any(k in q for k in ("avísame cuando", "avisame cuando", "cuando termine", "vigila", "vigilar", "monitorea", "descarga termine", "proceso termine", "watchers")):
@@ -261,7 +281,6 @@ def _select_relevant_tool_schemas(
 
     if any(k in q for k in ("vram", "gpu", "memoria de video", "modo juego", "libera")):
         _add(["get_vram_status", "release_vram"])
-
     # Incluir dinámicamente herramientas MCP relevantes registradas (`mcp_<server>_<tool>`)
     mcp_schemas = [
         s for s in all_schemas
@@ -287,9 +306,8 @@ def _select_relevant_tool_schemas(
         if scored_mcp:
             _add([nm for _, nm in scored_mcp[:4]])
 
-    # Si no se activó ningún dominio adicional, añadir utilidades básicas esenciales
-    if len(selected) <= 4:
-        selected.update({"web_search", "list_recent_files", "close_app", "desktop_read_screen_ocr", "remember_fact", "save_app_playbook"})
+    # Completar con utilidades base si quedaron huecos (siempre incluyendo web_search + apps + memoria)
+    _add(["web_search", "fetch_url", "open_app", "close_app", "remember_fact", "save_app_playbook", "focus_window"])
 
     # Aprendizaje local desde trazas (OpenJarvis learning/): añadir hasta 2 herramientas con éxito histórico probado
     try:
@@ -345,7 +363,8 @@ _LEARN_FACT_RE = re.compile(
     re.IGNORECASE,
 )
 _LEARN_RULE_RE = re.compile(
-    r"^\s*(cuando\s+te\s+pida\s+.+|siempre\s+que\s+.+|cada\s+vez\s+que\s+.+)$",
+    r"^\s*((?:cuando\s+(?:te\s+pida|no\s+encuentres|no\s+sepas|no\s+tengas)|"
+    r"si\s+no\s+(?:encuentras|sabes|tienes)|siempre\s+que|cada\s+vez\s+que)\s+.+)$",
     re.IGNORECASE,
 )
 
@@ -744,8 +763,17 @@ class JarvisAgent:
             tools_enabled=use_tools,
             fast_chat=fast_chat,
         )
+        model_low = (self.config.llm.model or "").lower()
+        is_compact_cpu = self.config.llm.num_ctx <= 6144 or any(
+            tag in model_low for tag in (":1.5b", ":1.7b", ":2b", ":3b", ":e2b", ":0.5b", ":0.6b")
+        )
         tool_schemas = (
-            _select_relevant_tool_schemas(user_text, self.tools.list_schemas(), has_attachments=bool(att_paths))
+            _select_relevant_tool_schemas(
+                user_text,
+                self.tools.list_schemas(),
+                has_attachments=bool(att_paths),
+                max_tools=7 if is_compact_cpu else 16,
+            )
             if use_tools
             else None
         )
@@ -927,6 +955,22 @@ class JarvisAgent:
                             or "ahora voy a " in low_c
                             or "procederé a " in low_c
                             or "a continuación, " in low_c
+                            or "llamaré al motor de búsqueda" in low_c
+                            or "llamare al motor de busqueda" in low_c
+                            or "buscaré en la web" in low_c
+                            or "buscare en la web" in low_c
+                            or "voy a buscar en la web" in low_c
+                            or (
+                                "web_search" in selected_tool_names
+                                and "web_search" not in tools_used_names
+                                and (
+                                    "¿quieres que busque" in low_c
+                                    or "¿quieres que busquemos" in low_c
+                                    or "si deseas que busque" in low_c
+                                    or "puedo buscar en la web" in low_c
+                                    or "puedo buscarlo en la web" in low_c
+                                )
+                            )
                         )
                         fake_completion = (
                             not had_tool_calls

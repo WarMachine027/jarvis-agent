@@ -19,7 +19,7 @@ class LLMConfig(BaseModel):
     top_p: Optional[float] = 0.90
     top_k: Optional[int] = 40
     min_p: Optional[float] = None
-    repeat_penalty: Optional[float] = 1.08
+    repeat_penalty: Optional[float] = 1.12
     stop: list[str] = Field(default_factory=list)
     think: bool = True
     num_predict: int = 1024
@@ -262,6 +262,16 @@ class UIConfig(BaseModel):
     smooth_animations: bool = True
     adhd_focus_mode: bool = False
     first_run_hw_checked: bool = False
+    # Persistencia automática de ventana y paneles deslizables
+    window_width: int = 0
+    window_height: int = 0
+    window_x: Optional[int] = None
+    window_y: Optional[int] = None
+    window_state: str = "normal"  # "normal" | "zoomed"
+    panel_width: int = 404
+    panel_visible: bool = True
+    console_height: int = 138
+    console_visible: bool = True
 
 
 class LoggingConfig(BaseModel):

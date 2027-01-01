@@ -207,14 +207,14 @@ class JarvisApplication:
             if mtime <= self._config_mtime:
                 return
             self._config_mtime = mtime
+            old = self.config
             fresh = load_config(self.config_path)
-            prev_tts = self.config.voice.tts
-            prev_out = self.config.voice.output_device
             self.config = fresh
             self.agent.config = fresh
             self.llm.config = fresh.llm
             self.llm.engine_config = fresh.engine
-            self.llm.reload_client()
+            if fresh.llm != old.llm or fresh.engine != old.engine:
+                self.llm.reload_client()
             self.safety.config = fresh.safety
             if hasattr(self, "skills") and self.skills is not None:
                 self.skills.config = fresh.skills
@@ -223,10 +223,14 @@ class JarvisApplication:
             if self.stt is not None:
                 self.stt.config = fresh.voice.stt
                 self.stt.assistant_name = fresh.identity.name
+            tts_changed = (
+                fresh.voice.tts != old.voice.tts
+                or fresh.voice.output_device != old.voice.output_device
+            )
             if self.tts is not None:
                 self.tts.config = fresh.voice.tts
                 self.tts.output_device = fresh.voice.output_device
-                if fresh.voice.tts != prev_tts or fresh.voice.output_device != prev_out:
+                if tts_changed:
                     self.tts.reset_engine()
             if self.wake is not None:
                 self.wake.voice_config = fresh.voice
@@ -234,23 +238,58 @@ class JarvisApplication:
             if self._heartbeat is not None:
                 self._heartbeat.volume = fresh.voice.wake_word.heartbeat_volume
                 self._heartbeat.output_device = fresh.voice.output_device
-            if self.tray is not None:
-                self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name, mandala_mode=fresh.ui.mandala_mode)
-            if self.hotkeys is not None:
-                self.hotkeys.reload(
-                    fresh.ui.hotkey_invoke,
-                    fresh.ui.hotkey_cancel,
-                    getattr(fresh.ui, "hotkey_pause", "ctrl+alt+p"),
-                    getattr(fresh.ui, "hotkey_panel", "ctrl+alt+j"),
-                )
-            logger.info(
-                "Configuración recargada en vivo: nombre=%s, motor_tts=%s, modelo=%s",
-                fresh.identity.name,
-                fresh.voice.tts.engine,
-                fresh.llm.model,
+            tray_changed = (
+                fresh.theme != old.theme
+                or fresh.identity.name != old.identity.name
+                or fresh.ui.mandala_mode != old.ui.mandala_mode
             )
+            if self.tray is not None and tray_changed:
+                self.tray.reload_theme(fresh.theme, assistant_name=fresh.identity.name, mandala_mode=fresh.ui.mandala_mode)
+            old_hks = (
+                old.ui.hotkey_invoke,
+                old.ui.hotkey_cancel,
+                getattr(old.ui, "hotkey_pause", "ctrl+alt+p"),
+                getattr(old.ui, "hotkey_panel", "ctrl+alt+j"),
+            )
+            new_hks = (
+                fresh.ui.hotkey_invoke,
+                fresh.ui.hotkey_cancel,
+                getattr(fresh.ui, "hotkey_pause", "ctrl+alt+p"),
+                getattr(fresh.ui, "hotkey_panel", "ctrl+alt+j"),
+            )
+            if self.hotkeys is not None and new_hks != old_hks:
+                self.hotkeys.reload(*new_hks)
+            if (
+                tts_changed
+                or tray_changed
+                or new_hks != old_hks
+                or fresh.llm != old.llm
+                or fresh.voice.wake_word != old.voice.wake_word
+                or fresh.voice.speaker_id != old.voice.speaker_id
+            ):
+                logger.info(
+                    "Configuración recargada en vivo: nombre=%s, motor_tts=%s, modelo=%s",
+                    fresh.identity.name,
+                    fresh.voice.tts.engine,
+                    fresh.llm.model,
+                )
         except Exception as exc:
             logger.debug("No se pudo recargar config.yaml en vivo: %s", exc)
+
+    def _play_cue(self, cue: str) -> None:
+        """Reproduce un aviso sonoro breve (start/end) respetando modo silencio y configuración de chimes."""
+        if getattr(self.config.ui, "silent_mode", False) or not self.config.voice.wake_word.play_chimes:
+            return
+        kind = "wake" if cue in ("start", "wake") else ("done" if cue in ("end", "done") else cue)
+        vol = self.config.voice.wake_word.chime_volume
+        out_dev = self.config.voice.output_device
+        threading.Thread(
+            target=play_chime,
+            args=(kind,),
+            kwargs={"output_device": out_dev, "volume": vol},
+            name="JarvisCueChime",
+            daemon=True,
+        ).start()
 
     def toggle_pause_listening(self) -> None:
         """Pausa o reanuda la escucha por micrófono 24/7 desde el atajo global."""
@@ -1001,6 +1040,9 @@ class JarvisApplication:
                 theme=self.config.theme,
                 assistant_name=self.config.identity.name,
                 on_cancel=self.cancel_current_operation,
+                mandala_mode=self.config.ui.mandala_mode,
+                config_path=self.config_path,
+                on_config_changed=self._maybe_reload_live_config,
             )
             try:
                 self.tray.run()
@@ -1091,7 +1133,10 @@ class JarvisApplication:
                 theme=self.config.theme,
                 assistant_name=self.config.identity.name,
                 on_cancel=lambda: (self.cancel_current_operation(), win.request_cancel()),
+                mandala_mode=self.config.ui.mandala_mode,
                 on_open_chat=win.show_window,
+                config_path=self.config_path,
+                on_config_changed=self._maybe_reload_live_config,
             )
             threading.Thread(target=self.tray.run, name="JarvisTrayUnified", daemon=True).start()
 
