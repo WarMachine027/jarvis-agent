@@ -157,6 +157,15 @@ def main() -> None:
         except Exception as exc:
             errors.append(f"oww/{name}: {exc}")
 
+    # 3b. Modelo neural CAM++ ONNX (28 MB, 0.68% EER, 0 MB VRAM) para Voice ID de alta precisión
+    try:
+        from jarvis.voice.speaker_verify import download_campplus_model
+
+        ok_c, msg_c = download_campplus_model()
+        print(f"[{'OK' if ok_c else 'WARN'}] Voice ID CAM++: {msg_c}")
+    except Exception as exc:
+        errors.append(f"speaker_id/campplus: {exc}")
+
     # 4. Modelos faster-whisper 'tiny' (wake word) y 'small' (comandos) en caché local
     from faster_whisper import WhisperModel
 

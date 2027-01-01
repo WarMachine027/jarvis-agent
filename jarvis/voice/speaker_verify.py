@@ -35,11 +35,13 @@ CAMPPLUS_URL = (
 )
 CAMPPLUS_PATH = PROJECT_ROOT / "models" / "speaker_id" / "wespeaker_en_voxceleb_CAM++_LM.onnx"
 
-# Guion fonéticamente balanceado en español (cubre vocales, oclusivas, fricativas, nasales, líquidas y vocabulario real)
+# Guion fonéticamente balanceado en español (5 frases: cubre vocales, oclusivas p/t/k/b/d/g, fricativas s/f/j, vibrantes r/rr, nasales m/n/ñ, comandos y números)
 ENROLLMENT_SCRIPT_LINES: tuple[str, ...] = (
     "Hola {name}, hoy voy a calibrar mi voz para que me reconozcas con total claridad en cualquier momento del día.",
-    "Abre SolidWorks, busca mis archivos recientes y pon música en Spotify mientras reviso mis mensajes en WhatsApp.",
-    "En tecnología, ingeniería y programación, los números uno, cuatro, siete y nueve suenan distintos con mi tono natural.",
+    "Abre SolidWorks, cierra WhatsApp, busca mis archivos recientes y pon música en Spotify mientras reviso el correo.",
+    "En tecnología, ingeniería y programación, los números uno, tres, cuatro, siete y nueve suenan distintos con mi tono natural.",
+    "El ferrocarril rápido cruza la montaña fría con gran fuerza mientras el reloj marca las cinco y cuarto de la tarde.",
+    "Oye {name}, pausa la música, sube el volumen al sesenta por ciento y dime qué tareas tengo pendientes hoy.",
 )
 
 _VP_CACHE_MTIME: float = -1.0
@@ -106,28 +108,41 @@ def _to_16k_f32(audio_int16: np.ndarray, sample_rate: int) -> np.ndarray:
 
 
 def _compute_kaldi_fbank_80(sig_f32_16k: np.ndarray) -> Optional[np.ndarray]:
-    """Extrae features Kaldi-Fbank 80-dim Hamming (20–8000 Hz) con CMN, shape `(T, 80)`."""
+    """Extrae features Kaldi-Fbank 80-dim Hamming (20–8000 Hz) con filtro pasa-altos 80 Hz, selección de habla activa, normalización RMS y CMN."""
     if sig_f32_16k.size < 400:
         return None
-    # Recortar silencios largos extremos (>200 ms) sin alterar la continuidad del habla
     hop = 160        # 10 ms
     frame_len = 400  # 25 ms
     x = sig_f32_16k.astype(np.float32) * 32768.0
+    # Filtro pasa-altos de 80 Hz para eliminar zumbido de ventilador de portátil / AC sin tocar la voz
+    try:
+        from scipy import signal
+
+        sos = signal.butter(2, 80.0 / 8000.0, btype="highpass", output="sos")
+        x = signal.sosfilt(sos, x).astype(np.float32)
+    except Exception:
+        pass
     n_frames = 1 + (x.size - frame_len) // hop
     if n_frames < 8:
         return None
 
     idx = np.arange(frame_len)[None, :] + np.arange(n_frames)[:, None] * hop
     frames = x[idx].astype(np.float32)
-    # Verificar que no sea silencio puro
     frame_rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
-    if float(np.percentile(frame_rms, 95)) < 80.0:
+    p95 = float(np.percentile(frame_rms, 95))
+    # Aceptar micrófonos de portátil a distancia (p95 >= 15) y descartar silencio digital puro
+    if p95 < 15.0:
         return None
-    active = np.where(frame_rms >= max(60.0, float(np.percentile(frame_rms, 95)) * 0.05))[0]
-    if active.size >= 8:
-        lo = max(0, int(active[0]) - 5)
-        hi = min(n_frames, int(active[-1]) + 6)
-        frames = frames[lo:hi]
+    # Seleccionar SOLO frames de habla activa (descarta silencios/respiraciones internas que corrompen CMN)
+    active = np.where(frame_rms >= max(12.0, p95 * 0.14))[0]
+    if active.size < 10:
+        active = np.where(frame_rms >= max(10.0, p95 * 0.06))[0]
+    if active.size < 8:
+        return None
+    frames = frames[active]
+    mean_active_rms = float(np.mean(frame_rms[active]))
+    if mean_active_rms > 1.0:
+        frames = frames * (3000.0 / max(15.0, mean_active_rms))
 
     # Quitar DC por frame + pre-énfasis 0.97 + ventana Hamming (exacto de WeSpeaker CAM++)
     frames = frames - np.mean(frames, axis=1, keepdims=True)
@@ -141,6 +156,10 @@ def _compute_kaldi_fbank_80(sig_f32_16k: np.ndarray) -> Optional[np.ndarray]:
     fbank = np.log(np.maximum(mel_e, 1e-10)).astype(np.float32)
     # Cepstral Mean Normalization (CMN) exigida por WeSpeaker CAM++
     fbank = fbank - np.mean(fbank, axis=0, keepdims=True)
+    # En wake words cortas (<1.2 s activas), estabilizar el pooling atento de CAM++ rellenando hasta 120 frames
+    if fbank.shape[0] < 120:
+        reps = int(np.ceil(120.0 / fbank.shape[0]))
+        fbank = np.tile(fbank, (reps, 1))[:120]
     return fbank
 
 
@@ -429,12 +448,16 @@ def enroll_guided_voiceprint(
     backend_used = "campplus" if camp_centroids else "mfcc"
     self_sims: list[float] = []
     if backend_used == "campplus" and len(camp_all) >= 2:
-        for i in range(len(camp_all)):
-            for j in range(i + 1, len(camp_all)):
-                self_sims.append(cosine_similarity(camp_all[i], camp_all[j]))
-        avg_self = float(np.mean(self_sims)) if self_sims else 0.78
-        min_self = float(np.min(self_sims)) if self_sims else 0.68
-        calibrated_thr = round(max(0.46, min(0.72, min(avg_self - 0.14, min_self - 0.08))), 2)
+        # Calibrar el umbral base usando las frases completas del guion (si hay >=2) para que
+        # wake words ultracortas (<0.6s) no hundan artificialmente el umbral de comandos largos.
+        # Las wake words cortas ya cuentan con su propio centroide `c_wake` + margen `short_margin`.
+        cal_pool = camp_script if len(camp_script) >= 2 else camp_all
+        for i in range(len(cal_pool)):
+            for j in range(i + 1, len(cal_pool)):
+                self_sims.append(cosine_similarity(cal_pool[i], cal_pool[j]))
+        avg_self = float(np.mean(self_sims)) if self_sims else 0.62
+        min_self = float(np.min(self_sims)) if self_sims else 0.52
+        calibrated_thr = round(max(0.38, min(0.58, min(avg_self - 0.15, min_self - 0.09))), 2)
     elif len(mfcc_vecs) >= 2:
         for i in range(len(mfcc_vecs)):
             for j in range(i + 1, len(mfcc_vecs)):
@@ -442,8 +465,8 @@ def enroll_guided_voiceprint(
         avg_self = float(np.mean(self_sims)) if self_sims else 0.85
         calibrated_thr = round(max(0.68, min(0.86, avg_self - 0.10)), 2)
     else:
-        avg_self = 0.80 if backend_used == "campplus" else 0.85
-        calibrated_thr = 0.56 if backend_used == "campplus" else 0.78
+        avg_self = 0.68 if backend_used == "campplus" else 0.85
+        calibrated_thr = 0.42 if backend_used == "campplus" else 0.78
 
     doc: dict[str, Any] = {
         "version": 2,
@@ -508,7 +531,7 @@ def enroll_owner_voiceprint(audio_int16: np.ndarray, sample_rate: int = 16000, r
         "version": 2 if camp_centroids else 1,
         "backend": backend_used,
         "samples": samples,
-        "calibrated_threshold": 0.56 if backend_used == "campplus" else 0.78,
+        "calibrated_threshold": 0.42 if backend_used == "campplus" else 0.78,
         "vector": [round(float(x), 6) for x in (mfcc_vec if mfcc_vec is not None else np.zeros(32, dtype=np.float32))],
         "campplus_centroids": camp_centroids,
     }
@@ -538,6 +561,22 @@ def enroll_from_wav(wav_path: str | Path, replace: bool = False) -> tuple[bool, 
         ch = 1
     if ch > 1:
         arr = arr.reshape(-1, ch).mean(axis=1).astype(np.int16)
+    # Si el archivo dura >= 6s (ej. mi_voz.wav), dividir en 3-5 ventanas solapadas para crear galería multi-centroide CAM++ v2
+    dur_s = arr.size / float(max(1, sr))
+    if dur_s >= 6.0:
+        win_len = int(sr * 3.5)
+        step_len = int(sr * 2.5)
+        clips: list[np.ndarray] = []
+        pos = 0
+        while pos + int(sr * 1.5) <= arr.size and len(clips) < 5:
+            seg = arr[pos : min(arr.size, pos + win_len)]
+            seg_rms = float(np.sqrt(np.mean(seg.astype(np.float32) ** 2))) if seg.size else 0.0
+            if seg_rms >= 90.0:
+                clips.append(seg)
+            pos += step_len
+        if clips:
+            res = enroll_guided_voiceprint(clips, [], sample_rate=sr)
+            return bool(res.get("ok")), str(res.get("message", ""))
     return enroll_owner_voiceprint(arr, sample_rate=sr, replace=replace)
 
 
@@ -563,7 +602,7 @@ def get_voiceprint_info() -> dict[str, Any]:
             "campplus_installed": camp_ready,
             "backend": "campplus" if camp_ready else "mfcc",
             "samples": 0,
-            "calibrated_threshold": 0.56 if camp_ready else 0.78,
+            "calibrated_threshold": 0.42 if camp_ready else 0.78,
         }
     has_camp = bool(doc.get("campplus_centroids")) and camp_ready
     return {
@@ -572,7 +611,7 @@ def get_voiceprint_info() -> dict[str, Any]:
         "backend": "campplus" if has_camp else "mfcc",
         "samples": int(doc.get("samples", 1)),
         "self_similarity": doc.get("self_similarity"),
-        "calibrated_threshold": float(doc.get("calibrated_threshold", 0.56 if has_camp else 0.78)),
+        "calibrated_threshold": float(doc.get("calibrated_threshold", 0.42 if has_camp else 0.78)),
     }
 
 
@@ -597,13 +636,45 @@ def effective_voice_threshold(
 ) -> float:
     """Calcula el umbral efectivo respetando la escala natural de cada motor (CAM++ vs MFCC)."""
     if backend == "campplus":
-        base = max(0.38, min(0.85, float(base_threshold)))
+        base = max(0.32, min(0.78, float(base_threshold)))
         if short_utterance:
-            return max(0.36, base - min(0.08, max(0.0, float(short_margin))))
+            return max(0.28, base - min(0.10, max(0.0, float(short_margin))))
         return base
     if short_utterance:
         return max(0.60, float(base_threshold) - min(0.10, max(0.0, float(short_margin))))
     return max(0.55, min(0.98, float(base_threshold)))
+
+
+def get_effective_voice_threshold_info(
+    threshold: float = 0.78,
+    *,
+    short_utterance: bool = False,
+    short_margin: float = 0.08,
+    use_calibrated: bool = True,
+) -> tuple[str, float]:
+    """Devuelve `(backend_activo, umbral_efectivo)` exacto que aplicará `verify_speaker` (para logs transparentes)."""
+    doc = _load_voiceprint_doc()
+    if doc is not None:
+        cents = doc.get("campplus_centroids")
+        if is_campplus_installed() and isinstance(cents, list) and cents:
+            cal_thr = doc.get("calibrated_threshold")
+            thr_f = float(threshold)
+            # Si el usuario ajustó manualmente el deslizador dentro de la escala CAM++ (0.30..0.65),
+            # respetarlo directamente; si sigue con un valor legado MFCC (>=0.66), usar `calibrated_threshold`.
+            if 0.30 <= thr_f < 0.66:
+                base_thr = thr_f
+            elif use_calibrated and isinstance(cal_thr, (int, float)) and 0.30 <= float(cal_thr) <= 0.78:
+                base_thr = float(cal_thr)
+            else:
+                base_thr = min(0.58, max(0.36, thr_f - 0.22)) if thr_f >= 0.66 else thr_f
+            return "CAM++", round(
+                effective_voice_threshold(base_thr, short_utterance=short_utterance, short_margin=short_margin, backend="campplus"),
+                2,
+            )
+    return "MFCC", round(
+        effective_voice_threshold(threshold, short_utterance=short_utterance, short_margin=short_margin, backend="mfcc"),
+        2,
+    )
 
 
 def verify_speaker(
@@ -619,7 +690,7 @@ def verify_speaker(
     if doc is None:
         return True, 1.0
 
-    # Ruta 1: Motor neural CAM++ ONNX (192-dim, multi-centroide)
+    # Ruta 1: Motor neural CAM++ ONNX (512-dim, multi-centroide)
     cents = doc.get("campplus_centroids")
     if is_campplus_installed() and isinstance(cents, list) and cents:
         cur_emb = extract_campplus_embedding(audio_int16, sample_rate=sample_rate)
@@ -628,13 +699,16 @@ def verify_speaker(
         sims = [cosine_similarity(cur_emb, np.asarray(c, dtype=np.float32)) for c in cents if len(c) == cur_emb.size]
         if sims:
             best_sim = max(sims)
-            # Usar umbral calibrado en CAM++ si el usuario no bajó/subió el slider a rango CAM++
             cal_thr = doc.get("calibrated_threshold")
-            if use_calibrated and isinstance(cal_thr, (int, float)) and 0.38 <= float(cal_thr) <= 0.80:
+            thr_f = float(threshold)
+            # Si el usuario ajustó manualmente el deslizador dentro de la escala CAM++ (0.30..0.65),
+            # respetarlo directamente; si sigue con un valor legado MFCC (>=0.66), usar `calibrated_threshold`.
+            if 0.30 <= thr_f < 0.66:
+                base_thr = thr_f
+            elif use_calibrated and isinstance(cal_thr, (int, float)) and 0.30 <= float(cal_thr) <= 0.78:
                 base_thr = float(cal_thr)
             else:
-                # Si el slider viene de la antigua escala MFCC (>=0.74), escalar suavemente a CAM++
-                base_thr = min(0.68, max(0.45, float(threshold) - 0.18)) if threshold >= 0.74 else float(threshold)
+                base_thr = min(0.58, max(0.36, thr_f - 0.22)) if thr_f >= 0.66 else thr_f
             eff_thr = effective_voice_threshold(
                 base_thr,
                 short_utterance=short_utterance,

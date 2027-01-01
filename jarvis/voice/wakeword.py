@@ -25,7 +25,7 @@ import sounddevice as sd
 from jarvis.config import PROJECT_ROOT, VoiceConfig, load_config
 from jarvis.core.state import AgentState, StateManager
 from jarvis.voice.audio import compute_rms
-from jarvis.voice.speaker_verify import verify_speaker
+from jarvis.voice.speaker_verify import get_effective_voice_threshold_info, verify_speaker
 from jarvis.voice.stt import LocalSTT
 from jarvis.voice.wake_templates import get_learned_wake_aliases, match_wake_template
 
@@ -380,23 +380,30 @@ class WakeWordDetector:
             if not sp_cfg or not sp_cfg.enabled:
                 return True
             margin = float(getattr(sp_cfg, "short_margin", 0.08))
-            eff_show = max(0.60, float(sp_cfg.threshold) - min(0.10, max(0.0, margin)))
+            use_cal = bool(getattr(sp_cfg, "auto_threshold", True))
+            vid_backend, eff_show = get_effective_voice_threshold_info(
+                sp_cfg.threshold,
+                short_utterance=True,
+                short_margin=margin,
+                use_calibrated=use_cal,
+            )
             ok_spk, sim = verify_speaker(
                 clip_pcm,
                 sample_rate=self.voice_config.sample_rate,
                 threshold=sp_cfg.threshold,
                 short_utterance=True,
                 short_margin=margin,
+                use_calibrated=use_cal,
             )
             if not ok_spk:
                 logger.info(
-                    "Wake word ignorada por Voice ID (source=%s, similitud=%.3f < %.2f efectivo [base %.2f])",
-                    src, sim, eff_show, sp_cfg.threshold,
+                    "Wake word ignorada por Voice ID [%s] (source=%s, similitud=%.3f < %.2f efectivo)",
+                    vid_backend, src, sim, eff_show,
                 )
                 return False
             logger.info(
-                "Wake word aceptada por Voice ID (source=%s, similitud=%.3f >= %.2f efectivo [base %.2f])",
-                src, sim, eff_show, sp_cfg.threshold,
+                "Wake word aceptada por Voice ID [%s] (source=%s, similitud=%.3f >= %.2f efectivo)",
+                vid_backend, src, sim, eff_show,
             )
             return True
 
@@ -479,7 +486,9 @@ class WakeWordDetector:
                         active_vkey = self.voice_config.tts.kokoro_voice
                     else:
                         active_vkey = ""
-                    learned_aliases = tuple(get_learned_wake_aliases(self.assistant_name))
+                    learned_aliases = tuple(
+                        get_learned_wake_aliases(self.assistant_name, allowed_keywords=list(self.cfg.keywords or ()))
+                    )
                     kw_sig = (tuple(self.cfg.keywords or ()), self.assistant_name, active_vkey, learned_aliases)
                     if kw_sig != cached_kw_sig:
                         cached_kw_sig = kw_sig
@@ -600,6 +609,7 @@ class WakeWordDetector:
                                         eval_clip,
                                         sample_rate=sr,
                                         expected_wake=self.assistant_name,
+                                        allowed_keywords=list(self.cfg.keywords or ()),
                                     )
                                     if dtw_ok:
                                         matched_source = "acoustic_dtw"

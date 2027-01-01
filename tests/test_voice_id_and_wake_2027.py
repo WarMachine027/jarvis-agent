@@ -84,10 +84,17 @@ def run_tests() -> tuple[bool, list[str]]:
                 res = sv.enroll_guided_voiceprint([alex_s1, alex_s2], [alex_w1, alex_w2], sample_rate=sr)
                 assert res["ok"] is True and res["backend"] == "campplus"
                 ok_same, s_same = sv.verify_speaker(alex_s3, sample_rate=sr, use_calibrated=True)
+                # También probar audio bajo (0.22x simulando micrófono de portátil a distancia)
+                alex_quiet = np.clip(alex_s3.astype(np.float32) * 0.22, -32768, 32767).astype(np.int16)
+                ok_quiet, s_quiet = sv.verify_speaker(alex_quiet, sample_rate=sr, use_calibrated=True)
                 ok_diff, s_diff = sv.verify_speaker(dora_s1, sample_rate=sr, use_calibrated=True)
                 assert ok_same is True, f"Dueño rechazado: sim={s_same}, thr={res['calibrated_threshold']}"
+                assert ok_quiet is True, f"Dueño voz baja (0.22x) rechazado: sim={s_quiet}, thr={res['calibrated_threshold']}"
                 assert ok_diff is False, f"Tercero aceptado: sim={s_diff}, thr={res['calibrated_threshold']}"
-                return f"thr={res['calibrated_threshold']}, owner={s_same:.3f} (PASS), other={s_diff:.3f} (REJECT)"
+                return (
+                    f"thr={res['calibrated_threshold']}, owner={s_same:.3f}, "
+                    f"quiet_0.22x={s_quiet:.3f} (PASS), other={s_diff:.3f} (REJECT)"
+                )
         finally:
             sv.VOICEPRINT_FILE = orig_file
             sv._VP_CACHE_MTIME = orig_mt
@@ -131,7 +138,21 @@ def run_tests() -> tuple[bool, list[str]]:
                 m_bad, d_diff, _ = wt.match_wake_template(alex_other, sample_rate=sr, expected_wake="Ultrón")
                 assert m_ok is True, f"Plantilla propia no coincidió: dist={d_same}, thr={res['threshold']}"
                 assert m_bad is False, f"Frase ajena activó DTW: dist={d_diff}, thr={res['threshold']}"
-                return f"same_dist={d_same:.3f} (PASS), diff_dist={d_diff:.3f} (REJECT), aliases={aliases}, lat={dtw_ms:.1f}ms"
+
+                # Multi-wake-word v2: añadir una segunda wake word ('Emerge') sin borrar 'Ultrón'
+                alex_em, _ = tts.synthesize_pcm("Emerge.")
+                res2 = wt.enroll_wake_templates(
+                    "Emerge",
+                    [alex_em, np.clip(alex_em.astype(np.float32) * 0.9, -32768, 32767).astype(np.int16)],
+                    sample_rate=sr,
+                )
+                assert res2["ok"] is True
+                info_v2 = wt.get_wake_templates_info()
+                assert len(info_v2.get("trained_words") or {}) == 2
+                m_em, d_em, _ = wt.match_wake_template(alex_em, sample_rate=sr, allowed_keywords=["Ultrón", "Emerge"])
+                m_ul, d_ul, _ = wt.match_wake_template(probe_same, sample_rate=sr, allowed_keywords=["Ultrón", "Emerge"])
+                assert m_em is True and m_ul is True, f"Multi-wake falló: em={m_em}({d_em}), ul={m_ul}({d_ul})"
+                return f"same_dist={d_same:.3f} (PASS), multi_em={d_em:.3f} (PASS), diff_dist={d_diff:.3f} (REJECT), aliases={aliases}, lat={dtw_ms:.1f}ms"
         finally:
             wt.WAKE_TEMPLATES_FILE = orig_file
             wt._CACHE_MTIME = orig_mt

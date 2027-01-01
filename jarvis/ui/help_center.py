@@ -133,14 +133,25 @@ QA_CATALOG: tuple[QAEntry, ...] = (
     ),
     QAEntry(
         category="Voz y Clonación",
-        question="¿Cómo se acelera la transcripción de las wake words tras pasar Voice ID?",
+        question="¿Cómo calibro Voice ID (CAM++ Neural) y mis Wake Words para que solo me reconozca a mí sin errores?",
         answer=(
-            "El asistente ahora usa un **doble motor Whisper** opcional en `jarvis/voice/stt.py`:\n"
-            "• **Detección de wake word (`wake_model_size: \"tiny\"`):** una vez tu voz pasa el filtro biométrico (**Voice ID**, `~5 ms`), "
-            "el recorte corto se evalúa con `faster-whisper tiny` (sin timestamps, `temperature=0.0`, `beam_size=1`, `max_new_tokens=28`), "
-            "reduciendo la espera en CPU de **`~4.0 s` a solo `~0.4–0.9 s`**.\n"
-            "• **Transcripción de comandos (`model_size: \"small\"`):** cuando ya se activó la wake word, tu orden completa se sigue transcribiendo con el modelo principal (`small`) para mantener la máxima precisión en español.\n"
-            "• Si el modelo `tiny` aún no está descargado en `models/whisper/tiny/`, se usa automáticamente el modelo principal con los mismos parámetros rápidos."
+            "En **Voz → Verificación de voz (Voice ID · CAM++ / MFCC)** pulsa **«🎙 Calibración Guiada (Guion + Wake)...»**:\n"
+            "1. **Motor neural CAM++ ONNX (28 MB, 0 MB VRAM, 0.68% EER):** crea una huella biométrica de **512 dimensiones** (inmune a TV/terceros y mucho más precisa que el antiguo MFCC, incluso si hablas suave o lejos del portátil).\n"
+            "2. **Paso 1 (Guion fonético de 5 frases):** lee 3–5 frases preescritas balanceadas en español (o usa **⚡ Usar mi_voz.wav** si ya clonaste tu voz) para crear tu galería multi-centroide y auto-calibrar el umbral ideal.\n"
+            "3. **Paso 2 (DTW Multi-Wake-Word):** elige cada palabra de activación que uses (ej. `Ultrón`, `oye ultrón`, `emerge`) y pronúnciala 4 veces. Así se activa en **~5 ms** incluso si STT escribe mal la palabra.\n"
+            "4. **Paso 3 (🎧 Probar en vivo):** verifica al instante tu similitud CAM++, distancia DTW y transcripción STT."
+        ),
+        action_key="tab_voice",
+        action_label="Abrir Calibración Guiada →",
+    ),
+    QAEntry(
+        category="Voz y Clonación",
+        question="¿Cómo se acelera y mejora la transcripción de las wake words y comandos en español?",
+        answer=(
+            "El asistente usa un **doble motor STT local** en `jarvis/voice/stt.py` con pre-acondicionamiento de audio (filtro 80 Hz + nivelador -18 dBFS) y **Hotwords**:\n"
+            "• **Detección de wake word (`wake_model_size: \"base\"`):** mucho más preciso en español que `tiny` (~0.7 s en CPU, sin devoluciones vacías) y combinado con **plantillas acústicas DTW (~5 ms)**.\n"
+            "• **Transcripción de comandos (`model_size: \"small\"` o `\"parakeet-tdt-v3\"`):** `small` (faster-whisper int8) ofrece gran fidelidad en español latino, y opcionalmente puedes elegir **`parakeet-tdt-v3`** (NVIDIA Parakeet TDT 0.6B v3 INT8 ONNX vía `onnx-asr`).\n"
+            "• **Hotwords personalizados:** en **Voz → Reconocimiento de voz** añade tus apps o nombres propios (ej. `SolidWorks, Spotify, WhatsApp`) para que el modelo los priorice sin alucinar."
         ),
         action_key="tab_voice",
         action_label="Ir a pestaña Voz →",

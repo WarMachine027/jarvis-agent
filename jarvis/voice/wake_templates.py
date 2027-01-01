@@ -287,14 +287,40 @@ def enroll_wake_templates(
                 seen_al.add(nt)
                 learned.append(nt)
 
-    doc: dict[str, Any] = {
-        "version": 1,
+    entry: dict[str, Any] = {
         "wake_word": ww,
         "count": len(seqs),
         "self_dist": round(avg_self, 3),
         "threshold": threshold,
         "learned_aliases": learned[:8],
         "templates": [[[round(float(v), 4) for v in row] for row in s] for s in seqs[:6]],
+    }
+    prev_doc = _load_templates_doc() or {}
+    by_wake: dict[str, Any] = {}
+    if isinstance(prev_doc.get("by_wake"), dict):
+        by_wake = dict(prev_doc["by_wake"])
+    elif prev_doc.get("wake_word") and prev_doc.get("templates"):
+        old_ww = _norm_txt(str(prev_doc.get("wake_word") or ""))
+        if old_ww:
+            by_wake[old_ww] = {
+                "wake_word": old_ww,
+                "count": int(prev_doc.get("count", len(prev_doc.get("templates") or []))),
+                "self_dist": prev_doc.get("self_dist"),
+                "threshold": float(prev_doc.get("threshold", 0.34)),
+                "learned_aliases": list(prev_doc.get("learned_aliases") or []),
+                "templates": prev_doc.get("templates") or [],
+            }
+    by_wake[ww] = entry
+
+    doc: dict[str, Any] = {
+        "version": 2,
+        "wake_word": ww,
+        "count": len(seqs),
+        "self_dist": round(avg_self, 3),
+        "threshold": threshold,
+        "learned_aliases": learned[:8],
+        "templates": entry["templates"],
+        "by_wake": by_wake,
     }
     WAKE_TEMPLATES_FILE.parent.mkdir(parents=True, exist_ok=True)
     WAKE_TEMPLATES_FILE.write_text(json.dumps(doc), encoding="utf-8")
@@ -308,6 +334,7 @@ def enroll_wake_templates(
         "self_dist": round(avg_self, 3),
         "threshold": threshold,
         "learned_aliases": learned[:8],
+        "trained_words": sorted(by_wake.keys()),
         "message": (
             f"✓ {len(seqs)} plantillas acústicas guardadas para '{ww}' "
             f"(umbral DTW={threshold:.2f}, alias aprendidos={len(learned[:8])})."
@@ -315,28 +342,51 @@ def enroll_wake_templates(
     }
 
 
+def _iter_matching_entries(
+    doc: dict[str, Any],
+    expected_wake: str = "",
+    allowed_keywords: Optional[list[str]] = None,
+) -> list[dict[str, Any]]:
+    """Devuelve todas las entradas de plantillas aplicables al personaje/keywords activas."""
+    candidates: list[dict[str, Any]] = []
+    if isinstance(doc.get("by_wake"), dict) and doc["by_wake"]:
+        candidates = [v for v in doc["by_wake"].values() if isinstance(v, dict) and v.get("templates")]
+    elif doc.get("templates"):
+        candidates = [doc]
+
+    allowed_norms = [_norm_txt(k) for k in (allowed_keywords or []) if _norm_txt(k)]
+    exp_ww = _norm_txt(expected_wake)
+    if exp_ww and exp_ww not in allowed_norms:
+        allowed_norms.append(exp_ww)
+    if not allowed_norms:
+        return candidates
+
+    out: list[dict[str, Any]] = []
+    for entry in candidates:
+        stored_ww = _norm_txt(str(entry.get("wake_word") or ""))
+        if not stored_ww:
+            continue
+        if any(stored_ww == ak or stored_ww in ak or ak in stored_ww for ak in allowed_norms):
+            out.append(entry)
+    return out
+
+
 def match_wake_template(
     audio_int16: np.ndarray,
     sample_rate: int = 16000,
     expected_wake: str = "",
+    allowed_keywords: Optional[list[str]] = None,
 ) -> tuple[bool, float, float]:
-    """Compara el inicio de `audio_int16` con las plantillas acústicas enroladas.
+    """Compara el inicio de `audio_int16` con todas las plantillas acústicas enroladas activas.
 
     Retorna `(coincide, mejor_distancia, fin_en_segundos)`.
     """
     doc = _load_templates_doc()
     if doc is None:
         return False, 1.0, 0.0
-    stored_ww = _norm_txt(str(doc.get("wake_word") or ""))
-    exp_ww = _norm_txt(expected_wake)
-    # Si el usuario cambió completamente de personaje (ej. de Jarvis a Cortana), no usar plantillas viejas
-    if exp_ww and stored_ww and stored_ww not in exp_ww and exp_ww not in stored_ww:
+    entries = _iter_matching_entries(doc, expected_wake=expected_wake, allowed_keywords=allowed_keywords)
+    if not entries:
         return False, 1.0, 0.0
-
-    raw_tpls = doc.get("templates") or []
-    if not raw_tpls:
-        return False, 1.0, 0.0
-    thr = float(doc.get("threshold", 0.34))
 
     q_seq, start_off_s = extract_wake_mfcc_seq(audio_int16, sample_rate=sample_rate, trim=True, max_sec=2.4)
     if q_seq is None:
@@ -344,41 +394,58 @@ def match_wake_template(
 
     best_dist = 1.0
     best_end_f = 0
-    for rt in raw_tpls:
-        tpl = np.asarray(rt, dtype=np.float32)
-        if tpl.ndim != 2 or tpl.shape[1] != 26:
-            continue
-        dist, end_f = subsequence_dtw_distance(tpl, q_seq)
-        if dist < best_dist:
-            best_dist = dist
-            best_end_f = end_f
+    matched_any = False
+    for entry in entries:
+        thr = float(entry.get("threshold", 0.34))
+        for rt in entry.get("templates") or []:
+            tpl = np.asarray(rt, dtype=np.float32)
+            if tpl.ndim != 2 or tpl.shape[1] != 26:
+                continue
+            dist, end_f = subsequence_dtw_distance(tpl, q_seq)
+            if dist < best_dist:
+                best_dist = dist
+                best_end_f = end_f
+            if dist <= thr:
+                matched_any = True
 
     end_sec = start_off_s + best_end_f * 0.02
-    return best_dist <= thr, round(best_dist, 3), round(end_sec, 3)
+    return matched_any, round(best_dist, 3), round(end_sec, 3)
 
 
-def get_learned_wake_aliases(expected_wake: str = "") -> list[str]:
+def get_learned_wake_aliases(
+    expected_wake: str = "",
+    allowed_keywords: Optional[list[str]] = None,
+) -> list[str]:
     doc = _load_templates_doc()
     if doc is None:
         return []
-    stored_ww = _norm_txt(str(doc.get("wake_word") or ""))
-    exp_ww = _norm_txt(expected_wake)
-    if exp_ww and stored_ww and stored_ww not in exp_ww and exp_ww not in stored_ww:
-        return []
-    return [str(a) for a in (doc.get("learned_aliases") or []) if str(a).strip()]
+    entries = _iter_matching_entries(doc, expected_wake=expected_wake, allowed_keywords=allowed_keywords)
+    out: list[str] = []
+    seen: set[str] = set()
+    for entry in entries:
+        for a in entry.get("learned_aliases") or []:
+            s = str(a).strip()
+            if s and s not in seen:
+                seen.add(s)
+                out.append(s)
+    return out
 
 
 def get_wake_templates_info() -> dict[str, Any]:
     doc = _load_templates_doc()
     if doc is None:
-        return {"enrolled": False, "wake_word": "", "count": 0, "threshold": 0.34, "learned_aliases": []}
+        return {"enrolled": False, "wake_word": "", "count": 0, "threshold": 0.34, "learned_aliases": [], "trained_words": []}
+    by_wake = doc.get("by_wake") if isinstance(doc.get("by_wake"), dict) else {}
+    trained = sorted(by_wake.keys()) if by_wake else ([str(doc.get("wake_word"))] if doc.get("wake_word") else [])
+    total_cnt = sum(int(v.get("count", len(v.get("templates") or []))) for v in by_wake.values() if isinstance(v, dict)) if by_wake else int(doc.get("count", len(doc.get("templates") or [])))
     return {
-        "enrolled": bool(doc.get("templates")),
+        "enrolled": bool(doc.get("templates") or by_wake),
         "wake_word": str(doc.get("wake_word") or ""),
-        "count": int(doc.get("count", len(doc.get("templates") or []))),
+        "count": total_cnt,
         "self_dist": doc.get("self_dist"),
         "threshold": float(doc.get("threshold", 0.34)),
         "learned_aliases": list(doc.get("learned_aliases") or []),
+        "trained_words": trained,
     }
 
 

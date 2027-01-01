@@ -61,8 +61,8 @@ class WakeWordConfig(BaseModel):
 
 
 class STTConfig(BaseModel):
-    model_size: str = "small"
-    wake_model_size: str = "tiny"  # Modelo ultraligero solo para wake word (~5x-8x más rápido en CPU; 'base' recomendado en español)
+    model_size: str = "small"  # "small" | "base" | "medium" | "large-v3-turbo" | "parakeet-tdt-v3" | "tiny"
+    wake_model_size: str = "base"  # 'base' (~700 ms CPU, mucho más fiable en español que 'tiny'); también 'small' o 'tiny'
     device: str = "cpu"
     compute_type: str = "int8"
     beam_size: int = 3

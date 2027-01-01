@@ -25,7 +25,7 @@ from jarvis.core.state import AgentState, StateManager
 from jarvis.tools.local_connectors import LocalTelegramBridge, register_local_connector_tools
 from jarvis.tools.pc_care import pop_due_reminders, register_pc_care_tools
 from jarvis.ui.pilot_hud import PilotSafetyMonitor, set_global_pilot_monitor
-from jarvis.voice.speaker_verify import verify_speaker
+from jarvis.voice.speaker_verify import get_effective_voice_threshold_info, verify_speaker
 from jarvis.tools.browser import PersistentBrowserManager, register_browser_tools
 from jarvis.tools.desktop import register_desktop_tools
 from jarvis.tools.engineering_utils import register_engineering_tools
@@ -782,9 +782,22 @@ class JarvisApplication:
                                 continue
                             sp_cfg = getattr(self.config.voice, "speaker_id", None)
                             if sp_cfg and sp_cfg.enabled:
-                                ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
+                                is_short_bi = (audio.size / float(max(1, self.config.voice.sample_rate))) < 2.2
+                                use_cal_bi = bool(getattr(sp_cfg, "auto_threshold", True))
+                                ok_spk, sim = verify_speaker(
+                                    audio,
+                                    sample_rate=self.config.voice.sample_rate,
+                                    threshold=sp_cfg.threshold,
+                                    short_utterance=is_short_bi,
+                                    use_calibrated=use_cal_bi,
+                                )
                                 if not ok_spk:
-                                    logger.info("Barge-in ignorado por Voice ID (similitud %.3f < %.2f)", sim, sp_cfg.threshold)
+                                    b_name, eff_bi = get_effective_voice_threshold_info(
+                                        threshold=sp_cfg.threshold,
+                                        short_utterance=is_short_bi,
+                                        use_calibrated=use_cal_bi,
+                                    )
+                                    logger.info("Barge-in ignorado por Voice ID [%s] (similitud %.3f < %.2f)", b_name, sim, eff_bi)
                                     consec_errs = 0
                                     continue
                             self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
@@ -833,15 +846,33 @@ class JarvisApplication:
 
                                 sp_cfg = getattr(self.config.voice, "speaker_id", None)
                                 if sp_cfg and sp_cfg.enabled and event.source != "manual":
-                                    cmd_eff = max(0.55, float(sp_cfg.threshold) - 0.12)
-                                    ok_spk, sim = verify_speaker(audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg.threshold)
+                                    is_short_cmd = (audio.size / float(max(1, self.config.voice.sample_rate))) < 2.2
+                                    use_cal_cmd = bool(getattr(sp_cfg, "auto_threshold", True))
+                                    b_name, cmd_eff = get_effective_voice_threshold_info(
+                                        threshold=sp_cfg.threshold,
+                                        short_utterance=is_short_cmd,
+                                        use_calibrated=use_cal_cmd,
+                                    )
+                                    ok_spk, sim = verify_speaker(
+                                        audio,
+                                        sample_rate=self.config.voice.sample_rate,
+                                        threshold=sp_cfg.threshold,
+                                        short_utterance=is_short_cmd,
+                                        use_calibrated=use_cal_cmd,
+                                    )
                                     if not ok_spk:
-                                        logger.info("Comando ignorado por Voice ID (similitud %.3f < %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
+                                        logger.info(
+                                            "Comando ignorado por Voice ID [%s] (similitud %.3f < %.2f efectivo [base %.2f])",
+                                            b_name, sim, cmd_eff, sp_cfg.threshold,
+                                        )
                                         if self.config.voice.wake_word.play_chimes and not getattr(self.config.ui, "silent_mode", False):
                                             play_chime("error", output_device=self.config.voice.output_device, volume=chime_vol)
                                         consec_errs = 0
                                         continue
-                                    logger.info("Comando aceptado por Voice ID (similitud %.3f >= %.2f efectivo [base %.2f])", sim, cmd_eff, sp_cfg.threshold)
+                                    logger.info(
+                                        "Comando aceptado por Voice ID [%s] (similitud %.3f >= %.2f efectivo [base %.2f])",
+                                        b_name, sim, cmd_eff, sp_cfg.threshold,
+                                    )
 
                                 self.state.set_state(AgentState.THINKING, "Transcribiendo voz...")
                                 tracker.mark_stt_start()
@@ -1022,9 +1053,22 @@ class JarvisApplication:
                             if follow_audio.size > 0 and not self.state.is_paused:
                                 sp_cfg_fw = getattr(self.config.voice, "speaker_id", None)
                                 if sp_cfg_fw and sp_cfg_fw.enabled:
-                                    ok_fw, sim_fw = verify_speaker(follow_audio, sample_rate=self.config.voice.sample_rate, threshold=sp_cfg_fw.threshold)
+                                    is_short_fw = (follow_audio.size / float(max(1, self.config.voice.sample_rate))) < 2.2
+                                    use_cal_fw = bool(getattr(sp_cfg_fw, "auto_threshold", True))
+                                    ok_fw, sim_fw = verify_speaker(
+                                        follow_audio,
+                                        sample_rate=self.config.voice.sample_rate,
+                                        threshold=sp_cfg_fw.threshold,
+                                        short_utterance=is_short_fw,
+                                        use_calibrated=use_cal_fw,
+                                    )
                                     if not ok_fw:
-                                        logger.info("Seguimiento ignorado por Voice ID (TV/tercero, sim=%.3f < %.2f)", sim_fw, sp_cfg_fw.threshold)
+                                        b_fw, eff_fw = get_effective_voice_threshold_info(
+                                            threshold=sp_cfg_fw.threshold,
+                                            short_utterance=is_short_fw,
+                                            use_calibrated=use_cal_fw,
+                                        )
+                                        logger.info("Seguimiento ignorado por Voice ID [%s] (TV/tercero, sim=%.3f < %.2f)", b_fw, sim_fw, eff_fw)
                                         consec_errs = 0
                                         continue
                                 follow_txt = self.stt.transcribe_pcm(follow_audio, sample_rate=self.config.voice.sample_rate)

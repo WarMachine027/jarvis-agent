@@ -36,17 +36,19 @@ class LocalSTT:
         self.download_root = str(download_root) if download_root else None
         self.assistant_name = (assistant_name or "Jarvis").strip()
         self._model: Optional[Any] = None
+        self._model_backend: str = "whisper"  # "whisper" | "parakeet"
         self._wake_model: Optional[Any] = None
         self._wake_model_name: str = ""
         self._wake_load_failed: bool = False
         self._lock = threading.RLock()
 
     def unload(self) -> None:
-        """Libera los modelos faster-whisper de RAM/VRAM."""
+        """Libera los modelos STT (faster-whisper / Parakeet ONNX) de RAM/VRAM."""
         import gc
 
         with self._lock:
             self._model = None
+            self._model_backend = "whisper"
             self._wake_model = None
             self._wake_load_failed = False
             gc.collect()
@@ -57,19 +59,25 @@ class LocalSTT:
                     torch.cuda.empty_cache()
             except Exception:
                 pass
-        logger.info("Modelos STT Whisper descargados de RAM/VRAM.")
+        logger.info("Modelos STT descargados de RAM/VRAM.")
 
     def _cpu_threads(self) -> int:
         return max(2, min(6, (os.cpu_count() or 4) // 2))
 
+    def _is_parakeet_requested(self, size: str) -> bool:
+        s = (size or "").strip().lower()
+        return s in ("parakeet-tdt-v3", "parakeet", "nemo-parakeet-tdt-0.6b-v3")
+
     def load_wake(self) -> Optional[Any]:
-        """Carga un modelo ultraligero (ej. 'tiny') exclusivo para wake words con fallback CUDA->CPU."""
+        """Carga un modelo ligero (ej. 'base' o 'tiny') exclusivo para wake words con fallback CUDA->CPU."""
         with self._lock:
             wake_size = (getattr(self.config, "wake_model_size", "") or "").strip()
-            if not wake_size or wake_size == self.config.model_size:
+            if not wake_size or (wake_size == self.config.model_size and not self._is_parakeet_requested(self.config.model_size)):
                 self.load()
                 self._wake_model_name = self.config.model_size
                 return self._model
+            if self._is_parakeet_requested(wake_size):
+                wake_size = "base"
             if self._wake_model is not None:
                 return self._wake_model
             if self._wake_load_failed:
@@ -276,6 +284,13 @@ class LocalSTT:
             audio_f32 = self._precondition_audio_f32(audio_int16, sample_rate)
         else:
             audio_f32 = audio_int16.astype(np.float32) / 32768.0
+
+        # Ruta Parakeet TDT 0.6B v3 INT8 ONNX (onnx-asr)
+        if self._model_backend == "parakeet":
+            raw_pk = self._model.recognize(audio_f32, sample_rate=sample_rate)
+            if isinstance(raw_pk, list):
+                raw_pk = " ".join(str(x) for x in raw_pk if x)
+            return self._clean_hallucinations(str(raw_pk or "").strip())
         eff_hw = (hotwords if hotwords is not None else self.assistant_name or "").strip() or None
         wake_beam = 2 if (self.wake_model_label or "").lower() in ("tiny", "base") else 1
 
@@ -322,23 +337,41 @@ class LocalSTT:
             if self._model is not None:
                 return
             t0 = time.monotonic()
+            # Motor opcional NVIDIA Parakeet TDT 0.6B v3 INT8 ONNX (via onnx-asr, 25 idiomas incl. español)
+            if self._is_parakeet_requested(self.config.model_size):
+                try:
+                    import onnx_asr  # type: ignore
+
+                    logger.info("Cargando NVIDIA Parakeet TDT 0.6B v3 INT8 ONNX (onnx-asr)...")
+                    self._model = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v3", quantization="int8")
+                    self._model_backend = "parakeet"
+                    logger.info("Parakeet TDT 0.6B v3 INT8 cargado en %.2fs", time.monotonic() - t0)
+                    return
+                except Exception as exc_pk:
+                    logger.warning(
+                        "Parakeet TDT v3 ONNX no disponible (%s); usando faster-whisper 'small' de respaldo.",
+                        exc_pk,
+                    )
+
             from faster_whisper import WhisperModel  # Importación diferida: ahorra ~800-950 MB de RAM privada en reposo
+            whisper_size = "small" if self._is_parakeet_requested(self.config.model_size) else self.config.model_size
+            self._model_backend = "whisper"
             logger.info(
                 "Cargando faster-whisper (%s, device=%s, compute=%s)...",
-                self.config.model_size,
+                whisper_size,
                 self.config.device,
                 self.config.compute_type,
             )
             cpu_threads = self._cpu_threads()
             local_dir = None
             if self.download_root:
-                cand = Path(self.download_root) / self.config.model_size
+                cand = Path(self.download_root) / whisper_size
                 if (cand / "model.bin").exists():
                     local_dir = str(cand)
 
             def _init_model(dev: str, ctype: str, local_only: bool) -> Any:
                 return WhisperModel(
-                    local_dir or self.config.model_size,
+                    local_dir or whisper_size,
                     device=dev,
                     compute_type=ctype,
                     cpu_threads=cpu_threads,
@@ -378,6 +411,13 @@ class LocalSTT:
             audio_f32 = self._precondition_audio_f32(audio_int16, sample_rate)
         else:
             audio_f32 = audio_int16.astype(np.float32) / 32768.0
+
+        # Ruta Parakeet TDT 0.6B v3 INT8 ONNX (onnx-asr)
+        if self._model_backend == "parakeet":
+            raw_pk = self._model.recognize(audio_f32, sample_rate=sample_rate)
+            if isinstance(raw_pk, list):
+                raw_pk = " ".join(str(x) for x in raw_pk if x)
+            return self._clean_hallucinations(str(raw_pk or "").strip())
         # Prompt mínimo y dinámico con el nombre real del asistente (evita alucinaciones tipo OpenUltron #111)
         prompt = initial_prompt
         if prompt is None:

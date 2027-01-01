@@ -96,6 +96,7 @@ from jarvis.voice.speaker_verify import (
     enroll_from_wav,
     enroll_guided_voiceprint,
     enroll_owner_voiceprint,
+    get_effective_voice_threshold_info,
     get_voiceprint_info,
     is_campplus_installed,
     load_owner_voiceprint,
@@ -2729,7 +2730,7 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
             wrap=True,
         ).pack(fill=tk.X, anchor="w", pady=(0, 4))
-        _ModernSlider(c_vid, self.speaker_thr_var, from_=0.42, to=0.92, resolution=0.02, fmt="Umbral: {:.2f}", bg=BG_SURFACE).pack(
+        _ModernSlider(c_vid, self.speaker_thr_var, from_=0.30, to=0.92, resolution=0.02, fmt="Umbral: {:.2f}", bg=BG_SURFACE).pack(
             fill=tk.X, pady=(0, 4)
         )
         self.speaker_thr_var.trace_add("write", lambda *_: self._schedule_save_speaker_id_settings())
@@ -2767,14 +2768,14 @@ class JarvisChatWindow:
         ttk.Combobox(
             s1,
             textvariable=self.stt_model_var,
-            values=["tiny", "base", "small", "medium", "large-v3-turbo"],
+            values=["small", "base", "medium", "large-v3-turbo", "parakeet-tdt-v3", "tiny"],
             state="readonly",
             width=12,
         ).pack(fill=tk.X)
         s2 = tk.Frame(stt_row, bg=BG_SURFACE)
         s2.pack(side=tk.LEFT, fill=tk.X, expand=True)
         tk.Label(s2, text="Modelo Wake Word", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 7, "bold")).pack(anchor="w")
-        self.stt_wake_model_var = tk.StringVar(value=str(getattr(stt_cfg, "wake_model_size", "tiny") or "tiny"))
+        self.stt_wake_model_var = tk.StringVar(value=str(getattr(stt_cfg, "wake_model_size", "base") or "base"))
         ttk.Combobox(
             s2,
             textvariable=self.stt_wake_model_var,
@@ -7039,7 +7040,7 @@ class JarvisChatWindow:
             cfg.llm.keep_alive = "10m"
             cfg.llm.max_agent_steps = 5
             cfg.voice.stt.model_size = "base"
-            cfg.voice.stt.wake_model_size = "tiny"
+            cfg.voice.stt.wake_model_size = "base"
             cfg.voice.stt.beam_size = 1
             # Si hay un modelo rápido instalado (qwen3:1.7b / llama3.2:1b), usarlo para texto/tools
             # y reservar qwen3-vl:4b SOLO para imágenes (evita cuelgues de 3–5 min en CPU)
@@ -7054,23 +7055,23 @@ class JarvisChatWindow:
                     cfg.engine.vision_model = vcand
                     cfg.engine.smart_routing = True
                     break
-            label = f"Portátil Gama Baja ({cfg.llm.model}, num_ctx=2560, think=off, STT base/tiny, visión bajo demanda)"
+            label = f"Portátil Gama Baja ({cfg.llm.model}, num_ctx=2560, think=off, STT base/base, visión bajo demanda)"
         elif profile == "laptop":
             cfg.llm.num_ctx = 4096
             cfg.llm.think = False
             cfg.llm.num_predict = 384
             cfg.llm.keep_alive = "25m"
             cfg.llm.max_agent_steps = 6
-            cfg.voice.stt.model_size = "base"
-            cfg.voice.stt.wake_model_size = "tiny"
-            cfg.voice.stt.beam_size = 1
+            cfg.voice.stt.model_size = "small"
+            cfg.voice.stt.wake_model_size = "base"
+            cfg.voice.stt.beam_size = 2
             inst = {m.get("name", "") for m in self.app.llm.list_models()}
             if "qwen3:1.7b" in inst and "vl" in (cfg.llm.model or "").lower():
                 cfg.engine.vision_model = cfg.llm.model
                 cfg.llm.model = "qwen3:1.7b"
                 cfg.engine.fast_model = "qwen3:1.7b"
                 cfg.engine.smart_routing = True
-            label = f"Portátil CPU ({cfg.llm.model}, num_ctx=4096, think=off, keep_alive=25m, STT base/tiny)"
+            label = f"Portátil CPU ({cfg.llm.model}, num_ctx=4096, think=off, keep_alive=25m, STT small/base)"
         else:
             cfg.llm.num_ctx = 12288
             cfg.llm.think = False
@@ -7078,9 +7079,9 @@ class JarvisChatWindow:
             cfg.llm.keep_alive = "90s"
             cfg.llm.max_agent_steps = 10
             cfg.voice.stt.model_size = "small"
-            cfg.voice.stt.wake_model_size = "tiny"
+            cfg.voice.stt.wake_model_size = "base"
             cfg.voice.stt.beam_size = 3
-            label = "Escritorio GPU (num_ctx=12288, num_predict=1024, keep_alive=90s, STT small/tiny beam=3)"
+            label = "Escritorio GPU (num_ctx=12288, num_predict=1024, keep_alive=90s, STT small/base beam=3)"
         save_config(cfg, self.config_path)
         self.app.llm.config = cfg.llm
         self.ctx_var.set(str(cfg.llm.num_ctx))
@@ -7088,6 +7089,13 @@ class JarvisChatWindow:
         self.predict_var.set(str(cfg.llm.num_predict))
         self.keep_alive_var.set(str(cfg.llm.keep_alive))
         self.steps_var.set(str(cfg.llm.max_agent_steps))
+        if hasattr(self, "stt_model_var"):
+            self.stt_model_var.set(cfg.voice.stt.model_size)
+        if hasattr(self, "stt_wake_model_var"):
+            self.stt_wake_model_var.set(cfg.voice.stt.wake_model_size)
+        if self.app.stt is not None:
+            self.app.stt.config = cfg.voice.stt
+            self.app.stt.unload()
         self._log_console(f"✓ Perfil aplicado y guardado: {label}", "ok")
 
     def _save_hotkeys_settings(self) -> None:
@@ -7673,46 +7681,96 @@ class JarvisChatWindow:
         vp = get_voiceprint_info()
         wt = get_wake_templates_info()
         eng_txt = "CAM++ Neural ✓" if vp.get("campplus_installed") else "MFCC (sin CAM++)"
-        vp_txt = f"Huella: {vp['samples']} muestra(s) ({vp['backend'].upper()})" if vp.get("enrolled") else "Huella: sin registrar"
-        wt_txt = f"Wake DTW: {wt['count']}× '{wt['wake_word']}'" if wt.get("enrolled") else "Wake DTW: sin calibrar"
+        cal_val = vp.get("calibrated_threshold")
+        cal_s = f" · cal {cal_val:.2f}" if isinstance(cal_val, (int, float)) and vp.get("enrolled") else ""
+        vp_txt = f"Huella: {vp['samples']} muestra(s) ({vp['backend'].upper()}{cal_s})" if vp.get("enrolled") else "Huella: sin registrar"
+        trained = wt.get("trained_words") or {}
+        if trained:
+            wt_items = ", ".join(f"'{k}'({v})" for k, v in list(trained.items())[:3])
+            if len(trained) > 3:
+                wt_items += f" +{len(trained) - 3}"
+            wt_txt = f"Wake DTW: {wt_items}"
+        elif wt.get("enrolled"):
+            wt_txt = f"Wake DTW: {wt['count']}× '{wt['wake_word']}'"
+        else:
+            wt_txt = "Wake DTW: sin calibrar"
         self.voice_id_status_lbl.config(
             text=f"{vp_txt} · {wt_txt}\nMotor: {eng_txt}",
             fg=GREEN if (vp.get("enrolled") or wt.get("enrolled")) else FG_MUTED,
         )
 
     def _open_voice_id_wizard(self) -> None:
-        """Asistente guiado para Voice ID (CAM++ Neural ONNX) + lectura de guion + 4× calibración de Wake Word."""
+        """Asistente guiado para Voice ID (CAM++ Neural ONNX) + guion balanceado + calibración multi-Wake Word."""
         from tkinter import filedialog
         from jarvis.voice.audio import compute_rms
 
-        win = _DarkModal(self.root, "Calibración Guiada de Voz (Voice ID CAM++ & Wake Word)", width=800, height=690)
+        win = _DarkModal(self.root, "Calibración Guiada de Voz (Voice ID CAM++ & Wake Word)", width=820, height=710)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
         tk.Label(
             hdr,
-            text="🎙 Calibración Guiada — Huella Vocal Neural (CAM++) + Tu Wake Word",
+            text="🎙 Calibración Guiada — Huella Vocal Neural (CAM++) + Tus Wake Words",
             bg=BG_SURFACE,
             fg="#ffffff",
             font=("Segoe UI", 12, "bold"),
         ).pack(anchor="w", padx=16, pady=(10, 2))
         tk.Label(
             hdr,
-            text="Lee las 3 frases preescritas y pronuncia tu wake word 4 veces para crear tu huella vocal neural y plantillas acústicas DTW.",
+            text=(
+                "Lee las frases del guion balanceado (mínimo 3 recomendadas) y pronuncia tus wake words 4 veces "
+                "para crear tu huella vocal neural (512-dim) y plantillas acústicas DTW."
+            ),
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
+            wraplength=770,
+            justify=tk.LEFT,
         ).pack(anchor="w", padx=16, pady=(0, 8))
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 10))
         self._make_btn(foot, "Cerrar", win.destroy, padx=12, pady=4).pack(side=tk.RIGHT)
 
-        body = tk.Frame(win, bg=BG_CANVAS)
-        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+        # Contenedor scrollable para adaptarse sin recortes a pantallas 1366×768 o escalado 150% DPI
+        scroll_host = tk.Frame(win, bg=BG_CANVAS)
+        scroll_host.pack(fill=tk.BOTH, expand=True, padx=12, pady=(6, 4))
+        wiz_canvas = tk.Canvas(scroll_host, bg=BG_CANVAS, highlightthickness=0, bd=0)
+        wiz_sb = ttk.Scrollbar(scroll_host, orient=tk.VERTICAL, command=wiz_canvas.yview, style="Dark.Vertical.TScrollbar")
+        wiz_canvas.configure(yscrollcommand=wiz_sb.set)
+        wiz_sb.pack(side=tk.RIGHT, fill=tk.Y)
+        wiz_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        body = tk.Frame(wiz_canvas, bg=BG_CANVAS)
+        body_win = wiz_canvas.create_window((0, 0), window=body, anchor="nw")
+
+        def _sync_wiz_scroll(_ev=None) -> None:
+            try:
+                wiz_canvas.configure(scrollregion=wiz_canvas.bbox("all"))
+            except Exception:
+                pass
+
+        def _sync_wiz_width(ev) -> None:
+            try:
+                wiz_canvas.itemconfigure(body_win, width=max(320, ev.width - 8))
+            except Exception:
+                pass
+
+        body.bind("<Configure>", _sync_wiz_scroll)
+        wiz_canvas.bind("<Configure>", _sync_wiz_width)
+
+        def _on_wiz_wheel(ev) -> None:
+            try:
+                if wiz_canvas.winfo_exists():
+                    wiz_canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
+            except Exception:
+                pass
+
+        wiz_canvas.bind_all("<MouseWheel>", _on_wiz_wheel, add="+")
+        win.bind("<Destroy>", lambda _e: wiz_canvas.unbind_all("<MouseWheel>") if _e.widget is win else None)
 
         # ---- 0. Motor Neural CAM++ ONNX (28 MB, 0 MB VRAM) ----
         m_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
-        m_rc.pack(fill=tk.X, pady=(0, 8))
+        m_rc.pack(fill=tk.X, padx=4, pady=(2, 8))
         m_row = tk.Frame(m_rc.body, bg=BG_SURFACE)
         m_row.pack(fill=tk.X, padx=12, pady=8)
         camp_lbl = tk.Label(
@@ -7771,6 +7829,17 @@ class JarvisChatWindow:
         # Estado de la sesión guiada
         asst_name = (self.app.config.identity.name or "Jarvis").strip()
         scripts = [s.format(name=asst_name) for s in ENROLLMENT_SCRIPT_LINES]
+        wake_candidates: list[str] = []
+        seen_wk: set[str] = set()
+        for cand in [asst_name] + list(getattr(self.app.config.voice.wake_word, "keywords", None) or []):
+            c_clean = (cand or "").strip()
+            if c_clean and c_clean.lower() not in seen_wk:
+                seen_wk.add(c_clean.lower())
+                wake_candidates.append(c_clean)
+        if not wake_candidates:
+            wake_candidates = [asst_name]
+
+        wake_target_var = tk.StringVar(value=wake_candidates[0])
         state_wiz: dict[str, Any] = {
             "script_idx": 0,
             "script_clips": [None] * len(scripts),
@@ -7779,15 +7848,30 @@ class JarvisChatWindow:
             "recording": False,
         }
 
-        # ---- 1. Paso 1: Guion balanceado (3 frases) ----
+        def _rms_quality_label(rms: float) -> tuple[str, str]:
+            if rms < 160.0:
+                return f"RMS={rms:.0f} (Muy bajo ⚠ — acércate)", RED
+            if rms > 12000.0:
+                return f"RMS={rms:.0f} (Saturado ⚠ — aléjate un poco)", ACCENT_BRIGHT
+            if rms < 320.0:
+                return f"RMS={rms:.0f} (Suave · aceptable ✓)", ACCENT_TEXT
+            return f"RMS={rms:.0f} (Nítido ✓)", GREEN
+
+        # ---- 1. Paso 1: Guion balanceado (5 frases) ----
         s_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER_FOCUS, radius=11, pad=2)
-        s_rc.pack(fill=tk.X, pady=(0, 8))
+        s_rc.pack(fill=tk.X, padx=4, pady=(0, 8))
         s_body = s_rc.body
         s_top = tk.Frame(s_body, bg=BG_SURFACE)
         s_top.pack(fill=tk.X, padx=12, pady=(8, 4))
-        s_step_lbl = tk.Label(s_top, text=f"PASO 1 · LECTURA DE GUION (1/{len(scripts)})", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold"))
+        s_step_lbl = tk.Label(
+            s_top,
+            text=f"PASO 1 · LECTURA DE GUION FONÉTICO (1/{len(scripts)})",
+            bg=BG_SURFACE,
+            fg=ACCENT_BRIGHT,
+            font=("Segoe UI", 8, "bold"),
+        )
         s_step_lbl.pack(side=tk.LEFT)
-        s_prog_lbl = tk.Label(s_top, text="0/3 grabadas", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
+        s_prog_lbl = tk.Label(s_top, text=f"0/{len(scripts)} grabadas", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
         s_prog_lbl.pack(side=tk.RIGHT)
 
         s_quote_lbl = tk.Label(
@@ -7806,7 +7890,14 @@ class JarvisChatWindow:
 
         s_ctrl = tk.Frame(s_body, bg=BG_SURFACE)
         s_ctrl.pack(fill=tk.X, padx=12, pady=(0, 8))
-        s_status = tk.Label(s_ctrl, text="Pulsa 'Grabar frase' y lee el texto en voz natural.", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        s_status = tk.Label(
+            s_ctrl,
+            text="Pulsa 'Grabar frase' y lee con tu tono habitual (graba 3 a 5 frases a distancia normal de tu PC).",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+            anchor="w",
+        )
         s_status.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         def _update_script_ui() -> None:
@@ -7814,8 +7905,9 @@ class JarvisChatWindow:
                 return
             idx = state_wiz["script_idx"]
             done_n = sum(1 for c in state_wiz["script_clips"] if c is not None)
-            s_step_lbl.config(text=f"PASO 1 · LECTURA DE GUION ({idx + 1}/{len(scripts)})")
-            s_prog_lbl.config(text=f"{done_n}/{len(scripts)} grabadas", fg=GREEN if done_n == len(scripts) else FG_MUTED)
+            mark = " ✓" if state_wiz["script_clips"][idx] is not None else ""
+            s_step_lbl.config(text=f"PASO 1 · LECTURA DE GUION FONÉTICO ({idx + 1}/{len(scripts)}{mark})")
+            s_prog_lbl.config(text=f"{done_n}/{len(scripts)} grabadas", fg=GREEN if done_n >= 3 else FG_MUTED)
             s_quote_lbl.config(text=f"«{scripts[idx]}»")
 
         def _record_script_clip() -> None:
@@ -7835,7 +7927,7 @@ class JarvisChatWindow:
                     audio = record_command(
                         sample_rate=sr,
                         input_device=self.app.config.voice.input_device,
-                        rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.55),
+                        rms_threshold=max(100.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.45),
                         silence_duration_sec=1.5,
                         max_duration_sec=12.0,
                         initial_wait_sec=6.0,
@@ -7849,11 +7941,12 @@ class JarvisChatWindow:
                         if not win.winfo_exists():
                             return
                         rec_s_btn.config(state=tk.NORMAL, text="🎤 Grabar frase")
-                        if dur < 1.2 or rms < 160.0:
-                            s_status.config(text=f"⚠ Audio muy corto o bajo ({dur:.1f}s, RMS={rms:.0f}). Repite más cerca del micrófono.", fg=RED)
+                        q_txt, q_col = _rms_quality_label(rms)
+                        if dur < 1.2 or rms < 110.0:
+                            s_status.config(text=f"⚠ Audio muy corto o bajo ({dur:.1f}s, {q_txt}). Repite.", fg=RED)
                             return
                         state_wiz["script_clips"][idx] = audio
-                        s_status.config(text=f"✓ Frase {idx + 1} capturada ({dur:.1f}s, RMS={rms:.0f} — nítido).", fg=GREEN)
+                        s_status.config(text=f"✓ Frase {idx + 1} capturada ({dur:.1f}s, {q_txt}).", fg=q_col)
                         if idx + 1 < len(scripts):
                             state_wiz["script_idx"] = idx + 1
                         _update_script_ui()
@@ -7891,18 +7984,45 @@ class JarvisChatWindow:
         rec_s_btn = self._make_primary_btn(s_ctrl, "🎤 Grabar frase", _record_script_clip, padx=10, pady=3)
         rec_s_btn.pack(side=tk.RIGHT, padx=(6, 0))
 
-        # ---- 2. Paso 2: 4 repeticiones de Wake Word ----
+        # ---- 2. Paso 2: Calibración Multi-Wake-Word (4 repeticiones por palabra) ----
         w_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
-        w_rc.pack(fill=tk.X, pady=(0, 8))
+        w_rc.pack(fill=tk.X, padx=4, pady=(0, 8))
         w_body = w_rc.body
         w_top = tk.Frame(w_body, bg=BG_SURFACE)
         w_top.pack(fill=tk.X, padx=12, pady=(8, 4))
-        tk.Label(w_top, text=f"PASO 2 · CALIBRACIÓN DE WAKE WORD («{asst_name}»)", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT)
+        tk.Label(w_top, text="PASO 2 · CALIBRACIÓN DE WAKE WORD (DTW MULTI-PALABRA)", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT)
         w_cnt_lbl = tk.Label(w_top, text="0/4 repeticiones", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
         w_cnt_lbl.pack(side=tk.RIGHT)
+
+        w_sel_row = tk.Frame(w_body, bg=BG_SURFACE)
+        w_sel_row.pack(fill=tk.X, padx=12, pady=(0, 4))
+        tk.Label(w_sel_row, text="Palabra a calibrar:", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(0, 6))
+        wake_combo = ttk.Combobox(w_sel_row, textvariable=wake_target_var, values=wake_candidates, width=22)
+        wake_combo.pack(side=tk.LEFT, padx=(0, 10))
+        w_trained_lbl = tk.Label(w_sel_row, text="", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8), anchor="w")
+        w_trained_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        def _refresh_trained_wake_lbl() -> None:
+            if not win.winfo_exists():
+                return
+            wt_i = get_wake_templates_info()
+            tw = wt_i.get("trained_words") or {}
+            if tw:
+                w_trained_lbl.config(
+                    text="Entrenadas: " + ", ".join(f"«{k}» ({v})" for k, v in tw.items()),
+                    fg=GREEN,
+                )
+            else:
+                w_trained_lbl.config(text="Sin plantillas DTW guardadas aún", fg=FG_MUTED)
+
+        _refresh_trained_wake_lbl()
+
         w_status = tk.Label(
             w_body,
-            text=f"Pronuncia «{asst_name}» con tu tono natural 4 veces. Cada toma entrena tu plantilla acústica DTW y aprende cómo te transcribe Whisper.",
+            text=(
+                f"Pronuncia «{wake_target_var.get()}» 4 veces con tu tono natural. "
+                "Puedes repetir este paso para calibrar también tus otras wake words (ej. 'emerge', 'oye ultrón')."
+            ),
             bg=BG_SURFACE,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
@@ -7914,13 +8034,27 @@ class JarvisChatWindow:
         w_ctrl = tk.Frame(w_body, bg=BG_SURFACE)
         w_ctrl.pack(fill=tk.X, padx=12, pady=(0, 8))
 
+        def _on_wake_word_selected(_ev=None) -> None:
+            cur_w = wake_target_var.get().strip() or asst_name
+            state_wiz["wake_clips"].clear()
+            state_wiz["wake_transcripts"].clear()
+            w_cnt_lbl.config(text="0/4 repeticiones", fg=FG_MUTED)
+            rec_w_btn.config(text=f"🎤 Grabar «{cur_w}»")
+            w_status.config(
+                text=f"Listo para calibrar «{cur_w}»: pronúnciala 4 veces seguidas (pausa breve entre tomas).",
+                fg=FG_SECONDARY,
+            )
+
+        wake_combo.bind("<<ComboboxSelected>>", _on_wake_word_selected)
+
         def _record_wake_clip() -> None:
             if state_wiz["recording"]:
                 return
+            cur_w = wake_target_var.get().strip() or asst_name
             state_wiz["recording"] = True
             n_cur = len(state_wiz["wake_clips"]) + 1
-            rec_w_btn.config(state=tk.DISABLED, text=f"● Di «{asst_name}»...")
-            w_status.config(text=f"🎤 Repetición {n_cur}/4: di «{asst_name}» ahora...", fg=BLUE_INFO)
+            rec_w_btn.config(state=tk.DISABLED, text=f"● Di «{cur_w}»...")
+            w_status.config(text=f"🎤 Repetición {n_cur}/4: di «{cur_w}» ahora...", fg=BLUE_INFO)
 
             def _w() -> None:
                 was_paused = self.app.state.is_paused
@@ -7931,7 +8065,7 @@ class JarvisChatWindow:
                     audio = record_command(
                         sample_rate=sr,
                         input_device=self.app.config.voice.input_device,
-                        rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.55),
+                        rms_threshold=max(100.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.45),
                         silence_duration_sec=0.85,
                         max_duration_sec=3.5,
                         initial_wait_sec=5.0,
@@ -7940,9 +8074,9 @@ class JarvisChatWindow:
                     dur = audio.size / float(sr) if audio.size else 0.0
                     rms = compute_rms(audio) if audio.size else 0.0
                     heard = ""
-                    if dur >= 0.28 and rms >= 150.0 and self.app.stt is not None:
+                    if dur >= 0.28 and rms >= 110.0 and self.app.stt is not None:
                         try:
-                            heard = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=asst_name)
+                            heard = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=cur_w)
                         except Exception:
                             heard = ""
 
@@ -7950,9 +8084,10 @@ class JarvisChatWindow:
                         state_wiz["recording"] = False
                         if not win.winfo_exists():
                             return
-                        rec_w_btn.config(state=tk.NORMAL, text=f"🎤 Grabar «{asst_name}»")
-                        if dur < 0.25 or rms < 150.0:
-                            w_status.config(text=f"⚠ No se detectó voz clara ({dur:.2f}s, RMS={rms:.0f}). Intenta de nuevo.", fg=RED)
+                        rec_w_btn.config(state=tk.NORMAL, text=f"🎤 Grabar «{cur_w}»")
+                        q_txt, _ = _rms_quality_label(rms)
+                        if dur < 0.25 or rms < 110.0:
+                            w_status.config(text=f"⚠ No se detectó voz clara ({dur:.2f}s, {q_txt}). Intenta de nuevo.", fg=RED)
                             return
                         state_wiz["wake_clips"].append(audio)
                         if heard:
@@ -7960,7 +8095,7 @@ class JarvisChatWindow:
                         cnt = len(state_wiz["wake_clips"])
                         w_cnt_lbl.config(text=f"{cnt}/4 repeticiones", fg=GREEN if cnt >= 4 else ACCENT_TEXT)
                         w_status.config(
-                            text=f"✓ Toma {cnt}/4 guardada ({dur:.2f}s) · Whisper escuchó: «{heard or '(solo acústica)'}».",
+                            text=f"✓ Toma {cnt}/4 de «{cur_w}» ({dur:.2f}s, {q_txt}) · STT escuchó: «{heard or '(solo acústica)'}».",
                             fg=GREEN,
                         )
 
@@ -7970,7 +8105,7 @@ class JarvisChatWindow:
                         "call",
                         lambda e=exc: (
                             state_wiz.__setitem__("recording", False),
-                            rec_w_btn.config(state=tk.NORMAL, text=f"🎤 Grabar «{asst_name}»") if win.winfo_exists() else None,
+                            rec_w_btn.config(state=tk.NORMAL, text=f"🎤 Grabar «{cur_w}»") if win.winfo_exists() else None,
                             w_status.config(text=f"Error: {e}", fg=RED) if win.winfo_exists() else None,
                         ),
                     )
@@ -7980,7 +8115,7 @@ class JarvisChatWindow:
 
             threading.Thread(target=_w, name="WizardWakeRec", daemon=True).start()
 
-        rec_w_btn = self._make_primary_btn(w_ctrl, f"🎤 Grabar «{asst_name}»", _record_wake_clip, padx=10, pady=3)
+        rec_w_btn = self._make_primary_btn(w_ctrl, f"🎤 Grabar «{wake_target_var.get()}»", _record_wake_clip, padx=10, pady=3)
         rec_w_btn.pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(
             w_ctrl,
@@ -7997,14 +8132,14 @@ class JarvisChatWindow:
 
         # ---- 3. Paso 3: Guardar, Probar en vivo o Importar WAV ----
         t_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
-        t_rc.pack(fill=tk.X)
+        t_rc.pack(fill=tk.X, padx=4, pady=(0, 4))
         t_body = t_rc.body
-        tk.Label(t_body, text="PASO 3 · GUARDAR Y PROBAR EN VIVO", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold")).pack(
+        tk.Label(t_body, text="PASO 3 · GUARDAR, AUTO-CALIBRAR Y PROBAR EN VIVO", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold")).pack(
             anchor="w", padx=12, pady=(8, 4)
         )
         res_lbl = tk.Label(
             t_body,
-            text="Cuando tengas al menos 1 frase del guion y/o 2 repeticiones de tu wake word, pulsa 'Guardar perfil calibrado'.",
+            text="Cuando tengas frases del Paso 1 y/o repeticiones del Paso 2, pulsa 'Guardar perfil calibrado' y luego 'Probar en vivo'.",
             bg=BG_INPUT,
             fg=FG_SECONDARY,
             font=("Consolas", 8),
@@ -8022,36 +8157,43 @@ class JarvisChatWindow:
         def _save_calibrated() -> None:
             sc = [c for c in state_wiz["script_clips"] if c is not None]
             wc = list(state_wiz["wake_clips"])
+            cur_w = wake_target_var.get().strip() or asst_name
             if not sc and not wc:
                 res_lbl.config(text="⚠ Graba primero al menos una frase del Paso 1 o repeticiones del Paso 2.", fg=RED)
                 return
             sr = int(self.app.config.voice.sample_rate)
             msgs: list[str] = []
-            vp_res = enroll_guided_voiceprint(sc, wc, sample_rate=sr)
-            msgs.append(vp_res.get("message", ""))
-            if vp_res.get("ok"):
-                cal_t = float(vp_res.get("calibrated_threshold", 0.56))
-                self.speaker_thr_var.set(cal_t)
-                self.speaker_id_var.set(True)
-                self._save_speaker_id_settings()
+            ok_any = False
+            if sc or (wc and not get_voiceprint_info().get("enrolled")):
+                vp_res = enroll_guided_voiceprint(sc, wc, sample_rate=sr)
+                msgs.append(vp_res.get("message", ""))
+                if vp_res.get("ok"):
+                    ok_any = True
+                    cal_t = float(vp_res.get("calibrated_threshold", 0.44))
+                    self.speaker_thr_var.set(cal_t)
+                    self.speaker_id_var.set(True)
+                    self._save_speaker_id_settings()
             if wc:
-                wt_res = enroll_wake_templates(asst_name, wc, whisper_transcripts=state_wiz["wake_transcripts"], sample_rate=sr)
+                wt_res = enroll_wake_templates(cur_w, wc, whisper_transcripts=state_wiz["wake_transcripts"], sample_rate=sr)
                 msgs.append(wt_res.get("message", ""))
                 if wt_res.get("ok"):
+                    ok_any = True
                     self.app.config.voice.wake_word.use_acoustic_templates = True
                     if hasattr(self, "acoustic_tpl_var"):
                         self.acoustic_tpl_var.set(True)
                     save_config(self.app.config, self.config_path)
-            res_lbl.config(text="\n".join(msgs), fg=GREEN if vp_res.get("ok") else ACCENT_BRIGHT)
+            res_lbl.config(text="\n".join(msgs), fg=GREEN if ok_any else ACCENT_BRIGHT)
             self._refresh_voice_id_status_lbl()
+            _refresh_trained_wake_lbl()
             self._log_console(" | ".join(msgs), "ok")
 
         def _live_test() -> None:
             if state_wiz["recording"]:
                 return
+            cur_w = wake_target_var.get().strip() or asst_name
             state_wiz["recording"] = True
             test_btn.config(state=tk.DISABLED, text="● Escuchando prueba...")
-            res_lbl.config(text=f"🎧 Di «{asst_name}» o una frase de prueba ahora...", fg=BLUE_INFO)
+            res_lbl.config(text=f"🎧 Di «{cur_w}» o una orden de prueba ahora (ej. 'abre WhatsApp')...", fg=BLUE_INFO)
 
             def _w() -> None:
                 was_paused = self.app.state.is_paused
@@ -8062,37 +8204,63 @@ class JarvisChatWindow:
                     audio = record_command(
                         sample_rate=sr,
                         input_device=self.app.config.voice.input_device,
-                        rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.55),
+                        rms_threshold=max(100.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.45),
                         silence_duration_sec=1.1,
-                        max_duration_sec=5.0,
+                        max_duration_sec=5.5,
                         initial_wait_sec=5.0,
                         use_silero_vad=True,
+                    )
+                    dur = audio.size / float(sr) if audio.size else 0.0
+                    rms = compute_rms(audio) if audio.size else 0.0
+                    is_short = dur < 2.2
+                    sp_cfg = self.app.config.voice.speaker_id
+                    use_cal = bool(getattr(sp_cfg, "auto_threshold", True))
+                    b_name, eff_thr = get_effective_voice_threshold_info(
+                        threshold=float(sp_cfg.threshold),
+                        short_utterance=is_short,
+                        use_calibrated=use_cal,
                     )
                     ok_v, sim_v = verify_speaker(
                         audio,
                         sample_rate=sr,
-                        threshold=float(self.app.config.voice.speaker_id.threshold),
-                        short_utterance=(audio.size / float(sr) < 2.2),
+                        threshold=float(sp_cfg.threshold),
+                        short_utterance=is_short,
+                        use_calibrated=use_cal,
                     )
-                    dtw_ok, dtw_dist, _ = match_wake_template(audio, sample_rate=sr, expected_wake=asst_name)
-                    heard = ""
+                    allowed_w = list(getattr(self.app.config.voice.wake_word, "keywords", None) or [cur_w])
+                    if cur_w not in allowed_w:
+                        allowed_w.append(cur_w)
+                    dtw_ok, dtw_dist, _ = match_wake_template(
+                        audio, sample_rate=sr, expected_wake=cur_w, allowed_keywords=allowed_w
+                    )
+                    heard_wake = ""
+                    heard_cmd = ""
                     if self.app.stt is not None and audio.size > int(sr * 0.25):
                         try:
-                            heard = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=asst_name)
+                            heard_wake = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=", ".join(allowed_w[:5]))
                         except Exception:
-                            heard = ""
+                            heard_wake = ""
+                        if dur >= 1.5:
+                            try:
+                                heard_cmd = self.app.stt.transcribe_pcm(audio, sample_rate=sr)
+                            except Exception:
+                                heard_cmd = ""
 
                     def _fin() -> None:
                         state_wiz["recording"] = False
                         if not win.winfo_exists():
                             return
                         test_btn.config(state=tk.NORMAL, text="🎧 Probar en vivo")
-                        summary = (
-                            f"Voice ID: {'✓ ERES TÚ' if ok_v else '✗ NO COINCIDE'} (similitud={sim_v:.3f})\n"
-                            f"Plantilla Wake DTW: {'✓ COINCIDE' if dtw_ok else '—'} (distancia={dtw_dist:.3f})\n"
-                            f"Whisper escuchó: «{heard or '(vacío)'}»"
-                        )
-                        res_lbl.config(text=summary, fg=GREEN if (ok_v or dtw_ok) else ACCENT_BRIGHT)
+                        q_txt, _ = _rms_quality_label(rms)
+                        lines_out = [
+                            f"Audio: {dur:.2f}s · {q_txt}",
+                            f"Voice ID [{b_name}]: {'✓ ERES TÚ' if ok_v else '✗ NO COINCIDE'} (sim={sim_v:.3f} vs umbral {eff_thr:.2f})",
+                            f"Plantilla Wake DTW: {'✓ COINCIDE' if dtw_ok else '—'} (dist={dtw_dist:.3f})",
+                            f"STT Wake ({self.app.stt.wake_model_label if self.app.stt else 'STT'}): «{heard_wake or '(vacío)'}»",
+                        ]
+                        if heard_cmd:
+                            lines_out.append(f"STT Comando ({self.app.config.voice.stt.model_size}): «{heard_cmd}»")
+                        res_lbl.config(text="\n".join(lines_out), fg=GREEN if (ok_v or dtw_ok) else ACCENT_BRIGHT)
 
                     self._enqueue("call", _fin)
                 except Exception as exc:
@@ -8110,6 +8278,18 @@ class JarvisChatWindow:
 
             threading.Thread(target=_w, name="WizardLiveTest", daemon=True).start()
 
+        def _apply_wav_enrollment(wav_path: str | Path, replace: bool = False) -> None:
+            ok_i, msg_i = enroll_from_wav(wav_path, replace=replace)
+            res_lbl.config(text=msg_i, fg=GREEN if ok_i else RED)
+            if ok_i:
+                vp_new = get_voiceprint_info()
+                cal_t = float(vp_new.get("calibrated_threshold", 0.44))
+                self.speaker_thr_var.set(cal_t)
+                self.speaker_id_var.set(True)
+                self._save_speaker_id_settings()
+                self._refresh_voice_id_status_lbl()
+                self._log_console(msg_i, "ok")
+
         def _import_wav() -> None:
             p = filedialog.askopenfilename(
                 parent=win,
@@ -8118,21 +8298,29 @@ class JarvisChatWindow:
             )
             if not p:
                 return
-            ok_i, msg_i = enroll_from_wav(p, replace=False)
-            res_lbl.config(text=msg_i, fg=GREEN if ok_i else RED)
-            if ok_i:
-                self.speaker_id_var.set(True)
-                self._save_speaker_id_settings()
-                self._refresh_voice_id_status_lbl()
+            _apply_wav_enrollment(p, replace=False)
 
         self._make_primary_btn(t_btns, "✓ Guardar perfil calibrado", _save_calibrated, padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
         test_btn = self._make_soft_btn(t_btns, "🎧 Probar en vivo", _live_test, padx=10, pady=4)
         test_btn.pack(side=tk.LEFT, padx=(0, 6))
+        mi_voz_path = PROJECT_ROOT / "models" / "voices_custom" / "mi_voz.wav"
+        if mi_voz_path.exists():
+            self._make_soft_btn(
+                t_btns,
+                "⚡ Usar mi_voz.wav",
+                lambda p=mi_voz_path: _apply_wav_enrollment(p, replace=True),
+                padx=8,
+                pady=4,
+            ).pack(side=tk.LEFT, padx=(0, 6))
         self._make_btn(t_btns, "📂 Importar WAV...", _import_wav, padx=8, pady=4).pack(side=tk.LEFT)
         self._make_btn(
             t_btns,
             "🗑 Borrar todo",
-            lambda: (self._clear_voice_id(), res_lbl.config(text="Huella vocal y plantillas Wake Word borradas.", fg=FG_MUTED)),
+            lambda: (
+                self._clear_voice_id(),
+                _refresh_trained_wake_lbl(),
+                res_lbl.config(text="Huella vocal y plantillas Wake Word borradas.", fg=FG_MUTED),
+            ),
             bg=RED_SOFT,
             fg="#fda4af",
             hover_bg=RED_HOVER,
@@ -10323,9 +10511,9 @@ class JarvisChatWindow:
             if hasattr(self, "acoustic_tpl_var"):
                 v.wake_word.use_acoustic_templates = bool(self.acoustic_tpl_var.get())
             if hasattr(self, "stt_model_var"):
-                old_stt_pair = (v.stt.model_size, getattr(v.stt, "wake_model_size", "tiny"))
+                old_stt_pair = (v.stt.model_size, getattr(v.stt, "wake_model_size", "base"))
                 v.stt.model_size = self.stt_model_var.get().strip() or "small"
-                v.stt.wake_model_size = self.stt_wake_model_var.get().strip() or "tiny"
+                v.stt.wake_model_size = self.stt_wake_model_var.get().strip() or "base"
                 raw_hw = [w.strip() for w in self.stt_hotwords_var.get().split(",") if w.strip()]
                 v.stt.custom_hotwords = raw_hw
                 if self.app.stt is not None:
