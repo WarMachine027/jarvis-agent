@@ -53,6 +53,7 @@ class WakeWordConfig(BaseModel):
     continuous_followup: bool = True
     followup_window_sec: float = 5.0
     use_silero_vad: bool = True
+    use_acoustic_templates: bool = True
     barge_in_enabled: bool = True
     barge_in_threshold: float = 0.72
     barge_in_min_speech_ms: int = 380
@@ -61,10 +62,22 @@ class WakeWordConfig(BaseModel):
 
 class STTConfig(BaseModel):
     model_size: str = "small"
-    wake_model_size: str = "tiny"  # Modelo ultraligero solo para wake word (~5x-8x más rápido en CPU)
+    wake_model_size: str = "tiny"  # Modelo ultraligero solo para wake word (~5x-8x más rápido en CPU; 'base' recomendado en español)
     device: str = "cpu"
     compute_type: str = "int8"
     beam_size: int = 3
+    audio_precondition: bool = True
+    custom_hotwords: list[str] = Field(
+        default_factory=lambda: [
+            "SolidWorks",
+            "Spotify",
+            "WhatsApp",
+            "AliExpress",
+            "Discord",
+            "Edge",
+            "GitHub",
+        ]
+    )
 
 
 class TTSConfig(BaseModel):
@@ -102,6 +115,9 @@ class SpeakerIDConfig(BaseModel):
     enabled: bool = False
     threshold: float = 0.78
     short_margin: float = 0.08  # Margen honesto y estricto para wake words cortos (<2.4 s); comandos usan threshold exacto
+    backend: str = "auto"  # "auto" (CAM++ neural ONNX si está instalado, si no MFCC) | "campplus" | "mfcc"
+    model_path: str = "models/speaker_id/wespeaker_en_voxceleb_CAM++_LM.onnx"
+    auto_threshold: bool = True
 
 
 class VoiceConfig(BaseModel):

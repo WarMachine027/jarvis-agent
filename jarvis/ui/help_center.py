@@ -709,6 +709,19 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         action_key="tab_voice",
         action_label="Abrir ajustes de Voz →",
     ),
+    QAEntry(
+        category="Voz y Clonación",
+        question="El asistente no reconoce bien mi voz o confunde mi wake word con otras palabras, ¿cómo lo calibro?",
+        answer=(
+            "1. Ve a **Voz → Verificación de voz (Voice ID · CAM++)** y pulsa **«🎙 Calibración Guiada (Guion + Wake)...»**.\n"
+            "2. Descarga en 1 clic el motor neural **CAM++ ONNX (28 MB, 0.68% EER, 0 MB VRAM)**.\n"
+            "3. **Paso 1:** lee las 3 frases preescritas en español (cubre todos los fonemas y calibra tu umbral automáticamente).\n"
+            "4. **Paso 2:** pronuncia tu wake word 4 veces; esto crea tus **plantillas acústicas personales (Subsequence DTW)** para que te reconozca incluso si Whisper escribe otra palabra.\n"
+            "5. En **Reconocimiento de voz (STT · Whisper)**, cambia *Modelo Wake Word* de `tiny` a **`base`** o **`small`** y añade tus palabras frecuentes en **Hotwords** (ej. `SolidWorks, AliExpress, AC/DC`)."
+        ),
+        action_key="tab_voice",
+        action_label="Abrir Calibración Guiada →",
+    ),
 )
 
 QA_CATEGORIES: tuple[str, ...] = (

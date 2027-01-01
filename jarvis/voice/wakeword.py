@@ -27,6 +27,7 @@ from jarvis.core.state import AgentState, StateManager
 from jarvis.voice.audio import compute_rms
 from jarvis.voice.speaker_verify import verify_speaker
 from jarvis.voice.stt import LocalSTT
+from jarvis.voice.wake_templates import get_learned_wake_aliases, match_wake_template
 
 logger = logging.getLogger(__name__)
 
@@ -478,10 +479,15 @@ class WakeWordDetector:
                         active_vkey = self.voice_config.tts.kokoro_voice
                     else:
                         active_vkey = ""
-                    kw_sig = (tuple(self.cfg.keywords or ()), self.assistant_name, active_vkey)
+                    learned_aliases = tuple(get_learned_wake_aliases(self.assistant_name))
+                    kw_sig = (tuple(self.cfg.keywords or ()), self.assistant_name, active_vkey, learned_aliases)
                     if kw_sig != cached_kw_sig:
                         cached_kw_sig = kw_sig
-                        effective_kws = expand_character_keywords(self.cfg.keywords, self.assistant_name, active_vkey)
+                        base_kws = expand_character_keywords(self.cfg.keywords, self.assistant_name, active_vkey)
+                        for al in learned_aliases:
+                            if al not in base_kws:
+                                base_kws.append(al)
+                        effective_kws = base_kws
                         jarvis_kw_active = any("jarvis" in k for k in effective_kws)
 
                     if self._oww_model is not None and jarvis_kw_active:
@@ -570,12 +576,17 @@ class WakeWordDetector:
                                     self.stt.wake_model_label,
                                 )
                                 t_wake = time.monotonic()
+                                hw_terms = [self.assistant_name] + [k for k in (self.cfg.keywords or []) if k.strip()][:6]
+                                wake_hw = ", ".join(dict.fromkeys(t.strip() for t in hw_terms if t and t.strip()))
                                 transcript = self.stt.transcribe_wake_pcm(
                                     eval_clip,
                                     sample_rate=sr,
                                     initial_prompt=None,
+                                    hotwords=wake_hw,
                                 )
                                 cmd = extract_wake_command(transcript, effective_kws)
+                                matched_source = "hybrid_stt"
+                                matched_conf = 0.9
                                 if cmd is not None and len(eval_clip) < len(clip):
                                     # Transcribir el clip completo con el modelo principal (sin tope de 24 tokens)
                                     full_transcript = self.stt.transcribe_pcm(clip, sample_rate=sr, fast=True, initial_prompt=None)
@@ -583,6 +594,29 @@ class WakeWordDetector:
                                     if full_cmd is not None:
                                         transcript = full_transcript
                                         cmd = full_cmd
+                                elif cmd is None and getattr(self.cfg, "use_acoustic_templates", True):
+                                    # Respaldo por plantilla acústica DTW personal (cuando Whisper falla la palabra pero tu pronunciación coincide)
+                                    dtw_ok, dtw_dist, dtw_end_s = match_wake_template(
+                                        eval_clip,
+                                        sample_rate=sr,
+                                        expected_wake=self.assistant_name,
+                                    )
+                                    if dtw_ok:
+                                        matched_source = "acoustic_dtw"
+                                        matched_conf = round(max(0.70, 1.0 - dtw_dist), 3)
+                                        tail_idx = int(dtw_end_s * sr)
+                                        if clip.size - tail_idx >= int(sr * 0.55):
+                                            tail_cmd = self.stt.transcribe_pcm(clip[tail_idx:], sample_rate=sr, fast=True)
+                                            cmd = (tail_cmd or "").strip()
+                                        else:
+                                            cmd = ""
+                                        logger.info(
+                                            "Wake word detectada por plantilla acústica DTW (dist=%.3f, end=%.2fs, Whisper había oído='%s', comando='%s')",
+                                            dtw_dist,
+                                            dtw_end_s,
+                                            (transcript or "").strip(),
+                                            cmd,
+                                        )
                                 wake_ms = int((time.monotonic() - t_wake) * 1000)
 
                                 # Re-verificar pausa/stop tras inferencia Whisper + limpiar cola vieja
@@ -602,18 +636,19 @@ class WakeWordDetector:
                                     kw_set = {_normalize_text(k) for k in effective_kws} | {"oye", "hey", "ey", "ok", "hola"}
                                     if cmd_norm and all(tok in kw_set for tok in cmd_norm.split()):
                                         cmd = ""
-                                    logger.info(
-                                        "Wake word detectada en %d ms (escuché='%s', comando directo='%s')",
-                                        wake_ms,
-                                        (transcript or "").strip(),
-                                        cmd,
-                                    )
+                                    if matched_source == "hybrid_stt":
+                                        logger.info(
+                                            "Wake word detectada en %d ms (escuché='%s', comando directo='%s')",
+                                            wake_ms,
+                                            (transcript or "").strip(),
+                                            cmd,
+                                        )
                                     self.reset_buffer()
                                     return WakeEvent(
                                         triggered=True,
                                         inline_command=cmd,
-                                        source="hybrid_stt",
-                                        confidence=0.9,
+                                        source=matched_source,
+                                        confidence=matched_conf,
                                     )
                                 else:
                                     user_kws_norm = [_normalize_text(k) for k in (self.cfg.keywords or []) if k.strip()]

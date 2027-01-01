@@ -89,7 +89,24 @@ from jarvis.voice.rvc_engine import (
     is_character_rvc_ready,
     list_installed_rvc_voices,
 )
-from jarvis.voice.speaker_verify import clear_owner_voiceprint, enroll_owner_voiceprint, load_owner_voiceprint
+from jarvis.voice.speaker_verify import (
+    ENROLLMENT_SCRIPT_LINES,
+    clear_owner_voiceprint,
+    download_campplus_model,
+    enroll_from_wav,
+    enroll_guided_voiceprint,
+    enroll_owner_voiceprint,
+    get_voiceprint_info,
+    is_campplus_installed,
+    load_owner_voiceprint,
+    verify_speaker,
+)
+from jarvis.voice.wake_templates import (
+    clear_wake_templates,
+    enroll_wake_templates,
+    get_wake_templates_info,
+    match_wake_template,
+)
 from jarvis.voice.tts import is_xtts_installed, list_cloned_voices
 from jarvis.voice.tts_installer import (
     EDGE_SPANISH_VOICES,
@@ -2694,12 +2711,12 @@ class JarvisChatWindow:
         self._make_soft_btn(c_tts, "＋ Instalar voces en 1 clic...", self._open_voice_manager_dialog).pack(fill=tk.X, pady=(0, 3))
         self._make_btn(c_tts, "🎙 Clonar / Importar mi voz...", self._open_voice_clone_dialog).pack(fill=tk.X)
 
-        # Verificación opcional de identidad vocal (Voice ID estilo OpenUltron, 0 MB extra)
+        # Verificación neural de identidad vocal (Voice ID CAM++ ONNX + Calibración Guiada)
         sp_cfg = self.app.config.voice.speaker_id
         c_vid = self._make_card(
             f,
-            "Verificación de voz (Voice ID · opcional)",
-            info="Compara tu huella vocal local (NumPy/SciPy, 0 MB extra) para ignorar otras voces o la TV. Desactivado por defecto.",
+            "Verificación de voz (Voice ID · CAM++ / MFCC)",
+            info="Usa CAM++ Neural ONNX (~28 MB, 0.68% EER, 0 MB VRAM) o respaldo MFCC para reconocer solo tu voz e ignorar la TV. Incluye calibración guiada leyendo un guion + tu wake word.",
         )
         self.speaker_id_var = tk.BooleanVar(value=bool(sp_cfg.enabled))
         self.speaker_thr_var = tk.DoubleVar(value=float(sp_cfg.threshold))
@@ -2711,25 +2728,77 @@ class JarvisChatWindow:
             bg=BG_SURFACE,
             wrap=True,
         ).pack(fill=tk.X, anchor="w", pady=(0, 4))
-        _ModernSlider(c_vid, self.speaker_thr_var, from_=0.55, to=0.95, resolution=0.02, fmt="Umbral: {:.2f}", bg=BG_SURFACE).pack(
+        _ModernSlider(c_vid, self.speaker_thr_var, from_=0.42, to=0.92, resolution=0.02, fmt="Umbral: {:.2f}", bg=BG_SURFACE).pack(
             fill=tk.X, pady=(0, 4)
         )
         self.speaker_thr_var.trace_add("write", lambda *_: self._schedule_save_speaker_id_settings())
         self.voice_id_status_lbl = tk.Label(
             c_vid,
-            text="Huella vocal: registrada ✓" if load_owner_voiceprint() is not None else "Huella vocal: sin registrar",
+            text="",
             bg=BG_SURFACE,
-            fg=GREEN if load_owner_voiceprint() is not None else FG_MUTED,
+            fg=FG_MUTED,
             font=("Segoe UI", 8),
             anchor="w",
+            justify=tk.LEFT,
         )
         self.voice_id_status_lbl.pack(fill=tk.X, pady=(0, 4))
+        self._refresh_voice_id_status_lbl()
         vid_row = tk.Frame(c_vid, bg=BG_SURFACE)
         vid_row.pack(fill=tk.X)
-        self._make_soft_btn(vid_row, "🎤 Registrar mi voz (5s)", self._enroll_voice_id_async, padx=6, pady=4).pack(
+        self._make_primary_btn(vid_row, "🎙 Calibración Guiada (Guion + Wake)...", self._open_voice_id_wizard, padx=6, pady=4).pack(
             side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 3)
         )
         self._make_btn(vid_row, "Borrar", self._clear_voice_id, padx=8, pady=4).pack(side=tk.RIGHT)
+
+        # Reconocimiento de voz (STT Whisper + Hotwords + Plantillas Acústicas)
+        stt_cfg = self.app.config.voice.stt
+        c_stt = self._make_card(
+            f,
+            "Reconocimiento de voz (STT · Whisper)",
+            info="Mejora la precisión en español eligiendo el modelo Whisper y añadiendo tus palabras frecuentes (Hotwords) y plantillas acústicas personales.",
+        )
+        stt_row = tk.Frame(c_stt, bg=BG_SURFACE)
+        stt_row.pack(fill=tk.X, pady=(0, 4))
+        s1 = tk.Frame(stt_row, bg=BG_SURFACE)
+        s1.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 4))
+        tk.Label(s1, text="Modelo comandos", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+        self.stt_model_var = tk.StringVar(value=str(stt_cfg.model_size or "small"))
+        ttk.Combobox(
+            s1,
+            textvariable=self.stt_model_var,
+            values=["tiny", "base", "small", "medium", "large-v3-turbo"],
+            state="readonly",
+            width=12,
+        ).pack(fill=tk.X)
+        s2 = tk.Frame(stt_row, bg=BG_SURFACE)
+        s2.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        tk.Label(s2, text="Modelo Wake Word", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 7, "bold")).pack(anchor="w")
+        self.stt_wake_model_var = tk.StringVar(value=str(getattr(stt_cfg, "wake_model_size", "tiny") or "tiny"))
+        ttk.Combobox(
+            s2,
+            textvariable=self.stt_wake_model_var,
+            values=["base", "small", "tiny"],
+            state="readonly",
+            width=10,
+        ).pack(fill=tk.X)
+        self._make_label_with_info(
+            c_stt,
+            "Vocabulario / Hotwords (separados por coma)",
+            "Palabras que Whisper debe priorizar al escucharte (ej. SolidWorks, AliExpress, AC/DC, nombres de amigos o proyectos).",
+        ).pack(anchor="w", pady=(2, 0))
+        self.stt_hotwords_var = tk.StringVar(
+            value=", ".join(getattr(stt_cfg, "custom_hotwords", None) or ["SolidWorks", "Spotify", "WhatsApp", "AliExpress"])
+        )
+        self._make_entry(c_stt, self.stt_hotwords_var).pack(fill=tk.X, pady=(2, 4), ipady=2)
+        self.acoustic_tpl_var = tk.BooleanVar(value=bool(getattr(self.app.config.voice.wake_word, "use_acoustic_templates", True)))
+        self._make_toggle_with_info(
+            c_stt,
+            "Plantillas acústicas DTW para Wake Word",
+            self.acoustic_tpl_var,
+            "Si Whisper escribe mal tu wake word pero tu pronunciación coincide con tus repeticiones calibradas, la activa igual (~3 ms CPU).",
+            command=self._save_voice_toggles_quick,
+            bg=BG_SURFACE,
+        ).pack(fill=tk.X, anchor="w")
 
         c_io = self._make_card(
             f,
@@ -7589,43 +7658,489 @@ class JarvisChatWindow:
         save_config(self.app.config, self.config_path)
         self._log_console(f"Voice ID {'activado' if sp.enabled else 'desactivado'} (umbral {sp.threshold:.2f}) — guardado.", "info")
 
-    def _enroll_voice_id_async(self) -> None:
-        self.voice_id_status_lbl.config(text="Escuchando 5 s... habla normal.", fg=BLUE_INFO)
+    def _refresh_voice_id_status_lbl(self) -> None:
+        if not hasattr(self, "voice_id_status_lbl"):
+            return
+        vp = get_voiceprint_info()
+        wt = get_wake_templates_info()
+        eng_txt = "CAM++ Neural ✓" if vp.get("campplus_installed") else "MFCC (sin CAM++)"
+        vp_txt = f"Huella: {vp['samples']} muestra(s) ({vp['backend'].upper()})" if vp.get("enrolled") else "Huella: sin registrar"
+        wt_txt = f"Wake DTW: {wt['count']}× '{wt['wake_word']}'" if wt.get("enrolled") else "Wake DTW: sin calibrar"
+        self.voice_id_status_lbl.config(
+            text=f"{vp_txt} · {wt_txt}\nMotor: {eng_txt}",
+            fg=GREEN if (vp.get("enrolled") or wt.get("enrolled")) else FG_MUTED,
+        )
 
-        def _worker() -> None:
-            was_paused = self.app.state.is_paused
-            if not was_paused:
-                self.app.state.pause()
-            try:
-                audio = record_command(
-                    sample_rate=self.app.config.voice.sample_rate,
-                    input_device=self.app.config.voice.input_device,
-                    rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.6),
-                    silence_duration_sec=2.0,
-                    max_duration_sec=6.0,
-                    initial_wait_sec=5.0,
+    def _open_voice_id_wizard(self) -> None:
+        """Asistente guiado para Voice ID (CAM++ Neural ONNX) + lectura de guion + 4× calibración de Wake Word."""
+        from tkinter import filedialog
+        from jarvis.voice.audio import compute_rms
+
+        win = _DarkModal(self.root, "Calibración Guiada de Voz (Voice ID CAM++ & Wake Word)", width=800, height=690)
+        hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+        hdr.pack(fill=tk.X)
+        tk.Label(
+            hdr,
+            text="🎙 Calibración Guiada — Huella Vocal Neural (CAM++) + Tu Wake Word",
+            bg=BG_SURFACE,
+            fg="#ffffff",
+            font=("Segoe UI", 12, "bold"),
+        ).pack(anchor="w", padx=16, pady=(10, 2))
+        tk.Label(
+            hdr,
+            text="Lee las 3 frases preescritas y pronuncia tu wake word 4 veces para crear tu huella vocal neural y plantillas acústicas DTW.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", padx=16, pady=(0, 8))
+
+        foot = tk.Frame(win, bg=BG_CANVAS)
+        foot.pack(side=tk.BOTTOM, fill=tk.X, padx=16, pady=(4, 10))
+        self._make_btn(foot, "Cerrar", win.destroy, padx=12, pady=4).pack(side=tk.RIGHT)
+
+        body = tk.Frame(win, bg=BG_CANVAS)
+        body.pack(fill=tk.BOTH, expand=True, padx=16, pady=8)
+
+        # ---- 0. Motor Neural CAM++ ONNX (28 MB, 0 MB VRAM) ----
+        m_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
+        m_rc.pack(fill=tk.X, pady=(0, 8))
+        m_row = tk.Frame(m_rc.body, bg=BG_SURFACE)
+        m_row.pack(fill=tk.X, padx=12, pady=8)
+        camp_lbl = tk.Label(
+            m_row,
+            text=(
+                "✓ Motor neural CAM++ ONNX instalado (512-dim, 0.68% EER, 0 MB VRAM)"
+                if is_campplus_installed()
+                else "⚠ Motor neural CAM++ ONNX no instalado (usando MFCC básico). Descárgalo (28 MB) para máxima precisión:"
+            ),
+            bg=BG_SURFACE,
+            fg=GREEN if is_campplus_installed() else ACCENT_BRIGHT,
+            font=("Segoe UI", 8, "bold"),
+            anchor="w",
+        )
+        camp_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        def _dl_campplus() -> None:
+            dl_camp_btn.config(state=tk.DISABLED, text="Descargando...")
+
+            def _w() -> None:
+                ok_d, msg_d = download_campplus_model(
+                    progress_cb=lambda m, p: self._enqueue(
+                        "call",
+                        lambda txt=m: camp_lbl.config(text=txt, fg=ACCENT_TEXT) if win.winfo_exists() else None,
+                    )
                 )
-                ok, msg = enroll_owner_voiceprint(audio, sample_rate=self.app.config.voice.sample_rate)
-                self._enqueue(
-                    "call",
-                    lambda: (
-                        self.voice_id_status_lbl.config(text=msg, fg=GREEN if ok else RED),
-                        self._save_speaker_id_settings() if ok else None,
-                    ),
-                )
-            except Exception as exc:
-                self._enqueue("call", lambda e=exc: self.voice_id_status_lbl.config(text=f"Error: {e}", fg=RED))
-            finally:
+
+                def _fin() -> None:
+                    if not win.winfo_exists():
+                        return
+                    camp_lbl.config(
+                        text="✓ Motor neural CAM++ ONNX instalado (512-dim, 0.68% EER, 0 MB VRAM)" if ok_d else msg_d,
+                        fg=GREEN if ok_d else RED,
+                    )
+                    dl_camp_btn.config(
+                        state=tk.DISABLED if ok_d else tk.NORMAL,
+                        text="Instalado ✓" if ok_d else "Reintentar (28 MB)",
+                    )
+                    self._refresh_voice_id_status_lbl()
+
+                self._enqueue("call", _fin)
+
+            threading.Thread(target=_w, name="DownloadCAMPP", daemon=True).start()
+
+        dl_camp_btn = self._make_soft_btn(
+            m_row,
+            "Instalado ✓" if is_campplus_installed() else "⬇ Descargar CAM++ (28 MB)",
+            _dl_campplus,
+            padx=10,
+            pady=3,
+        )
+        if is_campplus_installed():
+            dl_camp_btn.config(state=tk.DISABLED)
+        dl_camp_btn.pack(side=tk.RIGHT)
+
+        # Estado de la sesión guiada
+        asst_name = (self.app.config.identity.name or "Jarvis").strip()
+        scripts = [s.format(name=asst_name) for s in ENROLLMENT_SCRIPT_LINES]
+        state_wiz: dict[str, Any] = {
+            "script_idx": 0,
+            "script_clips": [None] * len(scripts),
+            "wake_clips": [],
+            "wake_transcripts": [],
+            "recording": False,
+        }
+
+        # ---- 1. Paso 1: Guion balanceado (3 frases) ----
+        s_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER_FOCUS, radius=11, pad=2)
+        s_rc.pack(fill=tk.X, pady=(0, 8))
+        s_body = s_rc.body
+        s_top = tk.Frame(s_body, bg=BG_SURFACE)
+        s_top.pack(fill=tk.X, padx=12, pady=(8, 4))
+        s_step_lbl = tk.Label(s_top, text=f"PASO 1 · LECTURA DE GUION (1/{len(scripts)})", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold"))
+        s_step_lbl.pack(side=tk.LEFT)
+        s_prog_lbl = tk.Label(s_top, text="0/3 grabadas", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
+        s_prog_lbl.pack(side=tk.RIGHT)
+
+        s_quote_lbl = tk.Label(
+            s_body,
+            text=f"«{scripts[0]}»",
+            bg=BG_INPUT,
+            fg="#ffffff",
+            font=("Segoe UI", 10, "bold"),
+            justify=tk.LEFT,
+            wraplength=710,
+            anchor="w",
+            padx=12,
+            pady=10,
+        )
+        s_quote_lbl.pack(fill=tk.X, padx=12, pady=(0, 6))
+
+        s_ctrl = tk.Frame(s_body, bg=BG_SURFACE)
+        s_ctrl.pack(fill=tk.X, padx=12, pady=(0, 8))
+        s_status = tk.Label(s_ctrl, text="Pulsa 'Grabar frase' y lee el texto en voz natural.", bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8), anchor="w")
+        s_status.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        def _update_script_ui() -> None:
+            if not win.winfo_exists():
+                return
+            idx = state_wiz["script_idx"]
+            done_n = sum(1 for c in state_wiz["script_clips"] if c is not None)
+            s_step_lbl.config(text=f"PASO 1 · LECTURA DE GUION ({idx + 1}/{len(scripts)})")
+            s_prog_lbl.config(text=f"{done_n}/{len(scripts)} grabadas", fg=GREEN if done_n == len(scripts) else FG_MUTED)
+            s_quote_lbl.config(text=f"«{scripts[idx]}»")
+
+        def _record_script_clip() -> None:
+            if state_wiz["recording"]:
+                return
+            state_wiz["recording"] = True
+            idx = state_wiz["script_idx"]
+            rec_s_btn.config(state=tk.DISABLED, text="● Escuchando...")
+            s_status.config(text=f"🎤 Leyendo frase {idx + 1}/{len(scripts)}... habla con claridad y pausa al terminar.", fg=BLUE_INFO)
+
+            def _w() -> None:
+                was_paused = self.app.state.is_paused
                 if not was_paused:
-                    self.app.state.resume()
+                    self.app.state.pause()
+                try:
+                    sr = int(self.app.config.voice.sample_rate)
+                    audio = record_command(
+                        sample_rate=sr,
+                        input_device=self.app.config.voice.input_device,
+                        rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.55),
+                        silence_duration_sec=1.5,
+                        max_duration_sec=12.0,
+                        initial_wait_sec=6.0,
+                        use_silero_vad=True,
+                    )
+                    dur = audio.size / float(sr) if audio.size else 0.0
+                    rms = compute_rms(audio) if audio.size else 0.0
 
-        threading.Thread(target=_worker, name="JarvisEnrollVoiceID", daemon=True).start()
+                    def _fin() -> None:
+                        state_wiz["recording"] = False
+                        if not win.winfo_exists():
+                            return
+                        rec_s_btn.config(state=tk.NORMAL, text="🎤 Grabar frase")
+                        if dur < 1.2 or rms < 160.0:
+                            s_status.config(text=f"⚠ Audio muy corto o bajo ({dur:.1f}s, RMS={rms:.0f}). Repite más cerca del micrófono.", fg=RED)
+                            return
+                        state_wiz["script_clips"][idx] = audio
+                        s_status.config(text=f"✓ Frase {idx + 1} capturada ({dur:.1f}s, RMS={rms:.0f} — nítido).", fg=GREEN)
+                        if idx + 1 < len(scripts):
+                            state_wiz["script_idx"] = idx + 1
+                        _update_script_ui()
+
+                    self._enqueue("call", _fin)
+                except Exception as exc:
+                    self._enqueue(
+                        "call",
+                        lambda e=exc: (
+                            state_wiz.__setitem__("recording", False),
+                            rec_s_btn.config(state=tk.NORMAL, text="🎤 Grabar frase") if win.winfo_exists() else None,
+                            s_status.config(text=f"Error grabando: {e}", fg=RED) if win.winfo_exists() else None,
+                        ),
+                    )
+                finally:
+                    if not was_paused:
+                        self.app.state.resume()
+
+            threading.Thread(target=_w, name="WizardScriptRec", daemon=True).start()
+
+        self._make_btn(
+            s_ctrl,
+            "◀",
+            lambda: (state_wiz.__setitem__("script_idx", max(0, state_wiz["script_idx"] - 1)), _update_script_ui()),
+            padx=6,
+            pady=3,
+        ).pack(side=tk.RIGHT, padx=(3, 0))
+        self._make_btn(
+            s_ctrl,
+            "▶",
+            lambda: (state_wiz.__setitem__("script_idx", min(len(scripts) - 1, state_wiz["script_idx"] + 1)), _update_script_ui()),
+            padx=6,
+            pady=3,
+        ).pack(side=tk.RIGHT, padx=(3, 0))
+        rec_s_btn = self._make_primary_btn(s_ctrl, "🎤 Grabar frase", _record_script_clip, padx=10, pady=3)
+        rec_s_btn.pack(side=tk.RIGHT, padx=(6, 0))
+
+        # ---- 2. Paso 2: 4 repeticiones de Wake Word ----
+        w_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
+        w_rc.pack(fill=tk.X, pady=(0, 8))
+        w_body = w_rc.body
+        w_top = tk.Frame(w_body, bg=BG_SURFACE)
+        w_top.pack(fill=tk.X, padx=12, pady=(8, 4))
+        tk.Label(w_top, text=f"PASO 2 · CALIBRACIÓN DE WAKE WORD («{asst_name}»)", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold")).pack(side=tk.LEFT)
+        w_cnt_lbl = tk.Label(w_top, text="0/4 repeticiones", bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 8))
+        w_cnt_lbl.pack(side=tk.RIGHT)
+        w_status = tk.Label(
+            w_body,
+            text=f"Pronuncia «{asst_name}» con tu tono natural 4 veces. Cada toma entrena tu plantilla acústica DTW y aprende cómo te transcribe Whisper.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+            justify=tk.LEFT,
+            wraplength=710,
+            anchor="w",
+        )
+        w_status.pack(fill=tk.X, padx=12, pady=(0, 6))
+        w_ctrl = tk.Frame(w_body, bg=BG_SURFACE)
+        w_ctrl.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        def _record_wake_clip() -> None:
+            if state_wiz["recording"]:
+                return
+            state_wiz["recording"] = True
+            n_cur = len(state_wiz["wake_clips"]) + 1
+            rec_w_btn.config(state=tk.DISABLED, text=f"● Di «{asst_name}»...")
+            w_status.config(text=f"🎤 Repetición {n_cur}/4: di «{asst_name}» ahora...", fg=BLUE_INFO)
+
+            def _w() -> None:
+                was_paused = self.app.state.is_paused
+                if not was_paused:
+                    self.app.state.pause()
+                try:
+                    sr = int(self.app.config.voice.sample_rate)
+                    audio = record_command(
+                        sample_rate=sr,
+                        input_device=self.app.config.voice.input_device,
+                        rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.55),
+                        silence_duration_sec=0.85,
+                        max_duration_sec=3.5,
+                        initial_wait_sec=5.0,
+                        use_silero_vad=True,
+                    )
+                    dur = audio.size / float(sr) if audio.size else 0.0
+                    rms = compute_rms(audio) if audio.size else 0.0
+                    heard = ""
+                    if dur >= 0.28 and rms >= 150.0 and self.app.stt is not None:
+                        try:
+                            heard = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=asst_name)
+                        except Exception:
+                            heard = ""
+
+                    def _fin() -> None:
+                        state_wiz["recording"] = False
+                        if not win.winfo_exists():
+                            return
+                        rec_w_btn.config(state=tk.NORMAL, text=f"🎤 Grabar «{asst_name}»")
+                        if dur < 0.25 or rms < 150.0:
+                            w_status.config(text=f"⚠ No se detectó voz clara ({dur:.2f}s, RMS={rms:.0f}). Intenta de nuevo.", fg=RED)
+                            return
+                        state_wiz["wake_clips"].append(audio)
+                        if heard:
+                            state_wiz["wake_transcripts"].append(heard)
+                        cnt = len(state_wiz["wake_clips"])
+                        w_cnt_lbl.config(text=f"{cnt}/4 repeticiones", fg=GREEN if cnt >= 4 else ACCENT_TEXT)
+                        w_status.config(
+                            text=f"✓ Toma {cnt}/4 guardada ({dur:.2f}s) · Whisper escuchó: «{heard or '(solo acústica)'}».",
+                            fg=GREEN,
+                        )
+
+                    self._enqueue("call", _fin)
+                except Exception as exc:
+                    self._enqueue(
+                        "call",
+                        lambda e=exc: (
+                            state_wiz.__setitem__("recording", False),
+                            rec_w_btn.config(state=tk.NORMAL, text=f"🎤 Grabar «{asst_name}»") if win.winfo_exists() else None,
+                            w_status.config(text=f"Error: {e}", fg=RED) if win.winfo_exists() else None,
+                        ),
+                    )
+                finally:
+                    if not was_paused:
+                        self.app.state.resume()
+
+            threading.Thread(target=_w, name="WizardWakeRec", daemon=True).start()
+
+        rec_w_btn = self._make_primary_btn(w_ctrl, f"🎤 Grabar «{asst_name}»", _record_wake_clip, padx=10, pady=3)
+        rec_w_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(
+            w_ctrl,
+            "Reiniciar tomas",
+            lambda: (
+                state_wiz["wake_clips"].clear(),
+                state_wiz["wake_transcripts"].clear(),
+                w_cnt_lbl.config(text="0/4 repeticiones", fg=FG_MUTED),
+                w_status.config(text="Tomas reiniciadas.", fg=FG_SECONDARY),
+            ),
+            padx=8,
+            pady=3,
+        ).pack(side=tk.LEFT)
+
+        # ---- 3. Paso 3: Guardar, Probar en vivo o Importar WAV ----
+        t_rc = _RoundedCard(body, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=BORDER, radius=11, pad=2)
+        t_rc.pack(fill=tk.X)
+        t_body = t_rc.body
+        tk.Label(t_body, text="PASO 3 · GUARDAR Y PROBAR EN VIVO", bg=BG_SURFACE, fg=ACCENT_BRIGHT, font=("Segoe UI", 8, "bold")).pack(
+            anchor="w", padx=12, pady=(8, 4)
+        )
+        res_lbl = tk.Label(
+            t_body,
+            text="Cuando tengas al menos 1 frase del guion y/o 2 repeticiones de tu wake word, pulsa 'Guardar perfil calibrado'.",
+            bg=BG_INPUT,
+            fg=FG_SECONDARY,
+            font=("Consolas", 8),
+            justify=tk.LEFT,
+            wraplength=710,
+            anchor="w",
+            padx=10,
+            pady=8,
+        )
+        res_lbl.pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        t_btns = tk.Frame(t_body, bg=BG_SURFACE)
+        t_btns.pack(fill=tk.X, padx=12, pady=(0, 10))
+
+        def _save_calibrated() -> None:
+            sc = [c for c in state_wiz["script_clips"] if c is not None]
+            wc = list(state_wiz["wake_clips"])
+            if not sc and not wc:
+                res_lbl.config(text="⚠ Graba primero al menos una frase del Paso 1 o repeticiones del Paso 2.", fg=RED)
+                return
+            sr = int(self.app.config.voice.sample_rate)
+            msgs: list[str] = []
+            vp_res = enroll_guided_voiceprint(sc, wc, sample_rate=sr)
+            msgs.append(vp_res.get("message", ""))
+            if vp_res.get("ok"):
+                cal_t = float(vp_res.get("calibrated_threshold", 0.56))
+                self.speaker_thr_var.set(cal_t)
+                self.speaker_id_var.set(True)
+                self._save_speaker_id_settings()
+            if wc:
+                wt_res = enroll_wake_templates(asst_name, wc, whisper_transcripts=state_wiz["wake_transcripts"], sample_rate=sr)
+                msgs.append(wt_res.get("message", ""))
+                if wt_res.get("ok"):
+                    self.app.config.voice.wake_word.use_acoustic_templates = True
+                    if hasattr(self, "acoustic_tpl_var"):
+                        self.acoustic_tpl_var.set(True)
+                    save_config(self.app.config, self.config_path)
+            res_lbl.config(text="\n".join(msgs), fg=GREEN if vp_res.get("ok") else ACCENT_BRIGHT)
+            self._refresh_voice_id_status_lbl()
+            self._log_console(" | ".join(msgs), "ok")
+
+        def _live_test() -> None:
+            if state_wiz["recording"]:
+                return
+            state_wiz["recording"] = True
+            test_btn.config(state=tk.DISABLED, text="● Escuchando prueba...")
+            res_lbl.config(text=f"🎧 Di «{asst_name}» o una frase de prueba ahora...", fg=BLUE_INFO)
+
+            def _w() -> None:
+                was_paused = self.app.state.is_paused
+                if not was_paused:
+                    self.app.state.pause()
+                try:
+                    sr = int(self.app.config.voice.sample_rate)
+                    audio = record_command(
+                        sample_rate=sr,
+                        input_device=self.app.config.voice.input_device,
+                        rms_threshold=max(120.0, float(self.app.config.voice.wake_word.min_rms_threshold) * 0.55),
+                        silence_duration_sec=1.1,
+                        max_duration_sec=5.0,
+                        initial_wait_sec=5.0,
+                        use_silero_vad=True,
+                    )
+                    ok_v, sim_v = verify_speaker(
+                        audio,
+                        sample_rate=sr,
+                        threshold=float(self.app.config.voice.speaker_id.threshold),
+                        short_utterance=(audio.size / float(sr) < 2.2),
+                    )
+                    dtw_ok, dtw_dist, _ = match_wake_template(audio, sample_rate=sr, expected_wake=asst_name)
+                    heard = ""
+                    if self.app.stt is not None and audio.size > int(sr * 0.25):
+                        try:
+                            heard = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=asst_name)
+                        except Exception:
+                            heard = ""
+
+                    def _fin() -> None:
+                        state_wiz["recording"] = False
+                        if not win.winfo_exists():
+                            return
+                        test_btn.config(state=tk.NORMAL, text="🎧 Probar en vivo")
+                        summary = (
+                            f"Voice ID: {'✓ ERES TÚ' if ok_v else '✗ NO COINCIDE'} (similitud={sim_v:.3f})\n"
+                            f"Plantilla Wake DTW: {'✓ COINCIDE' if dtw_ok else '—'} (distancia={dtw_dist:.3f})\n"
+                            f"Whisper escuchó: «{heard or '(vacío)'}»"
+                        )
+                        res_lbl.config(text=summary, fg=GREEN if (ok_v or dtw_ok) else ACCENT_BRIGHT)
+
+                    self._enqueue("call", _fin)
+                except Exception as exc:
+                    self._enqueue(
+                        "call",
+                        lambda e=exc: (
+                            state_wiz.__setitem__("recording", False),
+                            test_btn.config(state=tk.NORMAL, text="🎧 Probar en vivo") if win.winfo_exists() else None,
+                            res_lbl.config(text=f"Error en prueba: {e}", fg=RED) if win.winfo_exists() else None,
+                        ),
+                    )
+                finally:
+                    if not was_paused:
+                        self.app.state.resume()
+
+            threading.Thread(target=_w, name="WizardLiveTest", daemon=True).start()
+
+        def _import_wav() -> None:
+            p = filedialog.askopenfilename(
+                parent=win,
+                title="Seleccionar grabación WAV limpia de tu voz",
+                filetypes=[("Audio WAV", "*.wav"), ("Todos", "*.*")],
+            )
+            if not p:
+                return
+            ok_i, msg_i = enroll_from_wav(p, replace=False)
+            res_lbl.config(text=msg_i, fg=GREEN if ok_i else RED)
+            if ok_i:
+                self.speaker_id_var.set(True)
+                self._save_speaker_id_settings()
+                self._refresh_voice_id_status_lbl()
+
+        self._make_primary_btn(t_btns, "✓ Guardar perfil calibrado", _save_calibrated, padx=10, pady=4).pack(side=tk.LEFT, padx=(0, 6))
+        test_btn = self._make_soft_btn(t_btns, "🎧 Probar en vivo", _live_test, padx=10, pady=4)
+        test_btn.pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(t_btns, "📂 Importar WAV...", _import_wav, padx=8, pady=4).pack(side=tk.LEFT)
+        self._make_btn(
+            t_btns,
+            "🗑 Borrar todo",
+            lambda: (self._clear_voice_id(), res_lbl.config(text="Huella vocal y plantillas Wake Word borradas.", fg=FG_MUTED)),
+            bg=RED_SOFT,
+            fg="#fda4af",
+            hover_bg=RED_HOVER,
+            border_color="#5b1f2d",
+            padx=8,
+            pady=4,
+        ).pack(side=tk.RIGHT)
+
+    def _enroll_voice_id_async(self) -> None:
+        self._open_voice_id_wizard()
 
     def _clear_voice_id(self) -> None:
         clear_owner_voiceprint()
+        clear_wake_templates()
         self.speaker_id_var.set(False)
         self._save_speaker_id_settings()
-        self.voice_id_status_lbl.config(text="Huella vocal: sin registrar", fg=FG_MUTED)
+        self._refresh_voice_id_status_lbl()
 
     def _refresh_telemetry_card(self) -> None:
         if not hasattr(self, "telemetry_summary_lbl"):
@@ -9539,6 +10054,8 @@ class JarvisChatWindow:
         self.app.config.voice.wake_word.continuous_followup = bool(self.cont_follow_var.get())
         self.app.config.voice.wake_word.use_silero_vad = bool(self.silero_vad_var.get())
         self.app.config.voice.wake_word.barge_in_enabled = bool(self.barge_in_var.get())
+        if hasattr(self, "acoustic_tpl_var"):
+            self.app.config.voice.wake_word.use_acoustic_templates = bool(self.acoustic_tpl_var.get())
         if self.app.tts is not None:
             self.app.tts.config = self.app.config.voice.tts
         save_config(self.app.config, self.config_path)
@@ -9794,6 +10311,18 @@ class JarvisChatWindow:
             v.wake_word.continuous_followup = bool(self.cont_follow_var.get())
             v.wake_word.use_silero_vad = bool(self.silero_vad_var.get())
             v.wake_word.barge_in_enabled = bool(self.barge_in_var.get())
+            if hasattr(self, "acoustic_tpl_var"):
+                v.wake_word.use_acoustic_templates = bool(self.acoustic_tpl_var.get())
+            if hasattr(self, "stt_model_var"):
+                old_stt_pair = (v.stt.model_size, getattr(v.stt, "wake_model_size", "tiny"))
+                v.stt.model_size = self.stt_model_var.get().strip() or "small"
+                v.stt.wake_model_size = self.stt_wake_model_var.get().strip() or "tiny"
+                raw_hw = [w.strip() for w in self.stt_hotwords_var.get().split(",") if w.strip()]
+                v.stt.custom_hotwords = raw_hw
+                if self.app.stt is not None:
+                    self.app.stt.config = v.stt
+                    if (v.stt.model_size, v.stt.wake_model_size) != old_stt_pair:
+                        self.app.stt.unload()
 
             mic_sel = self.mic_combo_var.get()
             v.input_device = None if not mic_sel or mic_sel.startswith("Predeterminado") else int(mic_sel.split("]", 1)[0].lstrip("["))

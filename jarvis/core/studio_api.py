@@ -516,6 +516,8 @@ class StudioController:
             },
             "audio_devices": audio_devs,
             "voiceprint_ready": load_owner_voiceprint() is not None,
+            "voice_id_info": __import__("jarvis.voice.speaker_verify", fromlist=["get_voiceprint_info"]).get_voiceprint_info(),
+            "wake_templates_info": __import__("jarvis.voice.wake_templates", fromlist=["get_wake_templates_info"]).get_wake_templates_info(),
             "skills": self._list_skills(),
             "skills_count": self.app.skills.count() if hasattr(self.app, "skills") else 0,
             "tools": self.app.registry.list_names() if hasattr(self.app, "registry") else [],
@@ -1068,6 +1070,18 @@ class StudioController:
                 ev.set()
                 return {"ok": True, "cancelled": True, "tag": tag}
             return {"ok": True, "cancelled": False, "tag": ""}
+
+        if action == "download_campplus":
+            from jarvis.voice.speaker_verify import download_campplus_model
+
+            def _dl_cp() -> None:
+                ok_cp, msg_cp = download_campplus_model(
+                    progress_cb=lambda m, p: self.hub.publish("campplus_progress", {"msg": m, "pct": p})
+                )
+                self.log_console(msg_cp, "ok" if ok_cp else "err")
+
+            threading.Thread(target=_dl_cp, name="StudioCAMPP", daemon=True).start()
+            return {"ok": True}
 
         if action == "delete_model":
             tag = str(params.get("tag") or "").strip()

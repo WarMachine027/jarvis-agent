@@ -192,38 +192,106 @@ class LocalSTT:
             kept.append(txt)
         return " ".join(kept).strip()
 
+    @staticmethod
+    def _precondition_audio_f32(audio_int16: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+        """Limpia DC offset, aplica filtro paso alto suave (80 Hz) y nivela voz baja hacia -18 dBFS."""
+        arr = np.asarray(audio_int16, dtype=np.float32).reshape(-1) / 32768.0
+        if arr.size < 400:
+            return arr
+        arr = arr - float(np.mean(arr))
+        try:
+            from scipy import signal
+
+            nyq = 0.5 * float(max(8000, sample_rate))
+            sos = signal.butter(2, min(0.45, 80.0 / nyq), btype="highpass", output="sos")
+            arr = signal.sosfilt(sos, arr).astype(np.float32)
+        except Exception:
+            pass
+        # Normalizar solo si hay habla real (evita amplificar silencio puro)
+        hop = max(64, int(sample_rate * 0.02))
+        n = arr.size // hop
+        if n >= 2:
+            fr = arr[: n * hop].reshape(n, hop)
+            rms_f = np.sqrt(np.mean(fr * fr, axis=1) + 1e-12)
+            pk = float(np.percentile(rms_f, 92))
+            active = rms_f[rms_f >= max(0.005, pk * 0.15)]
+            speech_rms = float(np.sqrt(np.mean(active * active))) if active.size > 0 else 0.0
+        else:
+            speech_rms = float(np.sqrt(np.mean(arr * arr)))
+        if speech_rms >= 0.008:
+            target = 0.1259  # -18 dBFS ideal para Whisper
+            gain = max(0.5, min(6.0, target / speech_rms))
+            if abs(gain - 1.0) > 0.08:
+                arr = np.tanh(arr * gain * 1.02).astype(np.float32) * 0.96
+        return np.clip(arr, -1.0, 1.0).astype(np.float32)
+
+    def build_hotwords(self, extra: Optional[list[str]] = None) -> str:
+        """Construye la cadena de `hotwords` de CTranslate2 (nombre del asistente + vocabulario personalizado)."""
+        terms: list[str] = []
+        seen: set[str] = set()
+
+        def _add(w: str) -> None:
+            clean = (w or "").strip()
+            low = clean.lower()
+            if clean and low not in seen:
+                seen.add(low)
+                terms.append(clean)
+
+        if self.assistant_name:
+            _add(self.assistant_name)
+        for w in extra or []:
+            _add(w)
+        for w in getattr(self.config, "custom_hotwords", None) or []:
+            _add(w)
+        joined = ", ".join(terms)
+        return joined[:260]
+
     def transcribe_wake_pcm(
         self,
         audio_int16: np.ndarray,
         sample_rate: int = 16000,
         initial_prompt: Optional[str] = None,
+        hotwords: Optional[str] = None,
     ) -> str:
-        """Transcripción ultrarrápida optimizada exclusivamente para clips cortos de wake word (1–3 s).
+        """Transcripción rápida optimizada para wake words (1–3 s) con `hotwords` y pre-acondicionamiento.
 
         NOTA ANTI-ALUCINACIÓN: NO inyectamos el nombre como `initial_prompt` por defecto en `tiny` porque
-        sesga al modelo a inventar 'Ultrón.' sobre toses/ruido/TV; usamos aliases fonéticos + fuzzy match.
+        sesga al modelo a inventar texto sobre silencio; usamos `hotwords` de CTranslate2 (solo impulsa
+        tokens cuando hay evidencia acústica) + beam_size=2 + plantillas acústicas DTW.
         """
         if audio_int16.size < int(sample_rate * 0.25):
             return ""
         model = self.load_wake()
         assert model is not None
-        audio_f32 = audio_int16.astype(np.float32) / 32768.0
+        if getattr(self.config, "audio_precondition", True):
+            audio_f32 = self._precondition_audio_f32(audio_int16, sample_rate)
+        else:
+            audio_f32 = audio_int16.astype(np.float32) / 32768.0
+        eff_hw = (hotwords if hotwords is not None else self.assistant_name or "").strip() or None
+        wake_beam = 2 if (self.wake_model_label or "").lower() in ("tiny", "base") else 1
+
         def _run_wake(mdl: Any) -> str:
-            segments, _info = mdl.transcribe(
-                audio_f32,
-                language=self.language,
-                beam_size=1,
-                best_of=1,
-                temperature=0.0,
-                vad_filter=False,
-                without_timestamps=True,
-                condition_on_previous_text=False,
-                no_speech_threshold=0.72,
-                log_prob_threshold=-1.55,
-                compression_ratio_threshold=2.15,
-                initial_prompt=initial_prompt,
-                max_new_tokens=24,
-            )
+            kw: dict[str, Any] = {
+                "language": self.language,
+                "beam_size": wake_beam,
+                "best_of": 1,
+                "temperature": 0.0,
+                "vad_filter": False,
+                "without_timestamps": True,
+                "condition_on_previous_text": False,
+                "no_speech_threshold": 0.72,
+                "log_prob_threshold": -1.55,
+                "compression_ratio_threshold": 2.15,
+                "initial_prompt": initial_prompt,
+                "max_new_tokens": 24,
+            }
+            if eff_hw:
+                kw["hotwords"] = eff_hw
+            try:
+                segments, _info = mdl.transcribe(audio_f32, **kw)
+            except TypeError:
+                kw.pop("hotwords", None)
+                segments, _info = mdl.transcribe(audio_f32, **kw)
             raw_txt = self._filter_segments(segments, strict_wake=True)
             return self._clean_hallucinations(raw_txt, prompt=initial_prompt)
 
@@ -297,36 +365,50 @@ class LocalSTT:
         self.load()
         assert self._model is not None
 
-        audio_f32 = audio_int16.astype(np.float32) / 32768.0
+        if getattr(self.config, "audio_precondition", True):
+            audio_f32 = self._precondition_audio_f32(audio_int16, sample_rate)
+        else:
+            audio_f32 = audio_int16.astype(np.float32) / 32768.0
         # Prompt mínimo y dinámico con el nombre real del asistente (evita alucinaciones tipo OpenUltron #111)
         prompt = initial_prompt
         if prompt is None:
             name = (self.assistant_name or "Jarvis").strip()
             prompt = f"{name}. Comandos en español para Windows."
+        hw = self.build_hotwords()
 
         # En clips cortos (<3.8 s, ej. wake words de 1 palabra como 'Cortana', 'CIRC', 'Ultrón') NO activar Silero VAD,
         # porque Silero recorta o borra por completo palabras aisladas de ~1.0 s.
         duration_sec = audio_int16.size / float(max(1, sample_rate))
         use_vad = bool(fast and duration_sec > 3.8)
-        eff_beam = 1 if fast else self.config.beam_size
+        eff_beam = 1 if fast else max(2, int(self.config.beam_size or 2))
         fast_decode = bool(fast or eff_beam == 1)
+
         def _run_transcribe(mdl: Any) -> str:
             is_cpu = self.config.device.lower() == "cpu"
-            segments, _info = mdl.transcribe(
-                audio_f32,
-                language=self.language,
-                beam_size=eff_beam,
-                best_of=1 if (fast_decode or is_cpu) else 5,
-                temperature=0.0 if fast_decode else ((0.0, 0.2) if is_cpu else (0.0, 0.2, 0.4, 0.6)),
-                without_timestamps=fast_decode,
-                vad_filter=use_vad,
-                vad_parameters={"min_silence_duration_ms": 350, "speech_pad_ms": 400} if use_vad else None,
-                no_speech_threshold=0.68,
-                log_prob_threshold=-1.45,
-                compression_ratio_threshold=2.3,
-                initial_prompt=prompt,
-                condition_on_previous_text=False,
-            )
+            kw: dict[str, Any] = {
+                "language": self.language,
+                "beam_size": eff_beam,
+                "best_of": 1 if (fast_decode or is_cpu) else 5,
+                "temperature": 0.0 if fast_decode else ((0.0, 0.2) if is_cpu else (0.0, 0.2, 0.4, 0.6)),
+                "without_timestamps": fast_decode,
+                "vad_filter": use_vad,
+                "vad_parameters": {"min_silence_duration_ms": 350, "speech_pad_ms": 400} if use_vad else None,
+                "no_speech_threshold": 0.68,
+                "log_prob_threshold": -1.45,
+                "compression_ratio_threshold": 2.3,
+                "initial_prompt": prompt,
+                "condition_on_previous_text": False,
+            }
+            if hw:
+                kw["hotwords"] = hw
+            if not fast_decode:
+                kw["hallucination_silence_threshold"] = 0.6
+            try:
+                segments, _info = mdl.transcribe(audio_f32, **kw)
+            except TypeError:
+                kw.pop("hotwords", None)
+                kw.pop("hallucination_silence_threshold", None)
+                segments, _info = mdl.transcribe(audio_f32, **kw)
             txt = self._filter_segments(segments, strict_wake=False)
             return self._clean_hallucinations(txt, prompt=prompt)
         try:

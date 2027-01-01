@@ -115,6 +115,11 @@ También puedes iniciar el **Servidor API local compatible con OpenAI** (estrict
     - **Nivelador RMS de sonoridad TTS (`jarvis/voice/leveler.py`):** unifica el volumen entre RVC v2, Kokoro, Piper y Edge a `-16 dBFS` con limitador soft-knee `-1 dBFS`.
     - **Perfilador de latencia por turno (`jarvis/voice/turn_latency.py`):** mide `stt`, `llm_ttft`, `llm_first_tts`, `tts_ttfa` y `e2e` en cada turno.
     - **API WebSocket OpenAI Realtime local (`ws://127.0.0.1:8765/v1/realtime`, `jarvis/core/realtime_ws.py`):** RFC 6455 en biblioteca estándar compatible con clientes de la Realtime API de OpenAI (`session.update`, `input_audio_buffer.*`, `response.create/cancel`, streaming de texto + audio PCM16 y metadatos de latencia).
+  - **Voice ID Neural CAM++ ONNX + Calibración Guiada + Wake Word DTW + Whisper Hotwords (`speaker_verify.py`, `wake_templates.py`, `stt.py`):**
+    - **Motor Neural CAM++ (`wespeaker_en_voxceleb_CAM++_LM.onnx`, 28 MB, 0.68% EER, 0 MB VRAM):** embeddings de 512 dimensiones sobre Kaldi Fbank 80-dim en `onnxruntime` CPU (~30 ms) con galería multi-centroide y auto-calibración de umbral.
+    - **Asistente de Calibración Guiada:** lectura de 3 frases balanceadas en español + 4 repeticiones de tu wake word + prueba en vivo en tiempo real.
+    - **Plantillas Acústicas Personales (Subsequence DTW sobre MFCC+ΔMFCC):** reconoce tu pronunciación exacta de cualquier wake word en ~3 ms incluso si Whisper la deletrea mal.
+    - **STT Whisper mejorado:** pre-acondicionamiento de audio (DC + filtro paso alto 80 Hz + nivelado `-18 dBFS`), `hotwords` nativos de CTranslate2 y selector de modelo STT/Wake Word en la pestaña **Voz**.
   - **Vinculación criptográfica de teléfono + HUD Móvil Web (`/hud`):** clave de 256 bits por puerto (`data/phone_pair_<puerto>.key`) y revocación en 1 clic.
   - **Lectura Multi-Monitor (`monitor=1, 2, 0`):** capturas y OCR nativo de Windows 11 sobre tu segundo o tercer monitor (*«¿qué hay en mi segundo monitor?»*).
   - **Intérprete Python Científico Aislado (`run_python_sandbox`), Parcheo Verificado de Código (`apply_code_patch`) y Control Multimedia Universal WinRT GSMTC (`universal_media_control`):** consulta qué canción/video suena y controla YouTube Music, Spotify, Edge o VLC.
