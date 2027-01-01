@@ -8076,7 +8076,7 @@ class JarvisChatWindow:
                     heard = ""
                     if dur >= 0.28 and rms >= 110.0 and self.app.stt is not None:
                         try:
-                            heard = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=cur_w)
+                            heard = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords="")
                         except Exception:
                             heard = ""
 
@@ -8237,7 +8237,7 @@ class JarvisChatWindow:
                     heard_cmd = ""
                     if self.app.stt is not None and audio.size > int(sr * 0.25):
                         try:
-                            heard_wake = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords=", ".join(allowed_w[:5]))
+                            heard_wake = self.app.stt.transcribe_wake_pcm(audio, sample_rate=sr, hotwords="")
                         except Exception:
                             heard_wake = ""
                         if dur >= 1.5:

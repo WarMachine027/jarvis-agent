@@ -48,7 +48,7 @@ def _normalize_text(text: str) -> str:
 
 # Variantes fonéticas reales que Whisper produce en español para los 5 personajes en clips cortos (~1 s)
 CHARACTER_PHONETIC_ALIASES: dict[str, tuple[str, ...]] = {
-    "ultron": ("ultron", "ultran", "ultrano", "ultramus", "ultramo", "utron", "oltron", "el tron", "un tron", "hey ultron", "oye ultron"),
+    "ultron": ("ultron", "ultran", "ultrano", "ultranes", "ultrone", "ultramus", "ultramo", "utron", "oltron", "el tron", "un tron", "hey ultron", "oye ultron"),
     "jarvis": ("jarvis", "yarvis", "harvis", "charvis", "garvis", "darvis", "hey jarvis", "oye jarvis"),
     "viernes": ("viernes", "biernes", "friday", "fraidey", "fraiday", "superviernes", "hey viernes", "oye viernes"),
     "friday": ("friday", "viernes", "fraidey", "fraiday", "hey friday", "oye viernes"),
@@ -223,9 +223,11 @@ class WakeWordDetector:
             probs = self._silero_model(audio_f32)
             if probs is None or len(probs) == 0:
                 return True
-            max_p = float(np.max(probs))
-            mean_top = float(np.mean(np.sort(np.asarray(probs).ravel())[-min(5, len(probs)):]))
-            return max_p >= 0.42 and mean_top >= 0.25
+            arr_p = np.asarray(probs).ravel()
+            max_p = float(np.max(arr_p))
+            mean_top = float(np.mean(np.sort(arr_p)[-min(5, arr_p.size):]))
+            voiced_wins = int(np.sum(arr_p >= 0.42))
+            return max_p >= 0.52 and mean_top >= 0.35 and voiced_wins >= 5
         except Exception as exc:
             logger.debug("Error en Silero VAD: %s", exc)
             return True
@@ -585,13 +587,13 @@ class WakeWordDetector:
                                     self.stt.wake_model_label,
                                 )
                                 t_wake = time.monotonic()
-                                hw_terms = [self.assistant_name] + [k for k in (self.cfg.keywords or []) if k.strip()][:6]
-                                wake_hw = ", ".join(dict.fromkeys(t.strip() for t in hw_terms if t and t.strip()))
+                                # NO pasar hotwords en wake word: CTranslate2 fuerza alucinaciones literales
+                                # (ej. 'ultron, ultron') sobre ruido ambiente; usamos DTW + alias fonéticos.
                                 transcript = self.stt.transcribe_wake_pcm(
                                     eval_clip,
                                     sample_rate=sr,
                                     initial_prompt=None,
-                                    hotwords=wake_hw,
+                                    hotwords="",
                                 )
                                 cmd = extract_wake_command(transcript, effective_kws)
                                 matched_source = "hybrid_stt"

@@ -130,13 +130,13 @@ def _compute_kaldi_fbank_80(sig_f32_16k: np.ndarray) -> Optional[np.ndarray]:
     frames = x[idx].astype(np.float32)
     frame_rms = np.sqrt(np.mean(frames * frames, axis=1) + 1e-12)
     p95 = float(np.percentile(frame_rms, 95))
-    # Aceptar micrófonos de portátil a distancia (p95 >= 15) y descartar silencio digital puro
-    if p95 < 15.0:
+    # Descartar ruido de fondo/silencio puro (p95 < 55) aceptando voz suave de portátil
+    if p95 < 55.0:
         return None
     # Seleccionar SOLO frames de habla activa (descarta silencios/respiraciones internas que corrompen CMN)
-    active = np.where(frame_rms >= max(12.0, p95 * 0.14))[0]
+    active = np.where(frame_rms >= max(18.0, p95 * 0.14))[0]
     if active.size < 10:
-        active = np.where(frame_rms >= max(10.0, p95 * 0.06))[0]
+        active = np.where(frame_rms >= max(12.0, p95 * 0.06))[0]
     if active.size < 8:
         return None
     frames = frames[active]
@@ -441,9 +441,14 @@ def enroll_guided_voiceprint(
     c_wake = _normalize_mean(camp_wake)
     if c_wake is not None:
         camp_centroids.append(c_wake)
-    # Guardar hasta 4 embeddings individuales diversos para cobertura robusta
-    for emb in camp_all[:4]:
-        camp_centroids.append(emb)
+    # Guardar solo embeddings consistentes con el centroide principal (evita guardar tomas con ruido/TV)
+    kept_ind = 0
+    for emb in camp_all:
+        if kept_ind >= 3:
+            break
+        if c_main is None or cosine_similarity(emb, c_main) >= 0.55:
+            camp_centroids.append(emb)
+            kept_ind += 1
 
     backend_used = "campplus" if camp_centroids else "mfcc"
     self_sims: list[float] = []
@@ -482,9 +487,14 @@ def enroll_guided_voiceprint(
     _save_voiceprint_doc(doc)
 
     eng_lbl = "CAM++ Neural ONNX" if backend_used == "campplus" else "MFCC local"
+    warn_low = (
+        " ⚠ Consistencia baja (posible ruido de fondo o varias voces); repite en silencio si notas falsos positivos."
+        if backend_used == "campplus" and avg_self < 0.48
+        else ""
+    )
     msg = (
         f"✓ Huella vocal guardada ({eng_lbl}, {len(all_clips)} muestras, "
-        f"consistencia {avg_self:.2f}, umbral calibrado {calibrated_thr:.2f})."
+        f"consistencia {avg_self:.2f}, umbral calibrado {calibrated_thr:.2f}).{warn_low}"
     )
     return {
         "ok": True,

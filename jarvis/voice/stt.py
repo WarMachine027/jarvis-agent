@@ -179,11 +179,10 @@ class LocalSTT:
     def _filter_segments(segments: Any, *, strict_wake: bool = False) -> str:
         """Descarta segmentos con alta probabilidad de silencio/alucinación según métricas nativas de Whisper."""
         kept: list[str] = []
-        # En wake words de 1 palabra (ej. 'Ultrón' en tiny sin initial_prompt) avg_logprob suele estar entre -0.8 y -1.35;
-        # filtramos solo ruido/silencio real y bucles de compresión sin comernos la palabra de activación.
-        max_no_speech = 0.72 if strict_wake else 0.75
-        min_logprob = -1.55 if strict_wake else -1.45
-        max_comp = 2.15 if strict_wake else 2.35
+        # En wake words filtramos ruido/alucinaciones con rigor; con `base` + DTW no hace falta abrir la puerta al ruido.
+        max_no_speech = 0.55 if strict_wake else 0.72
+        min_logprob = -1.25 if strict_wake else -1.45
+        max_comp = 2.00 if strict_wake else 2.35
         for seg in segments:
             txt = (getattr(seg, "text", "") or "").strip()
             if not txt:
@@ -284,14 +283,8 @@ class LocalSTT:
             audio_f32 = self._precondition_audio_f32(audio_int16, sample_rate)
         else:
             audio_f32 = audio_int16.astype(np.float32) / 32768.0
-
-        # Ruta Parakeet TDT 0.6B v3 INT8 ONNX (onnx-asr)
-        if self._model_backend == "parakeet":
-            raw_pk = self._model.recognize(audio_f32, sample_rate=sample_rate)
-            if isinstance(raw_pk, list):
-                raw_pk = " ".join(str(x) for x in raw_pk if x)
-            return self._clean_hallucinations(str(raw_pk or "").strip())
-        eff_hw = (hotwords if hotwords is not None else self.assistant_name or "").strip() or None
+        # Por defecto NO inyectar hotwords en wake word (evita alucinar el nombre sobre ruido/estática)
+        eff_hw = (hotwords or "").strip() or None
         wake_beam = 2 if (self.wake_model_label or "").lower() in ("tiny", "base") else 1
 
         def _run_wake(mdl: Any) -> str:
@@ -303,9 +296,9 @@ class LocalSTT:
                 "vad_filter": False,
                 "without_timestamps": True,
                 "condition_on_previous_text": False,
-                "no_speech_threshold": 0.72,
-                "log_prob_threshold": -1.55,
-                "compression_ratio_threshold": 2.15,
+                "no_speech_threshold": 0.55,
+                "log_prob_threshold": -1.25,
+                "compression_ratio_threshold": 2.00,
                 "initial_prompt": initial_prompt,
                 "max_new_tokens": 24,
             }
