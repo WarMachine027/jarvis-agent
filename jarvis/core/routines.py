@@ -8,7 +8,6 @@ import re
 import time
 import unicodedata
 from dataclasses import asdict, dataclass, field
-from pathlib import Path
 from typing import Any, Callable, Optional
 
 from jarvis.config import PROJECT_ROOT

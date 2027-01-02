@@ -28,7 +28,7 @@ import tkinter as tk
 import webbrowser
 from datetime import datetime
 from pathlib import Path
-from tkinter import colorchooser, filedialog, messagebox, scrolledtext, ttk
+from tkinter import colorchooser, filedialog, messagebox, ttk
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from jarvis.config import PROJECT_ROOT, ThemeConfig, save_config
@@ -81,7 +81,6 @@ from jarvis.voice.character_voices import (
     CHARACTER_PRESETS,
     enroll_custom_kokoro_voice,
     infer_active_character_key,
-    is_kokoro_tuner_installed,
     list_all_kokoro_voice_options,
 )
 from jarvis.voice.rvc_engine import (
@@ -95,11 +94,9 @@ from jarvis.voice.speaker_verify import (
     download_campplus_model,
     enroll_from_wav,
     enroll_guided_voiceprint,
-    enroll_owner_voiceprint,
     get_effective_voice_threshold_info,
     get_voiceprint_info,
     is_campplus_installed,
-    load_owner_voiceprint,
     verify_speaker,
 )
 from jarvis.voice.wake_templates import (
@@ -8743,9 +8740,6 @@ class JarvisChatWindow:
             padx=8,
             pady=4,
         ).pack(side=tk.RIGHT)
-
-    def _enroll_voice_id_async(self) -> None:
-        self._open_voice_id_wizard()
 
     def _clear_voice_id(self) -> None:
         clear_owner_voiceprint()

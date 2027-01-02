@@ -80,16 +80,6 @@ def _get_endpoint_volume():
     return (vol, iface, device, enumerator), co_init
 
 
-def _release_com(refs) -> None:
-    if refs is None:
-        return
-    for obj in refs:
-        try:
-            del obj
-        except Exception:
-            pass
-
-
 def _co_cleanup(co_init: bool) -> None:
     if co_init:
         try:

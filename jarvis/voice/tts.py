@@ -38,7 +38,6 @@ from jarvis.voice.character_voices import (
 from jarvis.voice.rvc_engine import (
     RVC_ENGINE,
     is_character_rvc_ready,
-    is_rvc_base_ready,
     resolve_rvc_voice_files,
 )
 

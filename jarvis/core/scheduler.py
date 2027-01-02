@@ -16,7 +16,6 @@ import re
 import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import Callable, Optional
 
 from jarvis.config import PROJECT_ROOT

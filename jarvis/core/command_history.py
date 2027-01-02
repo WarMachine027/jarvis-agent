@@ -7,7 +7,6 @@ import logging
 import os
 import threading
 from datetime import datetime
-from pathlib import Path
 from typing import Any
 
 from jarvis.config import PROJECT_ROOT

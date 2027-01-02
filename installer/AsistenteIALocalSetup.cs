@@ -271,7 +271,7 @@ namespace AsistenteIALocalSetup
                     "c.llm.think = False; " +
                     "c.llm.keep_alive = '" + keepAlive + "'; " +
                     "c.voice.stt.model_size = '" + sttSize + "'; " +
-                    "c.voice.stt.wake_model_size = 'tiny'; " +
+                    "c.voice.stt.wake_model_size = 'base'; " +
                     "c.voice.stt.beam_size = " + beam + "; " +
                     "save_config(c, 'config.yaml')";
                 await RunProcessAsync(venvPy, "-c \"" + pyInitCfg + "\"", opts.InstallDir, pipEnv, appendLog, ct);

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import winreg
-from pathlib import Path
 
 from jarvis.config import PROJECT_ROOT
 

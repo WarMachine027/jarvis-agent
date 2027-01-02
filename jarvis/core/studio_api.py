@@ -23,8 +23,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from jarvis.config import PROJECT_ROOT, save_config
-from jarvis.core.attachments import IMAGE_EXTS, VIDEO_EXTS
-from jarvis.core.benchmark import mine_routine_suggestions, run_local_benchmark
 from jarvis.core.command_history import clear_command_history, load_command_history
 from jarvis.core.doctor import run_doctor
 from jarvis.core.engine import detect_hardware_profile
@@ -35,10 +33,10 @@ from jarvis.core.phone_link import (
     get_phone_pairing_key,
     unpair_all_phones,
 )
-from jarvis.core.recipes import AgentRecipe, load_recipes, save_recipes
+from jarvis.core.recipes import load_recipes
 from jarvis.core.redact import redact_secrets
-from jarvis.core.routines import VoiceRoutine, load_routines, save_routines
-from jarvis.core.scheduler import ScheduledTask, load_schedules, save_schedules
+from jarvis.core.routines import load_routines
+from jarvis.core.scheduler import load_schedules
 from jarvis.core.telemetry import clear_traces, get_telemetry_summary
 from jarvis.core.updater import (
     apply_update,
@@ -55,21 +53,17 @@ from jarvis.ui.neural_mandala import MANDALA_MODES
 from jarvis.voice.audio import list_audio_devices, record_command
 from jarvis.voice.character_voices import (
     CHARACTER_PRESETS,
-    enroll_custom_kokoro_voice,
     is_kokoro_tuner_installed,
     list_all_kokoro_voice_options,
 )
 from jarvis.voice.rvc_engine import (
-    CHARACTER_RVC_PROFILES,
-    import_rvc_voice_package,
     is_character_rvc_ready,
     list_installed_rvc_voices,
 )
-from jarvis.voice.speaker_verify import clear_owner_voiceprint, enroll_owner_voiceprint, load_owner_voiceprint
+from jarvis.voice.speaker_verify import clear_owner_voiceprint
 from jarvis.voice.tts import is_xtts_installed, list_cloned_voices
 from jarvis.voice.tts_installer import (
     EDGE_SPANISH_VOICES,
-    RVC_RELEASE_MANIFEST,
     VOICE_CATALOG,
     install_voice_item,
     is_item_installed,

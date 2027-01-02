@@ -20,7 +20,7 @@ import httpx
 import ollama
 
 from jarvis.config import EngineConfig, LLMConfig
-from jarvis.core.engine import OpenAICompatClient, classify_llm_error
+from jarvis.core.engine import OpenAICompatClient
 from jarvis.core.model_catalog import MODEL_CATALOG
 
 logger = logging.getLogger(__name__)

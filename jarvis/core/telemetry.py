@@ -15,7 +15,6 @@ import subprocess
 import threading
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Optional
 
 from jarvis.config import PROJECT_ROOT
