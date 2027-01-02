@@ -721,6 +721,80 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         action_label="Abrir ajustes de Voz →",
     ),
     QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Por qué una skill (ej. Canva o Figma) no crea diseños o no ejecuta acciones por sí sola?",
+        answer=(
+            "Una **Skill (`SKILL.md`)** es solo una **guía de instrucciones** en texto; **NO** trae la conexión a la cuenta del servicio. "
+            "Para que el asistente cree/edite archivos reales en Canva, Figma o Google Workspace, necesita que el **servidor MCP** de ese servicio esté conectado y autenticado.\n"
+            "• **Archivo de configuración:** `mcp_config.json` en la carpeta del proyecto (o heredado de `~/.gemini/config/mcp_config.json`).\n"
+            "• **Cómo ver y recargar tus MCPs:** ve a **Skills → Extensiones: Skills & MCP → Gestionar MCP** (o pídele en chat `mcp_list_servers` / `mcp_reload_servers`).\n"
+            "• **Importante:** en la barra superior del chat puedes ver cuántos servidores MCP están activos (`• 0 MCP` = ninguno conectado)."
+        ),
+        action_key="tab_skills",
+        action_label="Abrir Skills y MCP →",
+    ),
+    QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Qué skills instaladas necesitan conectar un servidor MCP o API externa para funcionar al 100%?",
+        answer=(
+            "De tus **130 skills únicas**, estas son las que **requieren MCP o clave/cuenta externa** para ejecutar acciones reales:\n"
+            "• **Canva (`plugin:canva`, 15 skills):** `canva-agent-guide`, `canva-create-flyer`, `canva-edit-design`, `canva-autofill`, `canva-brand-check`, `canva-bulk-create`, `canva-instagram-post`, `canva-product-ad`, `canva-resize-for-social-media`, `canva-social-media-campaign`, `canva-template-autofill-setup`, `canva-thumbnail-maker`, `canva-design-feedback`, `canva-implement-feedback`, `canva-cli`.\n"
+            "• **Figma (`plugin:figma`, 20 skills):** `figma-use`, `figma-generate-design`, `figma-design-to-code`, `figma-generate-diagram`, `figma-generate-library`, `figma-create-new-file`, `figma-code-connect`, `figma-code-workflows`, `figma-shaders`, `figma-spec`, `figma-swiftui`, `figma-3d-transforms`, `figma-implement-motion`, `figma-use-figjam`, `figma-use-motion`, `figma-use-slides`, `figma-weave-workflows`, `figma-generative-plugins`, etc.\n"
+            "• **Google Workspace (6 skills):** `gmail`, `gcalendar`, `gdocs`, `gdrive`, `gsheets`, `gslides`.\n"
+            "• **Gemini API (`plugin:gemini-api`, 6 skills):** `gemini-api-dev`, `gemini-api-cli`, `gemini-embeddings-rag`, `gemini-live-api-dev`, `gemini-omni-flash-api`, `genie-4-live-world`.\n"
+            "• **Meshy (`plugin:meshy`, 1 skill):** `meshy` (generación 3D).\n\n"
+            "**Las demás funcionan sin MCP** (APIs públicas científicas como `chembl`, `pubmed`, `openalex`, `uniprot`, `pdb`, `alphafold`, `clinical-trials`, `android-cli` local y las guías internas `antigravity:builtin` / `local`)."
+        ),
+        action_key="tab_skills",
+        action_label="Ver lista de Skills →",
+    ),
+    QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Cómo conecto el MCP de Canva paso a paso?",
+        answer=(
+            "Canva ofrece un **servidor MCP oficial remoto** (`https://mcp.canva.com/mcp`) con inicio de sesión OAuth en tu navegador:\n"
+            "1. Abre **Skills → Gestionar MCP** (o crea/edita `mcp_config.json` en la carpeta del proyecto).\n"
+            "2. Añade esta entrada (requiere **Node.js / npx** instalado):\n"
+            "   `{\"mcpServers\": {\"canva\": {\"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"https://mcp.canva.com/mcp\"]}}}`\n"
+            "3. Guarda y pulsa **Recargar MCP** (`mcp_reload_servers`). La primera vez se abrirá el navegador para autorizar tu cuenta de Canva.\n"
+            "4. Verifica que la barra del chat cambie de `0 MCP` a `1 MCP` (o pregunta `qué servidores MCP tienes`).\n"
+            "5. *Alternativa sin MCP:* si solo usas Canva ocasionalmente, puedes pedir «abre Canva» y el asistente abrirá tu app de escritorio o navegador."
+        ),
+        action_key="tab_skills",
+        action_label="Configurar MCP Canva →",
+    ),
+    QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Cómo conecto el MCP de Figma paso a paso?",
+        answer=(
+            "Figma ofrece un servidor MCP oficial remoto (`https://mcp.figma.com/mcp`) o local desde Figma Desktop:\n"
+            "1. En `mcp_config.json` (o **Skills → Gestionar MCP**) añade:\n"
+            "   `{\"mcpServers\": {\"figma\": {\"command\": \"npx\", \"args\": [\"-y\", \"mcp-remote\", \"https://mcp.figma.com/mcp\"]}}}`\n"
+            "   *(Si prefieres el servidor local de Figma Desktop: activa **Dev Mode → Enable MCP server** en Figma Desktop y apunta a `http://127.0.0.1:3845/mcp`.)*\n"
+            "2. Guarda y pulsa **Recargar MCP**.\n"
+            "3. Autoriza tu cuenta de Figma en el navegador cuando te lo pida.\n"
+            "4. Desde ese momento las 20 skills de Figma (`figma-generate-design`, `figma-design-to-code`, etc.) tendrán sus herramientas `mcp_figma_*` activas."
+        ),
+        action_key="tab_skills",
+        action_label="Configurar MCP Figma →",
+    ),
+    QAEntry(
+        category="Gems, Skills y Automatización",
+        question="¿Cómo conecto Google Workspace (Gmail, Calendar, Docs, Drive, Sheets, Slides), Gemini API y Meshy?",
+        answer=(
+            "• **Google Workspace (Gmail / Calendar / Docs / Drive / Sheets / Slides):**\n"
+            "  Configura un servidor MCP de Google Workspace (ej. `@modelcontextprotocol` / comunidad en Node/Python con tu OAuth `client_secret.json` de Google Cloud Console) dentro de `mcp_config.json`, o usa la alternativa **100% local sin OAuth** que ya incluye el asistente: **Privacidad → Calendario `.ics`**.\n"
+            "• **Gemini API (`plugin:gemini-api`, 6 skills):**\n"
+            "  Crea una clave en Google AI Studio y guárdala en Windows (nunca en `config.yaml`):\n"
+            "  `setx GEMINI_API_KEY \"tu_clave\"` (reinicia el asistente).\n"
+            "  Opcionalmente añade el MCP de documentación en `mcp_config.json` si quieres consulta viva de docs.\n"
+            "• **Meshy (`plugin:meshy`):**\n"
+            "  Guarda tu clave en Windows (`setx MESHY_API_KEY \"tu_clave\"`) y conecta su servidor MCP si usas generación 3D desde el chat."
+        ),
+        action_key="tab_skills",
+        action_label="Abrir Skills y MCP →",
+    ),
+    QAEntry(
         category="Voz y Clonación",
         question="El asistente no reconoce bien mi voz o confunde mi wake word con otras palabras, ¿cómo lo calibro?",
         answer=(
