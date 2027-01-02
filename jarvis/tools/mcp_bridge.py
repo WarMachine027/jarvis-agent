@@ -32,6 +32,32 @@ def _sanitize_name(raw: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_]+", "_", raw).strip("_").lower() or "tool"
 
 
+def _expand_env_placeholders(val: Any) -> Any:
+    """Expande `${VAR}` usando os.environ (para API keys seguras fuera de mcp_config.json)."""
+    if isinstance(val, str):
+        return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}", lambda m: os.environ.get(m.group(1), m.group(0)), val)
+    if isinstance(val, list):
+        return [_expand_env_placeholders(x) for x in val]
+    if isinstance(val, dict):
+        return {str(k): _expand_env_placeholders(v) for k, v in val.items()}
+    return val
+
+
+def _resolve_windows_command(cmd: str) -> str:
+    """Resuelve `node`/`npx` aunque PATH del proceso no se haya refrescado tras instalar Node.js."""
+    c = str(cmd or "").strip()
+    if c.lower() in ("npx", "node", "npm"):
+        try:
+            from jarvis.core.mcp_catalog import resolve_node_executable
+
+            resolved = resolve_node_executable(c.lower())
+            if resolved:
+                return resolved
+        except Exception:
+            pass
+    return c
+
+
 def _load_mcp_json(path: Path) -> dict[str, dict[str, Any]]:
     if not path.exists() or not path.is_file():
         return {}
@@ -256,10 +282,10 @@ class MCPBridge:
     async def _connect_one(self, stack: Any, srv_name: str, cfg: dict[str, Any]) -> Any:
         from mcp import ClientSession
 
-        url = cfg.get("url") or cfg.get("serverUrl")
+        url = _expand_env_placeholders(cfg.get("url") or cfg.get("serverUrl"))
         if url:
             url_s = str(url)
-            headers = {str(k): str(v) for k, v in (cfg.get("headers") or {}).items()}
+            headers = {str(k): str(v) for k, v in _expand_env_placeholders(cfg.get("headers") or {}).items()}
             transport = str(cfg.get("transport") or "").lower()
 
             if transport == "sse":
@@ -292,19 +318,19 @@ class MCPBridge:
             await session.initialize()
             return session
 
-        command = cfg.get("command")
+        command = _resolve_windows_command(str(cfg.get("command") or ""))
         if not command:
             raise ValueError(f"Servidor MCP '{srv_name}' sin 'command' ni 'url'.")
 
         from mcp import StdioServerParameters
         from mcp.client.stdio import stdio_client
 
-        args = [str(a) for a in (cfg.get("args") or [])]
+        args = [str(a) for a in _expand_env_placeholders(cfg.get("args") or [])]
         merged_env = build_scrubbed_env()
-        for k, v in (cfg.get("env") or {}).items():
+        for k, v in _expand_env_placeholders(cfg.get("env") or {}).items():
             merged_env[str(k)] = str(v)
 
-        params = StdioServerParameters(command=str(command), args=args, env=merged_env)
+        params = StdioServerParameters(command=command, args=args, env=merged_env)
         read_s, write_s = await stack.enter_async_context(stdio_client(params))
         session = await stack.enter_async_context(ClientSession(read_s, write_s))
         await session.initialize()

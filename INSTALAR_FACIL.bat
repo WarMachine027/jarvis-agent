@@ -154,6 +154,23 @@ ollama pull !CHOSEN_MODEL!
 
 echo.
 echo [Paso 6 de 6] Creando tu perfil y el acceso directo en el Escritorio...
+echo.
+set "NODE_CHOICE="
+set /p "NODE_CHOICE=  (Opcional) Deseas instalar Node.js LTS para conectar MCPs como Canva/Figma? [s/N]: "
+if /i "!NODE_CHOICE!"=="s" (
+    where node >nul 2>nul
+    if errorlevel 1 (
+        where winget >nul 2>nul
+        if not errorlevel 1 (
+            echo   Instalando Node.js LTS via winget...
+            winget install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements --silent
+        ) else (
+            echo   [AVISO] No se encontro winget. Descarga Node.js desde https://nodejs.org/
+        )
+    ) else (
+        echo   OK: Node.js ya esta instalado.
+    )
+)
 if not exist "data\memory\user_profile.md" (
     if not exist "data\memory" mkdir "data\memory"
     copy "data\memory\user_profile.example.md" "data\memory\user_profile.md" >nul

@@ -65,6 +65,7 @@ namespace AsistenteIALocalSetup
         public string ModelTag = "qwen3:1.7b";
         public string ProfileKey = "laptop_fast"; // laptop_fast | gpu_nvidia | laptop_google
         public bool DownloadVoices = true;
+        public bool InstallNodeJs = false;
         public bool CreateShortcuts = true;
         public bool LaunchWhenDone = true;
     }
@@ -236,6 +237,13 @@ namespace AsistenteIALocalSetup
             }, ct);
             if (rcPull != 0)
                 appendLog("[AVISO] ollama pull devolvió código " + rcPull + ". Podrás descargarlo luego desde la pestaña Modelo.");
+
+            if (opts.InstallNodeJs)
+            {
+                ct.ThrowIfCancellationRequested();
+                reportProgress(90, "Paso 6b/7: Instalando Node.js LTS (opcional para MCPs como Canva/Figma)...");
+                await EnsureNodeJsOptionalAsync(appendLog, ct);
+            }
 
             // Paso 7: Perfil inicial, config.yaml optimizado, acceso directo en Escritorio y registro de desinstalación
             ct.ThrowIfCancellationRequested();
@@ -687,6 +695,35 @@ namespace AsistenteIALocalSetup
             catch { }
         }
 
+        private static async Task EnsureNodeJsOptionalAsync(Action<string> log, CancellationToken ct)
+        {
+            string nodeExe = @"C:\Program Files\nodejs\node.exe";
+            if (File.Exists(nodeExe))
+            {
+                log("Node.js ya está instalado en " + nodeExe);
+                return;
+            }
+            try
+            {
+                log("Instalando Node.js LTS vía winget (opcional para MCPs)...");
+                int rc = await RunProcessAsync(
+                    "winget",
+                    "install --id OpenJS.NodeJS.LTS -e --accept-package-agreements --accept-source-agreements --silent",
+                    Environment.CurrentDirectory,
+                    null,
+                    log,
+                    ct);
+                if (rc == 0 || File.Exists(nodeExe))
+                    log("Node.js LTS instalado correctamente.");
+                else
+                    log("[AVISO] Node.js devolvió código " + rc + ". Podrás instalarlo luego desde Skills & MCP.");
+            }
+            catch (Exception ex)
+            {
+                log("[AVISO] No se pudo instalar Node.js automáticamente: " + ex.Message);
+            }
+        }
+
         private static void RegisterWindowsUninstaller(string installDir, Action<string> log)
         {
             try
@@ -729,6 +766,7 @@ namespace AsistenteIALocalSetup
         private RadioButton _rbGoogle;
         private TextBox _txtDir;
         private CheckBox _chkVoices;
+        private CheckBox _chkNodeJs;
         private CheckBox _chkShortcuts;
         private CheckBox _chkLaunch;
         private ProgressBar _progress;
@@ -747,7 +785,7 @@ namespace AsistenteIALocalSetup
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.FixedSingle;
             MaximizeBox = false;
-            ClientSize = new Size(580, 515);
+            ClientSize = new Size(580, 542);
             BackColor = BgMain;
             ForeColor = FgMain;
             Font = new Font("Segoe UI", 9.5f);
@@ -896,12 +934,20 @@ namespace AsistenteIALocalSetup
                 Location = new Point(pad, 298),
                 AutoSize = true
             };
+            _chkNodeJs = new CheckBox
+            {
+                Text = "Instalar Node.js LTS (opcional — necesario para MCPs como Canva, Figma, Notion)",
+                Checked = false,
+                ForeColor = FgMuted,
+                Location = new Point(pad, 324),
+                AutoSize = true
+            };
             _chkShortcuts = new CheckBox
             {
                 Text = "Crear acceso directo 'Asistente de IA Local' en el Escritorio y Menú Inicio",
                 Checked = true,
                 ForeColor = FgMain,
-                Location = new Point(pad, 324),
+                Location = new Point(pad, 350),
                 AutoSize = true
             };
             _chkLaunch = new CheckBox
@@ -909,10 +955,11 @@ namespace AsistenteIALocalSetup
                 Text = "Abrir el asistente automáticamente al terminar",
                 Checked = true,
                 ForeColor = FgMain,
-                Location = new Point(pad, 350),
+                Location = new Point(pad, 376),
                 AutoSize = true
             };
             Controls.Add(_chkVoices);
+            Controls.Add(_chkNodeJs);
             Controls.Add(_chkShortcuts);
             Controls.Add(_chkLaunch);
 
@@ -921,14 +968,14 @@ namespace AsistenteIALocalSetup
             {
                 Text = "Listo para instalar. Solo pulsa el botón azul y espera unos minutos.",
                 ForeColor = FgMuted,
-                Location = new Point(pad, 386),
+                Location = new Point(pad, 412),
                 Size = new Size(540, 22)
             };
             Controls.Add(_lblStatus);
 
             _progress = new ProgressBar
             {
-                Location = new Point(pad, 412),
+                Location = new Point(pad, 438),
                 Size = new Size(540, 18),
                 Minimum = 0,
                 Maximum = 100,
@@ -943,7 +990,7 @@ namespace AsistenteIALocalSetup
                 BackColor = BgCard,
                 ForeColor = FgMuted,
                 FlatStyle = FlatStyle.Flat,
-                Location = new Point(pad, 452),
+                Location = new Point(pad, 478),
                 Size = new Size(118, 38)
             };
             _btnToggleLog.FlatAppearance.BorderColor = BorderCol;
@@ -956,7 +1003,7 @@ namespace AsistenteIALocalSetup
                 BackColor = BgCard,
                 ForeColor = FgMain,
                 FlatStyle = FlatStyle.Flat,
-                Location = new Point(316, 452),
+                Location = new Point(316, 478),
                 Size = new Size(92, 38)
             };
             _btnCancel.FlatAppearance.BorderColor = BorderCol;
@@ -981,7 +1028,7 @@ namespace AsistenteIALocalSetup
                 BackColor = Accent,
                 ForeColor = Color.FromArgb(7, 11, 18),
                 FlatStyle = FlatStyle.Flat,
-                Location = new Point(416, 452),
+                Location = new Point(416, 478),
                 Size = new Size(144, 38)
             };
             _btnInstall.FlatAppearance.BorderSize = 0;
@@ -998,7 +1045,7 @@ namespace AsistenteIALocalSetup
                 ForeColor = Color.FromArgb(186, 230, 253),
                 BorderStyle = BorderStyle.FixedSingle,
                 Font = new Font("Consolas", 8.5f),
-                Location = new Point(pad, 505),
+                Location = new Point(pad, 532),
                 Size = new Size(540, 155),
                 Visible = false
             };
@@ -1009,7 +1056,7 @@ namespace AsistenteIALocalSetup
         {
             bool show = !_txtLog.Visible;
             _txtLog.Visible = show;
-            ClientSize = new Size(580, show ? 676 : 515);
+            ClientSize = new Size(580, show ? 703 : 542);
             _btnToggleLog.Text = show ? "Ocultar detalles ▴" : "Ver detalles ▾";
         }
 
@@ -1049,6 +1096,7 @@ namespace AsistenteIALocalSetup
             {
                 InstallDir = _txtDir.Text.Trim(),
                 DownloadVoices = _chkVoices.Checked,
+                InstallNodeJs = _chkNodeJs.Checked,
                 CreateShortcuts = _chkShortcuts.Checked,
                 LaunchWhenDone = _chkLaunch.Checked
             };
@@ -1122,6 +1170,7 @@ namespace AsistenteIALocalSetup
             _rbGoogle.Enabled = enabled;
             _txtDir.Enabled = enabled;
             _chkVoices.Enabled = enabled;
+            _chkNodeJs.Enabled = enabled;
             _chkShortcuts.Enabled = enabled;
             _chkLaunch.Enabled = enabled;
             _btnInstall.Enabled = enabled;

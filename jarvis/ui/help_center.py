@@ -726,8 +726,9 @@ QA_CATALOG: tuple[QAEntry, ...] = (
         answer=(
             "Una **Skill (`SKILL.md`)** es solo una **guía de instrucciones** en texto; **NO** trae la conexión a la cuenta del servicio. "
             "Para que el asistente cree/edite archivos reales en Canva, Figma o Google Workspace, necesita que el **servidor MCP** de ese servicio esté conectado y autenticado.\n"
+            "• **Fichas automáticas en 1 clic:** abre **Skills → Gestionar MCP → Conectar MCP (Fichas)**. Cada plugin/skill instalado (incluyendo **Meshy**, **Canva**, **Figma**, **Gemini API Docs**, o cualquier skill nuevo que añadas luego) aparece automáticamente como su propia ficha con su botón de conexión, API key o guía oficial.\n"
+            "• **Node.js LTS (opcional):** solo hace falta para MCPs que usan `npx` (como Canva, Figma, Notion, GitHub o Playwright). Otros como **Meshy**, **Gemini API Docs**, **Fetch Web** o **SQLite** funcionan sin Node.js. Puedes instalar Node.js como opción en el instalador o en 1 clic desde la ventana de MCP.\n"
             "• **Archivo de configuración:** `mcp_config.json` en la carpeta del proyecto (o heredado de `~/.gemini/config/mcp_config.json`).\n"
-            "• **Cómo ver y recargar tus MCPs:** ve a **Skills → Extensiones: Skills & MCP → Gestionar MCP** (o pídele en chat `mcp_list_servers` / `mcp_reload_servers`).\n"
             "• **Importante:** en la barra superior del chat puedes ver cuántos servidores MCP están activos (`• 0 MCP` = ninguno conectado)."
         ),
         action_key="open_mcp",

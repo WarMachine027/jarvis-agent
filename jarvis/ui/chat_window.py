@@ -5477,7 +5477,7 @@ class JarvisChatWindow:
             _fill_editor(None)
 
     def _open_skills_mcp_guide_dialog(self, initial_tab: str = "skills") -> None:
-        win = _DarkModal(self.root, "Cómo añadir Skills (SKILL.md) y Servidores MCP", width=740, height=620)
+        win = _DarkModal(self.root, "Centro de Skills & MCP — Conectores en 1 Clic", width=880, height=700)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
         tk.Label(hdr, text="Centro de Skills & MCP", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
@@ -5551,78 +5551,106 @@ class JarvisChatWindow:
             ),
         ).pack(side=tk.RIGHT)
 
-        # ---- Tab MCP ----
+        # ---- Tab MCP (Catálogo dinámico de fichas + Auto-descubrimiento de plugins/skills) ----
         tm = ttk.Frame(nb)
-        nb.add(tm, text="Conectar MCP (1 Clic)")
+        nb.add(tm, text="Conectar MCP (Fichas)")
 
-        qc_rc = _RoundedCard(tm, bg=BG_SURFACE, parent_bg=BG_SIDEBAR, border_color=BORDER_FOCUS, radius=10, pad=2)
-        qc_rc.pack(fill=tk.X, padx=8, pady=(8, 6))
-        qc_body = qc_rc.body
-        tk.Label(
-            qc_body,
-            text="CONEXIÓN RÁPIDA EN 1 CLIC (GUARDA EN mcp_config.json + INICIO DE SESIÓN)",
-            bg=BG_SURFACE,
-            fg=ACCENT_BRIGHT,
+        from jarvis.core.mcp_catalog import (
+            MCPCatalogItem,
+            build_mcp_catalog,
+            get_node_version,
+            is_node_installed,
+            is_uvx_installed,
+            load_local_mcp_config,
+            remove_mcp_server_entry,
+            resolve_node_executable,
+            save_mcp_server_entry,
+            set_windows_user_env_var,
+        )
+
+        # Barra superior: estado Node.js + Recargar MCP + Filtro + Búsqueda
+        top_bar = tk.Frame(tm, bg=BG_SIDEBAR)
+        top_bar.pack(fill=tk.X, padx=10, pady=(8, 4))
+
+        node_status_lbl = tk.Label(
+            top_bar,
+            text="",
+            bg=BG_SIDEBAR,
+            fg=FG_SECONDARY,
             font=("Segoe UI", 8, "bold"),
-        ).pack(anchor="w", padx=10, pady=(6, 4))
-        qc_row = tk.Frame(qc_body, bg=BG_SURFACE)
-        qc_row.pack(fill=tk.X, padx=10, pady=(0, 6))
+            anchor="w",
+        )
+        node_status_lbl.pack(side=tk.LEFT)
+
+        install_node_btn = self._make_soft_btn(
+            top_bar,
+            "⬇ Instalar Node.js LTS (opcional)",
+            lambda: _install_nodejs_async(),
+            padx=8,
+            pady=3,
+        )
+
         mcp_action_lbl = tk.Label(
-            qc_body,
-            text="Pulsa un servicio para añadirlo a mcp_config.json y recargar las herramientas MCP.",
-            bg=BG_SURFACE,
+            tm,
+            text="Cada plugin/skill con MCP y los conectores populares de la comunidad aparecen como su propia ficha.",
+            bg=BG_SIDEBAR,
             fg=FG_SECONDARY,
             font=("Segoe UI", 8),
             anchor="w",
             justify=tk.LEFT,
-            wraplength=680,
+            wraplength=820,
         )
-        mcp_action_lbl.pack(fill=tk.X, padx=10, pady=(0, 6))
+        mcp_action_lbl.pack(fill=tk.X, padx=12, pady=(0, 4))
 
-        _, mbox = self._make_scrollable_text(tm, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Consolas", 8), padx=12, pady=10)
-        mbox.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
-
-        def _render_mcp_status() -> None:
-            status = self.app.mcp.get_status() if hasattr(self.app, "mcp") and self.app.mcp else {}
-            lines = ["ESTADO ACTUAL DE SERVIDORES MCP:"]
-            if status:
-                for name, info in status.items():
-                    ok = "CONECTADO ✓" if info.get("connected") else "ERROR/OFF"
-                    lines.append(f"  • {name}: {ok} ({info.get('tools', 0)} herramientas) {info.get('error', '')}")
+        def _update_node_banner() -> None:
+            if not win.winfo_exists():
+                return
+            if is_node_installed():
+                ver = get_node_version()
+                uv_s = "  ·  uvx ✓" if is_uvx_installed() else "  ·  uvx: opcional (Python)"
+                node_status_lbl.config(text=f"● Node.js {ver} listo (npx ✓){uv_s}", fg=GREEN)
+                install_node_btn.pack_forget()
             else:
-                lines.append("  (Sin servidores MCP configurados aún)")
+                uv_s = "  ·  uvx ✓" if is_uvx_installed() else ""
+                node_status_lbl.config(text=f"○ Node.js no instalado (solo necesario para MCPs npx){uv_s}", fg=ACCENT_BRIGHT)
+                install_node_btn.pack(side=tk.LEFT, padx=(8, 0))
 
-            lines.append("\nARCHIVOS LEÍDOS AUTOMÁTICAMENTE:")
-            lines.append(f"  1. {PROJECT_ROOT / 'mcp_config.json'}")
-            lines.append(f"  2. {Path.home() / '.gemini' / 'config' / 'mcp_config.json'}")
-            lines.append("\nNOTAS:")
-            lines.append("  • Canva y Figma usan servidor remoto oficial (OAuth en tu navegador vía `npx -y mcp-remote`).")
-            lines.append("  • Google Workspace requiere OAuth de Google Cloud (o usa el Calendario .ics local en Privacidad).")
-            lines.append("  • Gemini API y Meshy usan variables de entorno (GEMINI_API_KEY / MESHY_API_KEY).")
-            mbox.config(state=tk.NORMAL)
-            mbox.delete("1.0", tk.END)
-            mbox.insert("1.0", "\n".join(lines))
-            mbox.config(state=tk.DISABLED)
+        def _install_nodejs_async() -> None:
+            install_node_btn.config(state=tk.DISABLED, text="Instalando Node.js...")
+            mcp_action_lbl.config(text="⬇ Instalando Node.js LTS vía winget... (puede tardar 1–2 min)", fg=BLUE_INFO)
 
-        def _write_mcp_entry(server_name: str, entry: dict[str, Any]) -> Path:
-            import json as _json
-
-            cfg_p = PROJECT_ROOT / "mcp_config.json"
-            data: dict[str, Any] = {"mcpServers": {}}
-            if cfg_p.exists():
+            def _w() -> None:
                 try:
-                    loaded = _json.loads(cfg_p.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        data = loaded
-                except Exception:
-                    pass
-            servers = data.setdefault("mcpServers", {})
-            if not isinstance(servers, dict):
-                servers = {}
-                data["mcpServers"] = servers
-            servers[server_name] = entry
-            cfg_p.write_text(_json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-            return cfg_p
+                    rc = subprocess.call(
+                        [
+                            "winget", "install", "--id", "OpenJS.NodeJS.LTS", "-e",
+                            "--accept-package-agreements", "--accept-source-agreements", "--silent",
+                        ],
+                        creationflags=0x08000000 if os.name == "nt" else 0,
+                    )
+                    ok = rc == 0 or is_node_installed()
+                    msg = (
+                        f"✓ Node.js {get_node_version()} instalado y listo."
+                        if ok
+                        else f"⚠ winget devolvió código {rc}. Abriendo https://nodejs.org/..."
+                    )
+                except Exception as exc:
+                    ok = False
+                    msg = f"⚠ No se pudo ejecutar winget ({exc}). Instala desde https://nodejs.org/."
+
+                def _fin() -> None:
+                    if not win.winfo_exists():
+                        return
+                    if not ok:
+                        webbrowser.open("https://nodejs.org/")
+                    install_node_btn.config(state=tk.NORMAL, text="⬇ Instalar Node.js LTS (opcional)")
+                    mcp_action_lbl.config(text=msg, fg=GREEN if ok else ACCENT_BRIGHT)
+                    _update_node_banner()
+                    _render_cards()
+
+                self._enqueue("call", _fin)
+
+            threading.Thread(target=_w, name="InstallNodeJS", daemon=True).start()
 
         def _reload_mcp_async() -> None:
             if not hasattr(self.app, "mcp") or not self.app.mcp:
@@ -5643,82 +5671,317 @@ class JarvisChatWindow:
                     if not win.winfo_exists():
                         return
                     mcp_action_lbl.config(text=msg, fg=col)
-                    _render_mcp_status()
+                    _render_cards()
 
                 self._enqueue("call", _fin)
 
             threading.Thread(target=_w, name="MCPReload", daemon=True).start()
 
-        def _quick_connect_remote(key: str, label: str, remote_url: str) -> None:
-            import shutil
+        self._make_primary_btn(top_bar, "↻ Recargar MCP", _reload_mcp_async, padx=10, pady=3).pack(side=tk.RIGHT)
 
-            npx_bin = shutil.which("npx")
-            _write_mcp_entry(key, {"command": "npx", "args": ["-y", "mcp-remote", remote_url]})
-            if not npx_bin:
-                mcp_action_lbl.config(
-                    text=(
-                        f"✓ Guardado '{label}' en mcp_config.json, pero falta Node.js (npx) para iniciar sesión. "
-                        "Abriendo https://nodejs.org/ para instalarlo..."
-                    ),
-                    fg=ACCENT_BRIGHT,
-                )
-                webbrowser.open("https://nodejs.org/")
-                _render_mcp_status()
-                return
-            mcp_action_lbl.config(
-                text=f"🌐 Abriendo inicio de sesión de {label} en tu navegador... cuando autorices, pulsa 'Recargar MCP'.",
-                fg=BLUE_INFO,
-            )
+        # Barra de filtros + búsqueda
+        filter_row = tk.Frame(tm, bg=BG_SIDEBAR)
+        filter_row.pack(fill=tk.X, padx=10, pady=(0, 6))
+        cat_filter = tk.StringVar(value="all")
+        search_var = tk.StringVar(value="")
+        filter_btns: dict[str, Any] = {}
+
+        def _set_filter(val: str) -> None:
+            cat_filter.set(val)
+            for k, b in filter_btns.items():
+                try:
+                    b.configure(bg=ACCENT_SOFT if k == val else BG_ELEVATED, fg=ACCENT_TEXT if k == val else FG_SECONDARY)
+                except Exception:
+                    pass
+            _render_cards()
+
+        for f_key, f_lbl in (
+            ("all", "Todas"),
+            ("installed", "Mis plugins"),
+            ("community", "Comunidad"),
+            ("discovered", "Auto-detectadas"),
+            ("connected", "Configuradas"),
+        ):
+            btn_f = self._make_btn(filter_row, f_lbl, lambda fk=f_key: _set_filter(fk), padx=9, pady=2)
+            btn_f.pack(side=tk.LEFT, padx=(0, 4))
+            filter_btns[f_key] = btn_f
+
+        tk.Label(filter_row, text="Buscar:", bg=BG_SIDEBAR, fg=FG_MUTED, font=("Segoe UI", 8)).pack(side=tk.LEFT, padx=(10, 4))
+        s_ent = self._make_entry(filter_row, search_var)
+        s_ent.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=2)
+
+        # Contenedor scrollable para las fichas MCP
+        cards_host = tk.Frame(tm, bg=BG_CANVAS, highlightthickness=1, highlightbackground=BORDER)
+        cards_host.pack(fill=tk.BOTH, expand=True, padx=10, pady=(0, 6))
+        cards_canvas = tk.Canvas(cards_host, bg=BG_CANVAS, highlightthickness=0, bd=0)
+        cards_sb = ttk.Scrollbar(cards_host, orient=tk.VERTICAL, command=cards_canvas.yview, style="Dark.Vertical.TScrollbar")
+        cards_canvas.configure(yscrollcommand=cards_sb.set)
+        cards_sb.pack(side=tk.RIGHT, fill=tk.Y)
+        cards_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        cards_inner = tk.Frame(cards_canvas, bg=BG_CANVAS)
+        cards_win_id = cards_canvas.create_window((0, 0), window=cards_inner, anchor="nw")
+        cards_inner.bind("<Configure>", lambda _e: cards_canvas.configure(scrollregion=cards_canvas.bbox("all")))
+        cards_canvas.bind("<Configure>", lambda e: cards_canvas.itemconfigure(cards_win_id, width=max(320, e.width - 6)))
+
+        def _on_mcp_wheel(ev: tk.Event) -> None:
             try:
-                subprocess.Popen(
-                    ["cmd", "/c", "start", f"MCP Login - {label}", npx_bin, "-y", "mcp-remote", remote_url],
-                    cwd=str(PROJECT_ROOT),
-                )
-            except Exception as exc:
-                mcp_action_lbl.config(text=f"Error lanzando login {label}: {exc}", fg=RED)
-                return
-            _render_mcp_status()
+                if cards_canvas.winfo_exists():
+                    cards_canvas.yview_scroll(int(-1 * (ev.delta / 120)), "units")
+            except Exception:
+                pass
 
-        def _quick_connect_google_ws() -> None:
-            import shutil
+        cards_canvas.bind_all("<MouseWheel>", _on_mcp_wheel, add="+")
+        win.bind("<Destroy>", lambda e: cards_canvas.unbind_all("<MouseWheel>") if e.widget is win else None)
 
-            npx_bin = shutil.which("npx")
-            _write_mcp_entry(
-                "google-workspace",
-                {
-                    "command": "npx",
-                    "args": ["-y", "@modelcontextprotocol/server-gdrive"],
-                },
+        def _prompt_api_key_and_save(item: MCPCatalogItem) -> None:
+            kd = _DarkModal(win, f"Configurar {item.title}", width=480, height=300)
+            kh = tk.Frame(kd, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
+            kh.pack(fill=tk.X)
+            tk.Label(kh, text=f"{item.icon} Conectar {item.title}", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 11, "bold")).pack(
+                anchor="w", padx=14, pady=(10, 2)
             )
-            if not npx_bin:
+            tk.Label(
+                kh,
+                text="Las claves se guardan como variable de entorno de Windows (nunca en texto plano en mcp_config.json).",
+                bg=BG_SURFACE,
+                fg=FG_SECONDARY,
+                font=("Segoe UI", 8),
+                wraplength=440,
+                justify=tk.LEFT,
+            ).pack(anchor="w", padx=14, pady=(0, 8))
+
+            kb = tk.Frame(kd, bg=BG_CANVAS)
+            kb.pack(fill=tk.BOTH, expand=True, padx=14, pady=10)
+            var_entries: dict[str, tk.StringVar] = {}
+            for vs in item.variables:
+                row_v = tk.Frame(kb, bg=BG_CANVAS)
+                row_v.pack(fill=tk.X, pady=(0, 6))
+                tk.Label(row_v, text=f"{vs.title} ({vs.name}):", bg=BG_CANVAS, fg=FG_PRIMARY, font=("Segoe UI", 8, "bold")).pack(anchor="w")
+                if vs.description:
+                    tk.Label(row_v, text=vs.description, bg=BG_CANVAS, fg=FG_MUTED, font=("Segoe UI", 7), wraplength=430, justify=tk.LEFT).pack(anchor="w")
+                sv = tk.StringVar(value=os.environ.get(vs.name, ""))
+                ent = tk.Entry(
+                    row_v, textvariable=sv, show="*", bg=BG_INPUT, fg="#ffffff", insertbackground="#ffffff",
+                    relief=tk.FLAT, highlightthickness=1, highlightbackground=BORDER, font=("Consolas", 9),
+                )
+                ent.pack(fill=tk.X, pady=(3, 2), ipady=4)
+                if vs.link:
+                    self._make_btn(row_v, f"🌐 Obtener clave en {vs.link[:40]}...", lambda u=vs.link: webbrowser.open(u), padx=6, pady=2).pack(anchor="w")
+                var_entries[vs.name] = sv
+
+            kf = tk.Frame(kd, bg=BG_CANVAS)
+            kf.pack(fill=tk.X, padx=14, pady=(0, 12))
+
+            def _save_keys() -> None:
+                missing = [k for k, v in var_entries.items() if not v.get().strip()]
+                if missing:
+                    mcp_action_lbl.config(text=f"⚠ Falta completar: {', '.join(missing)}.", fg=ACCENT_BRIGHT)
+                    return
+                for k, v in var_entries.items():
+                    set_windows_user_env_var(k, v.get().strip())
+                save_mcp_server_entry(item.server_id, dict(item.config_entry))
+                kd.destroy()
+                mcp_action_lbl.config(text=f"✓ Guardado '{item.title}' y variable(s) de entorno en Windows. Recargando MCP...", fg=GREEN)
+                _render_cards()
+                _reload_mcp_async()
+
+            self._make_primary_btn(kf, "Guardar y conectar", _save_keys, padx=12, pady=4).pack(side=tk.RIGHT, padx=(6, 0))
+            self._make_btn(kf, "Cancelar", kd.destroy, padx=10, pady=4).pack(side=tk.RIGHT)
+
+        def _connect_item(item: MCPCatalogItem) -> None:
+            if item.auth_mode == "sidecar_only":
                 mcp_action_lbl.config(
-                    text="✓ Guardado 'google-workspace' en mcp_config.json. Instala Node.js (abriendo nodejs.org) para conectar OAuth.",
+                    text=f"ℹ '{item.title}' es un panel visual interno de Antigravity; no se conecta como MCP externo.",
+                    fg=FG_SECONDARY,
+                )
+                return
+            if item.requires_node and not is_node_installed():
+                mcp_action_lbl.config(
+                    text=f"⚠ '{item.title}' requiere Node.js. Pulsa '⬇ Instalar Node.js LTS (opcional)' arriba.",
                     fg=ACCENT_BRIGHT,
                 )
-                webbrowser.open("https://nodejs.org/")
-            else:
+                return
+            if item.requires_uvx and not is_uvx_installed():
                 mcp_action_lbl.config(
-                    text=(
-                        "✓ Añadido 'google-workspace' a mcp_config.json. Abriendo Google Cloud Console para tu OAuth JSON "
-                        "(también tienes Calendario .ics local 100% offline en Privacidad)."
-                    ),
-                    fg=GREEN,
+                    text=f"⚠ '{item.title}' requiere Python `uvx`. Instálalo con: pip install uv (abriendo guía oficial).",
+                    fg=ACCENT_BRIGHT,
                 )
-                webbrowser.open("https://console.cloud.google.com/apis/credentials")
-            _render_mcp_status()
+                if item.guide_url:
+                    webbrowser.open(item.guide_url)
+                return
+            if item.auth_mode == "api_key" and item.variables:
+                _prompt_api_key_and_save(item)
+                return
+            if item.auth_mode == "guide_only":
+                if item.config_entry:
+                    save_mcp_server_entry(item.server_id, dict(item.config_entry))
+                if item.guide_url:
+                    webbrowser.open(item.guide_url)
+                mcp_action_lbl.config(
+                    text=f"📖 Guía oficial abierta para '{item.title}'. {item.guide_text.replace(chr(10), ' ')}",
+                    fg=BLUE_INFO,
+                )
+                _render_cards()
+                return
 
-        self._make_primary_btn(
-            qc_row, "🎨 Canva MCP", lambda: _quick_connect_remote("canva", "Canva", "https://mcp.canva.com/mcp"), padx=10, pady=4
-        ).pack(side=tk.LEFT, padx=(0, 5))
-        self._make_soft_btn(
-            qc_row, "🧩 Figma MCP", lambda: _quick_connect_remote("figma", "Figma", "https://mcp.figma.com/mcp"), padx=10, pady=4
-        ).pack(side=tk.LEFT, padx=(0, 5))
-        self._make_soft_btn(
-            qc_row, "📧 Google Workspace", _quick_connect_google_ws, padx=10, pady=4
-        ).pack(side=tk.LEFT, padx=(0, 5))
-        self._make_btn(qc_row, "↻ Recargar MCP", _reload_mcp_async, padx=10, pady=4).pack(side=tk.RIGHT)
+            entry = dict(item.config_entry)
+            if item.default_folder_arg:
+                chosen_dir = filedialog.askdirectory(
+                    parent=win,
+                    title=f"Elige la carpeta que podrá usar '{item.title}'",
+                    initialdir=str(Path.home()),
+                )
+                if not chosen_dir:
+                    return
+                args_copy = list(entry.get("args") or [])
+                if args_copy:
+                    args_copy[-1] = chosen_dir
+                entry["args"] = args_copy
 
-        _render_mcp_status()
+            save_mcp_server_entry(item.server_id, entry)
+            if item.auth_mode == "oauth_remote" and item.remote_login_url:
+                npx_bin = resolve_node_executable("npx")
+                if npx_bin:
+                    try:
+                        subprocess.Popen(
+                            ["cmd", "/c", "start", f"MCP Login - {item.title}", npx_bin, "-y", "mcp-remote", item.remote_login_url],
+                            cwd=str(PROJECT_ROOT),
+                        )
+                        mcp_action_lbl.config(
+                            text=f"🌐 Inicio de sesión abierto para '{item.title}'. Autoriza en tu navegador y luego pulsa '↻ Recargar MCP'.",
+                            fg=BLUE_INFO,
+                        )
+                    except Exception as exc:
+                        mcp_action_lbl.config(text=f"Error lanzando login de {item.title}: {exc}", fg=RED)
+                else:
+                    webbrowser.open(item.guide_url or item.remote_login_url)
+                    mcp_action_lbl.config(text=f"✓ Guardado '{item.title}'. Instala Node.js para OAuth automático.", fg=ACCENT_BRIGHT)
+                _render_cards()
+                return
+
+            mcp_action_lbl.config(text=f"✓ '{item.title}' añadido a mcp_config.json. Conectando...", fg=GREEN)
+            _render_cards()
+            _reload_mcp_async()
+
+        def _disconnect_item(item: MCPCatalogItem) -> None:
+            remove_mcp_server_entry(item.server_id)
+            mcp_action_lbl.config(text=f"🗑 '{item.title}' eliminado de mcp_config.json. Pulsa '↻ Recargar MCP' para aplicar.", fg=FG_SECONDARY)
+            _render_cards()
+
+        def _render_cards(*_: Any) -> None:
+            if not win.winfo_exists():
+                return
+            for w in cards_inner.winfo_children():
+                w.destroy()
+
+            status = self.app.mcp.get_status() if hasattr(self.app, "mcp") and self.app.mcp else {}
+            local_servers = (load_local_mcp_config().get("mcpServers") or {})
+            items = build_mcp_catalog(skill_manager=getattr(self.app, "skills", None))
+            q = search_var.get().strip().lower()
+            cf = cat_filter.get()
+
+            shown: list[MCPCatalogItem] = []
+            for it in items:
+                is_cfg = it.server_id in local_servers and not (local_servers.get(it.server_id) or {}).get("disabled")
+                is_conn = bool((status.get(it.server_id) or {}).get("connected"))
+                if cf == "installed" and it.category != "installed":
+                    continue
+                if cf == "community" and it.category != "community":
+                    continue
+                if cf == "discovered" and it.category != "discovered":
+                    continue
+                if cf == "connected" and not (is_cfg or is_conn):
+                    continue
+                if q and q not in it.title.lower() and q not in it.description.lower() and q not in it.server_id.lower() and q not in it.transport_label.lower():
+                    continue
+                shown.append(it)
+
+            if not shown:
+                tk.Label(
+                    cards_inner,
+                    text="No hay conectores que coincidan con ese filtro.",
+                    bg=BG_CANVAS,
+                    fg=FG_MUTED,
+                    font=("Segoe UI", 9),
+                    pady=24,
+                ).pack()
+                return
+
+            for it in shown:
+                st_info = status.get(it.server_id) or {}
+                is_conn = bool(st_info.get("connected"))
+                is_cfg = it.server_id in local_servers and not (local_servers.get(it.server_id) or {}).get("disabled")
+                err_txt = str(st_info.get("error") or "")
+
+                b_col = GREEN if is_conn else (BORDER_FOCUS if is_cfg else BORDER)
+                rc = _RoundedCard(cards_inner, bg=BG_SURFACE, parent_bg=BG_CANVAS, border_color=b_col, radius=10, pad=2)
+                rc.pack(fill=tk.X, padx=8, pady=4)
+                cb = rc.body
+
+                hdr_r = tk.Frame(cb, bg=BG_SURFACE)
+                hdr_r.pack(fill=tk.X, padx=10, pady=(7, 2))
+                tk.Label(hdr_r, text=f"{it.icon}  {it.title}", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 9, "bold")).pack(side=tk.LEFT)
+                sk_badge = f" · {it.skills_count} skill(s)" if it.skills_count else ""
+                cat_lbl = {"installed": "Plugin", "community": "Comunidad", "discovered": "Auto-detectado"}.get(it.category, "MCP")
+                self._make_pill(hdr_r, f"{cat_lbl}{sk_badge}", bg=BG_ELEVATED, fg=FG_SECONDARY).pack(side=tk.LEFT, padx=(6, 0))
+                self._make_pill(hdr_r, it.transport_label, bg=ACCENT_SOFT, fg=ACCENT_TEXT).pack(side=tk.LEFT, padx=(5, 0))
+
+                if is_conn:
+                    self._make_pill(hdr_r, f"● Conectado ({st_info.get('tools', 0)} tools)", bg="#0f2f1e", fg=GREEN).pack(side=tk.RIGHT)
+                elif is_cfg:
+                    self._make_pill(hdr_r, "◐ Configurado" if not err_txt else "⚠ Revisar", bg="#2a2210", fg=ACCENT_BRIGHT).pack(side=tk.RIGHT)
+                elif it.auth_mode == "sidecar_only":
+                    self._make_pill(hdr_r, "Solo Antigravity", bg=BG_ELEVATED, fg=FG_MUTED).pack(side=tk.RIGHT)
+
+                tk.Label(
+                    cb, text=it.description, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Segoe UI", 8),
+                    anchor="w", justify=tk.LEFT, wraplength=780,
+                ).pack(fill=tk.X, padx=10, pady=(1, 2))
+                if err_txt and is_cfg and not is_conn:
+                    tk.Label(
+                        cb, text=f"Último error: {err_txt[:150]}", bg=BG_SURFACE, fg=RED,
+                        font=("Consolas", 7), anchor="w", justify=tk.LEFT, wraplength=780,
+                    ).pack(fill=tk.X, padx=10, pady=(0, 2))
+
+                act_r = tk.Frame(cb, bg=BG_SURFACE)
+                act_r.pack(fill=tk.X, padx=10, pady=(3, 7))
+                if it.guide_url:
+                    self._make_btn(act_r, "📖 Guía oficial", lambda u=it.guide_url: webbrowser.open(u), padx=8, pady=2).pack(side=tk.LEFT, padx=(0, 5))
+                if it.local_alt_hint:
+                    tk.Label(act_r, text=it.local_alt_hint, bg=BG_SURFACE, fg=FG_MUTED, font=("Segoe UI", 7)).pack(side=tk.LEFT, padx=(4, 0))
+
+                if is_cfg:
+                    self._make_btn(
+                        act_r, "✕ Quitar", lambda x=it: _disconnect_item(x),
+                        bg=RED_SOFT, fg="#fda4af", hover_bg=RED_HOVER, border_color="#5b1f2d", padx=8, pady=2,
+                    ).pack(side=tk.RIGHT, padx=(5, 0))
+
+                if it.auth_mode == "sidecar_only":
+                    pass
+                elif it.auth_mode == "oauth_remote":
+                    self._make_primary_btn(
+                        act_r, "🔗 Re-autenticar" if is_cfg else "🔗 Conectar e iniciar sesión",
+                        lambda x=it: _connect_item(x), padx=10, pady=3,
+                    ).pack(side=tk.RIGHT)
+                elif it.auth_mode == "api_key":
+                    self._make_primary_btn(
+                        act_r, "🔑 Actualizar API Key" if is_cfg else "🔑 Configurar API Key",
+                        lambda x=it: _connect_item(x), padx=10, pady=3,
+                    ).pack(side=tk.RIGHT)
+                elif it.auth_mode == "guide_only":
+                    self._make_soft_btn(
+                        act_r, "📖 Configurar / Abrir guía", lambda x=it: _connect_item(x), padx=10, pady=3,
+                    ).pack(side=tk.RIGHT)
+                else:
+                    self._make_primary_btn(
+                        act_r, "↻ Reconectar" if is_cfg else "⚡ Conectar en 1 clic",
+                        lambda x=it: _connect_item(x), padx=10, pady=3,
+                    ).pack(side=tk.RIGHT)
+
+        search_var.trace_add("write", _render_cards)
+        _update_node_banner()
+        _set_filter("all")
 
         def _edit_mcp(path: Path) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -5731,13 +5994,14 @@ class JarvisChatWindow:
             os.startfile(str(path))  # type: ignore[attr-defined]
 
         mrow = tk.Frame(tm, bg=BG_SIDEBAR)
-        mrow.pack(fill=tk.X, padx=8, pady=(0, 8))
+        mrow.pack(fill=tk.X, padx=10, pady=(0, 8))
         self._make_btn(mrow, "Editar mcp_config.json", lambda: _edit_mcp(PROJECT_ROOT / "mcp_config.json")).pack(
             side=tk.LEFT, padx=(0, 6)
         )
         self._make_btn(
             mrow, "Abrir global ~/.gemini/config/mcp_config.json", lambda: _edit_mcp(Path.home() / ".gemini" / "config" / "mcp_config.json")
-        ).pack(side=tk.LEFT)
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self._make_btn(mrow, "↻ Refrescar fichas", lambda: (_update_node_banner(), _render_cards())).pack(side=tk.RIGHT)
 
         if initial_tab == "mcp":
             nb.select(tm)
