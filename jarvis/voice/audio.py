@@ -338,8 +338,9 @@ def record_command(
                 vad_prob = -1.0
 
             if vad_prob >= 0.0:
-                is_voice_start = (vad_prob >= 0.48 and rms >= rms_threshold * 0.45) or (rms >= rms_threshold * 1.85)
-                is_voice_cont = (vad_prob >= 0.35 and rms >= rms_threshold * 0.35) or (rms >= rms_threshold * 0.90)
+                is_voice_start = (vad_prob >= 0.48 and rms >= rms_threshold * 0.45) or (rms >= rms_threshold * 2.8)
+                # Confiar en Silero VAD para cerrar el turno en entornos ruidosos (evita grabar 20+ s de ruido de fondo)
+                is_voice_cont = (vad_prob >= 0.35 and rms >= rms_threshold * 0.30) or (vad_prob >= 0.62)
             else:
                 is_voice_start = rms >= rms_threshold
                 is_voice_cont = rms >= rms_threshold * 0.85

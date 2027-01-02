@@ -158,6 +158,36 @@ class LocalSTT:
                 return True
         return False
 
+    @staticmethod
+    def _strip_repeated_clauses(text: str) -> str:
+        """Elimina cláusulas/frases alucinadas repetidas (ej. '¡Nos traemos! ¡Nos traemos! ¡Nos traemos!')."""
+        parts = re.split(r"(?<=[.!?¡¿])\s+", (text or "").strip())
+        if len(parts) < 2:
+            return text
+        def _norm_c(s: str) -> str:
+            return re.sub(r"[^a-záéíóúñ0-9]+", " ", s.lower()).strip()
+
+        normed = [_norm_c(p) for p in parts]
+        counts: dict[str, int] = {}
+        for nc in normed:
+            if nc:
+                counts[nc] = counts.get(nc, 0) + 1
+        # Si una cláusula corta se repite 2+ veces junto a otra frase real, descartar todas sus copias repetidas
+        has_unique_long = any(counts.get(nc, 0) == 1 and len(nc.split()) >= 4 for nc in normed)
+        out: list[str] = []
+        seen_once: set[str] = set()
+        for p, nc in zip(parts, normed):
+            if not nc:
+                continue
+            if counts.get(nc, 0) >= 2:
+                if has_unique_long and len(nc.split()) <= 5:
+                    continue
+                if nc in seen_once:
+                    continue
+                seen_once.add(nc)
+            out.append(p)
+        return " ".join(out).strip()
+
     @classmethod
     def _clean_hallucinations(cls, text: str, prompt: Optional[str] = None) -> str:
         t = re.sub(r"[\[(]\s*(?:m[uú]sica|aplausos|risas|silencio|sonido|ruido|music|applause|laughter)[^\])]{0,20}[\])]", " ", text or "", flags=re.IGNORECASE)
@@ -170,6 +200,8 @@ class LocalSTT:
                 return ""
         if cls._is_repetitive_hallucination(t):
             return ""
+        t = cls._strip_repeated_clauses(t)
+        # También quitar prefijo corto alucinado si su raíz aparece repetida en el texto original
         low = t.lower().strip(" .!¡¿?,")
         if any(h in low for h in cls._HALLUCINATIONS):
             return ""
@@ -280,7 +312,15 @@ class LocalSTT:
         model = self.load_wake()
         assert model is not None
         if getattr(self.config, "audio_precondition", True):
-            audio_f32 = self._precondition_audio_f32(audio_int16, sample_rate)
+            src_pcm = audio_int16
+            if src_pcm.size >= int(sample_rate * 0.6):
+                try:
+                    from jarvis.voice.denoise import denoise_speech_pcm16
+
+                    src_pcm = denoise_speech_pcm16(src_pcm, sample_rate=sample_rate, strength=0.58, floor=0.18)
+                except Exception:
+                    src_pcm = audio_int16
+            audio_f32 = self._precondition_audio_f32(src_pcm, sample_rate)
         else:
             audio_f32 = audio_int16.astype(np.float32) / 32768.0
         # Por defecto NO inyectar hotwords en wake word (evita alucinar el nombre sobre ruido/estática)
@@ -401,7 +441,15 @@ class LocalSTT:
         assert self._model is not None
 
         if getattr(self.config, "audio_precondition", True):
-            audio_f32 = self._precondition_audio_f32(audio_int16, sample_rate)
+            src_pcm = audio_int16
+            if src_pcm.size >= int(sample_rate * 0.6):
+                try:
+                    from jarvis.voice.denoise import denoise_speech_pcm16
+
+                    src_pcm = denoise_speech_pcm16(src_pcm, sample_rate=sample_rate, strength=0.58, floor=0.18)
+                except Exception:
+                    src_pcm = audio_int16
+            audio_f32 = self._precondition_audio_f32(src_pcm, sample_rate)
         else:
             audio_f32 = audio_int16.astype(np.float32) / 32768.0
 
@@ -418,10 +466,10 @@ class LocalSTT:
             prompt = f"{name}. Comandos en español para Windows."
         hw = self.build_hotwords()
 
-        # En clips cortos (<3.8 s, ej. wake words de 1 palabra como 'Cortana', 'CIRC', 'Ultrón') NO activar Silero VAD,
-        # porque Silero recorta o borra por completo palabras aisladas de ~1.0 s.
+        # En clips largos (>3.8 s) activar SIEMPRE Silero VAD para que Whisper no alucine frases repetidas sobre ruido de fondo;
+        # en clips cortos (<3.8 s) mantenerlo apagado para no recortar wake words o comandos de 1 palabra.
         duration_sec = audio_int16.size / float(max(1, sample_rate))
-        use_vad = bool(fast and duration_sec > 3.8)
+        use_vad = bool(duration_sec > 3.8)
         eff_beam = 1 if fast else max(2, int(self.config.beam_size or 2))
         fast_decode = bool(fast or eff_beam == 1)
 
