@@ -273,12 +273,57 @@ def list_apps(query: str = "") -> ToolResult:
     return ToolResult(ok=True, output={"count": len(start_apps), "apps": start_apps[:40]})
 
 
+def _has_matching_window_or_process(query: str, prev_hwnds: Optional[set[int]] = None) -> tuple[bool, str]:
+    """Verifica rápidamente si existe una ventana visible o proceso activo que coincida con `query`."""
+    terms = _expand_close_terms(query)
+    if not terms:
+        return False, ""
+    if any(k in query.lower() for k in ("explorador de archivos", "file explorer", "explorador")):
+        for w in _enum_visible_windows():
+            try:
+                cls_name = win32gui.GetClassName(w["hwnd"])
+            except Exception:
+                cls_name = ""
+            if cls_name in ("CabinetWClass", "ExploreWClass"):
+                if prev_hwnds is None or w["hwnd"] not in prev_hwnds:
+                    return True, f"ventana '{w['title']}'"
+        return False, ""
+
+    for w in _enum_visible_windows():
+        if prev_hwnds is not None and w["hwnd"] in prev_hwnds:
+            continue
+        t_low = w["title"].lower()
+        p_low = w["process"].lower()
+        if any(_term_matches(term, t_low) or _term_matches(term, p_low) for term in terms):
+            return True, f"ventana '{w['title']}' ({w['process']})"
+    for proc in psutil.process_iter(["name"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if name and any(_term_matches(term, name) for term in terms):
+                return True, f"proceso {proc.info.get('name')}"
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return False, ""
+
+
+def _wait_for_open(query: str, prev_hwnds: set[int], timeout_s: float = 2.4) -> tuple[bool, str]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        ok_win, desc = _has_matching_window_or_process(query, prev_hwnds=prev_hwnds)
+        if ok_win:
+            return True, desc
+        time.sleep(0.25)
+    # Respaldo: quizá ya estaba abierto/cargando y trajo su ventana existente
+    return _has_matching_window_or_process(query, prev_hwnds=None)
+
+
 def open_app(app_name: str) -> ToolResult:
-    """Abre cualquier aplicación o juego instalado en Windows (accesos directos .lnk/.url de Escritorio/Inicio y Microsoft Store)."""
+    """Abre cualquier aplicación o juego instalado en Windows y verifica si su ventana/proceso inició."""
     query = app_name.strip()
     if not query:
         return ToolResult(ok=False, output="Debes indicar el nombre de la aplicación o juego.")
 
+    prev_hwnds = {w["hwnd"] for w in _enum_visible_windows()}
     candidates = resolve_app_match(query)
 
     for chosen in candidates[:3]:
@@ -286,10 +331,15 @@ def open_app(app_name: str) -> ToolResult:
             try:
                 # os.startfile usa ShellExecute de Windows: abre .lnk, .url (Steam/Epic/web) y maneja UAC sin abrir CMD
                 os.startfile(chosen["path"])  # type: ignore[attr-defined]
-                time.sleep(0.9)
+                verified, v_desc = _wait_for_open(query, prev_hwnds, timeout_s=2.4)
+                if verified:
+                    return ToolResult(
+                        ok=True,
+                        output=f"Abierto y verificado '{chosen['name']}' ({v_desc}).",
+                    )
                 return ToolResult(
                     ok=True,
-                    output=f"Iniciado '{chosen['name']}' mediante acceso directo ({Path(chosen['path']).name}).",
+                    output=f"Se lanzó '{chosen['name']}' ({Path(chosen['path']).name}), pero aún está cargando (sin ventana visible todavía).",
                 )
             except OSError as exc:
                 logger.warning("Falló os.startfile('%s'): %s", chosen["path"], exc)
@@ -298,10 +348,12 @@ def open_app(app_name: str) -> ToolResult:
         if chosen["source"] == "startapp" and chosen.get("app_id"):
             try:
                 os.startfile(f"shell:AppsFolder\\{chosen['app_id']}")  # type: ignore[attr-defined]
-                time.sleep(0.9)
+                verified, v_desc = _wait_for_open(query, prev_hwnds, timeout_s=2.4)
+                if verified:
+                    return ToolResult(ok=True, output=f"Abierto y verificado '{chosen['name']}' ({v_desc}).")
                 return ToolResult(
                     ok=True,
-                    output=f"Aplicación '{chosen['name']}' abierta vía shell:AppsFolder.",
+                    output=f"Aplicación '{chosen['name']}' lanzada vía shell:AppsFolder, pero aún está cargando.",
                 )
             except Exception:
                 try:
@@ -309,10 +361,12 @@ def open_app(app_name: str) -> ToolResult:
                         ["explorer.exe", f"shell:AppsFolder\\{chosen['app_id']}"],
                         **hidden_subprocess_kwargs(),
                     )
-                    time.sleep(0.9)
+                    verified, v_desc = _wait_for_open(query, prev_hwnds, timeout_s=2.4)
+                    if verified:
+                        return ToolResult(ok=True, output=f"Abierto y verificado '{chosen['name']}' ({v_desc}).")
                     return ToolResult(
                         ok=True,
-                        output=f"Aplicación '{chosen['name']}' abierta vía shell:AppsFolder.",
+                        output=f"Aplicación '{chosen['name']}' lanzada vía shell:AppsFolder, pero aún está cargando.",
                     )
                 except Exception as exc:
                     logger.warning("Falló shell:AppsFolder para %s: %s", chosen["name"], exc)
@@ -324,8 +378,10 @@ def open_app(app_name: str) -> ToolResult:
     if Path(query).exists() or shutil.which(query):
         try:
             os.startfile(query)  # type: ignore[attr-defined]
-            time.sleep(0.7)
-            return ToolResult(ok=True, output=f"Iniciado '{query}'.")
+            verified, v_desc = _wait_for_open(query, prev_hwnds, timeout_s=2.0)
+            if verified:
+                return ToolResult(ok=True, output=f"Abierto y verificado '{query}' ({v_desc}).")
+            return ToolResult(ok=True, output=f"Iniciado '{query}' (verificación pendiente: aún cargando).")
         except Exception as exc:
             return ToolResult(ok=False, output=f"No pude iniciar '{query}': {exc}")
 
@@ -514,12 +570,22 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
                 except Exception:
                     pass
         if exp_closed:
-            time.sleep(0.45)
-            return ToolResult(ok=True, output=f"Cerré ventana(s) del Explorador de archivos: {', '.join(exp_closed[:5])}.")
+            deadline = time.monotonic() + 1.6
+            still_open: list[int] = list(matched_hwnds)
+            while time.monotonic() < deadline and still_open:
+                still_open = [h for h in still_open if win32gui.IsWindow(h) and win32gui.IsWindowVisible(h)]
+                if still_open:
+                    time.sleep(0.2)
+            if still_open:
+                return ToolResult(
+                    ok=False,
+                    output=f"Envié cierre al Explorador de archivos, pero {len(still_open)} ventana(s) siguen abiertas.",
+                )
+            return ToolResult(ok=True, output=f"Cerrado y verificado Explorador de archivos: {', '.join(exp_closed[:5])}.")
         if "explorador" in q or "file explorer" in q:
             return ToolResult(ok=False, output="No hay ventanas abiertas del Explorador de archivos que coincidan.")
 
-    # 2. Cierre limpio por ventana visible (WM_CLOSE)
+    # 2. Cierre limpio por ventana visible (WM_CLOSE) + verificación real
     for w in _enum_visible_windows():
         t_low = w["title"].lower()
         p_low = w["process"].lower()
@@ -534,9 +600,22 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
                 pass
 
     if closed:
-        time.sleep(0.55)
-        if not force:
-            return ToolResult(ok=True, output=f"Se envió cierre a: {', '.join(closed[:5])}.")
+        deadline = time.monotonic() + 1.8
+        still_hwnds: list[int] = list(matched_hwnds)
+        while time.monotonic() < deadline and still_hwnds:
+            still_hwnds = [h for h in still_hwnds if win32gui.IsWindow(h) and win32gui.IsWindowVisible(h)]
+            if still_hwnds:
+                time.sleep(0.25)
+        if not still_hwnds and not force:
+            return ToolResult(ok=True, output=f"Cerrado y verificado: {', '.join(closed[:5])}.")
+        if still_hwnds and not force:
+            return ToolResult(
+                ok=False,
+                output=(
+                    f"Se envió cierre a {', '.join(closed[:4])}, pero SIGUE ABIERTO "
+                    f"(posible diálogo de guardar cambios o proceso lento). Puedes pedirme cerrarlo con force=True."
+                ),
+            )
 
     # 3. Buscar procesos en segundo plano / bandeja del sistema / apps UWP
     procs_closed: list[str] = []
@@ -552,10 +631,24 @@ def close_app(title_or_app: str, force: bool = False) -> ToolResult:
             pass
 
     if procs_closed:
+        time.sleep(0.45)
+        still_alive = []
+        for proc in psutil.process_iter(["name"]):
+            try:
+                nm = (proc.info.get("name") or "").lower()
+                if nm and nm not in protected and any(_term_matches(term, nm) for term in terms):
+                    still_alive.append(proc.info.get("name") or nm)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
         uniq = sorted(set(procs_closed))
-        return ToolResult(ok=True, output=f"Procesos cerrados: {', '.join(uniq[:6])}.")
+        if still_alive:
+            return ToolResult(
+                ok=False,
+                output=f"Se intentó cerrar {', '.join(uniq[:6])}, pero sigue activo: {', '.join(sorted(set(still_alive))[:4])}.",
+            )
+        return ToolResult(ok=True, output=f"Cerrado y verificado (proceso): {', '.join(uniq[:6])}.")
     if closed:
-        return ToolResult(ok=True, output=f"Se cerró: {', '.join(closed[:5])}.")
+        return ToolResult(ok=True, output=f"Cerrado y verificado: {', '.join(closed[:5])}.")
 
     # Dar pistas útiles de qué ventanas sí están abiertas ahora mismo
     open_now = sorted({f"{w['title'][:36]} ({w['process']})" for w in _enum_visible_windows() if w["process"].lower() not in protected})
