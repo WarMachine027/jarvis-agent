@@ -246,7 +246,7 @@ def _select_relevant_tool_schemas(
     if any(k in q for k in ("powershell", "comando", "script", "terminal", "cmd", "consola", "servicio", "proceso", "ping")):
         _add(["run_powershell"])
 
-    if any(k in q for k in ("skill", "habilidad", "gem", "mcp", "plugin")):
+    if any(k in q for k in ("skill", "habilidad", "gem", "mcp", "plugin", "canva", "figma")):
         _add([
             "list_skills",
             "search_skills",

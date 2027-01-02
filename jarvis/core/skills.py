@@ -90,6 +90,12 @@ class SkillManager:
             self._skills = found
             return 0
 
+        import hashlib
+
+        seen_hashes: set[str] = set()
+        seen_names: set[str] = set()
+        skipped_dups = 0
+
         for raw_root in self.config.roots:
             root = self._resolve_root(raw_root)
             if not root.exists():
@@ -103,18 +109,27 @@ class SkillManager:
                     dirnames[:] = [d for d in dirnames if d.lower() not in skip]
                     if "SKILL.md" in filenames:
                         candidates.append(Path(dirpath) / "SKILL.md")
-                candidates.sort()
+                # Priorizar rutas `skills/` canónicas antes que carpetas espejo (`skills-figquery/`, etc.)
+                candidates.sort(key=lambda p: (1 if "figquery" in str(p).lower() else 0, str(p).lower()))
             except Exception as exc:
                 logger.warning("No se pudo escanear la raíz de skills %s: %s", root, exc)
                 continue
 
             for md_path in candidates:
                 try:
-                    raw = md_path.read_text(encoding="utf-8", errors="replace")
+                    raw_bytes = md_path.read_bytes()
+                    raw = raw_bytes.decode("utf-8", errors="replace")
                 except Exception:
                     continue
+                content_hash = hashlib.sha256(raw_bytes.strip()).hexdigest()
                 meta, body = _parse_frontmatter(raw)
                 name = meta.get("name") or md_path.parent.name
+                name_key = name.strip().lower()
+                if content_hash in seen_hashes or name_key in seen_names:
+                    skipped_dups += 1
+                    continue
+                seen_hashes.add(content_hash)
+                seen_names.add(name_key)
                 desc = meta.get("description") or ""
                 if not desc:
                     for ln in body.splitlines():
@@ -124,8 +139,6 @@ class SkillManager:
                             break
                 source = _source_label(md_path)
                 skill_id = f"{source}:{name}".lower()
-                if skill_id in found:
-                    skill_id = f"{source}:{md_path.parent.name}:{name}".lower()
                 found[skill_id] = SkillMeta(
                     skill_id=skill_id,
                     name=name,
@@ -136,7 +149,7 @@ class SkillManager:
                 )
 
         self._skills = found
-        logger.info("Skills descubiertas: %d", len(self._skills))
+        logger.info("Skills descubiertas: %d (duplicadas omitidas: %d)", len(self._skills), skipped_dups)
         return len(self._skills)
 
     def count(self) -> int:
