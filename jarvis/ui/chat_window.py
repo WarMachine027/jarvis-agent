@@ -5476,8 +5476,8 @@ class JarvisChatWindow:
         else:
             _fill_editor(None)
 
-    def _open_skills_mcp_guide_dialog(self) -> None:
-        win = _DarkModal(self.root, "Cómo añadir Skills (SKILL.md) y Servidores MCP", width=700, height=580)
+    def _open_skills_mcp_guide_dialog(self, initial_tab: str = "skills") -> None:
+        win = _DarkModal(self.root, "Cómo añadir Skills (SKILL.md) y Servidores MCP", width=740, height=620)
         hdr = tk.Frame(win, bg=BG_SURFACE, highlightthickness=1, highlightbackground=BORDER)
         hdr.pack(fill=tk.X)
         tk.Label(hdr, text="Centro de Skills & MCP", bg=BG_SURFACE, fg="#ffffff", font=("Segoe UI", 12, "bold")).pack(
@@ -5553,40 +5553,172 @@ class JarvisChatWindow:
 
         # ---- Tab MCP ----
         tm = ttk.Frame(nb)
-        nb.add(tm, text="Cómo añadir MCP")
-        _, mbox = self._make_scrollable_text(tm, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Consolas", 8), padx=12, pady=10)
-        mbox.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        nb.add(tm, text="Conectar MCP (1 Clic)")
 
-        status = self.app.mcp.get_status() if hasattr(self.app, "mcp") and self.app.mcp else {}
-        lines = ["ESTADO ACTUAL DE SERVIDORES MCP:"]
-        if status:
-            for name, info in status.items():
-                ok = "CONECTADO" if info.get("connected") else "ERROR/OFF"
-                lines.append(f"  • {name}: {ok} ({info.get('tools', 0)} herramientas) {info.get('error', '')}")
-        else:
-            lines.append("  (Sin servidores MCP configurados aún)")
-
-        lines.append("\nARCHIVOS LEÍDOS AUTOMÁTICAMENTE AL INICIAR:")
-        lines.append("  1. <proyecto>/mcp_config.json")
-        lines.append("  2. ~/.gemini/config/mcp_config.json")
-        lines.append("\nEJEMPLO (Stdio local y Streamable HTTP remoto):")
-        lines.append(
-            '{\n'
-            '  "mcpServers": {\n'
-            '    "filesystem": {\n'
-            '      "command": "npx",\n'
-            '      "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:\\\\Users\\\\TU_USUARIO\\\\Desktop"]\n'
-            '    },\n'
-            '    "remoto": {\n'
-            '      "url": "https://tu-servidor-mcp.com/mcp"\n'
-            '    }\n'
-            '  }\n'
-            '}'
+        qc_rc = _RoundedCard(tm, bg=BG_SURFACE, parent_bg=BG_SIDEBAR, border_color=BORDER_FOCUS, radius=10, pad=2)
+        qc_rc.pack(fill=tk.X, padx=8, pady=(8, 6))
+        qc_body = qc_rc.body
+        tk.Label(
+            qc_body,
+            text="CONEXIÓN RÁPIDA EN 1 CLIC (GUARDA EN mcp_config.json + INICIO DE SESIÓN)",
+            bg=BG_SURFACE,
+            fg=ACCENT_BRIGHT,
+            font=("Segoe UI", 8, "bold"),
+        ).pack(anchor="w", padx=10, pady=(6, 4))
+        qc_row = tk.Frame(qc_body, bg=BG_SURFACE)
+        qc_row.pack(fill=tk.X, padx=10, pady=(0, 6))
+        mcp_action_lbl = tk.Label(
+            qc_body,
+            text="Pulsa un servicio para añadirlo a mcp_config.json y recargar las herramientas MCP.",
+            bg=BG_SURFACE,
+            fg=FG_SECONDARY,
+            font=("Segoe UI", 8),
+            anchor="w",
+            justify=tk.LEFT,
+            wraplength=680,
         )
-        lines.append("\nDespués de guardar, reinicia la app para descubrir sus herramientas automáticamente.")
-        mbox.config(state=tk.NORMAL)
-        mbox.insert("1.0", "\n".join(lines))
-        mbox.config(state=tk.DISABLED)
+        mcp_action_lbl.pack(fill=tk.X, padx=10, pady=(0, 6))
+
+        _, mbox = self._make_scrollable_text(tm, bg=BG_SURFACE, fg=FG_SECONDARY, font=("Consolas", 8), padx=12, pady=10)
+        mbox.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
+
+        def _render_mcp_status() -> None:
+            status = self.app.mcp.get_status() if hasattr(self.app, "mcp") and self.app.mcp else {}
+            lines = ["ESTADO ACTUAL DE SERVIDORES MCP:"]
+            if status:
+                for name, info in status.items():
+                    ok = "CONECTADO ✓" if info.get("connected") else "ERROR/OFF"
+                    lines.append(f"  • {name}: {ok} ({info.get('tools', 0)} herramientas) {info.get('error', '')}")
+            else:
+                lines.append("  (Sin servidores MCP configurados aún)")
+
+            lines.append("\nARCHIVOS LEÍDOS AUTOMÁTICAMENTE:")
+            lines.append(f"  1. {PROJECT_ROOT / 'mcp_config.json'}")
+            lines.append(f"  2. {Path.home() / '.gemini' / 'config' / 'mcp_config.json'}")
+            lines.append("\nNOTAS:")
+            lines.append("  • Canva y Figma usan servidor remoto oficial (OAuth en tu navegador vía `npx -y mcp-remote`).")
+            lines.append("  • Google Workspace requiere OAuth de Google Cloud (o usa el Calendario .ics local en Privacidad).")
+            lines.append("  • Gemini API y Meshy usan variables de entorno (GEMINI_API_KEY / MESHY_API_KEY).")
+            mbox.config(state=tk.NORMAL)
+            mbox.delete("1.0", tk.END)
+            mbox.insert("1.0", "\n".join(lines))
+            mbox.config(state=tk.DISABLED)
+
+        def _write_mcp_entry(server_name: str, entry: dict[str, Any]) -> Path:
+            import json as _json
+
+            cfg_p = PROJECT_ROOT / "mcp_config.json"
+            data: dict[str, Any] = {"mcpServers": {}}
+            if cfg_p.exists():
+                try:
+                    loaded = _json.loads(cfg_p.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        data = loaded
+                except Exception:
+                    pass
+            servers = data.setdefault("mcpServers", {})
+            if not isinstance(servers, dict):
+                servers = {}
+                data["mcpServers"] = servers
+            servers[server_name] = entry
+            cfg_p.write_text(_json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            return cfg_p
+
+        def _reload_mcp_async() -> None:
+            if not hasattr(self.app, "mcp") or not self.app.mcp:
+                mcp_action_lbl.config(text="⚠ El puente MCP no está inicializado en esta sesión.", fg=RED)
+                return
+            mcp_action_lbl.config(text="↻ Recargando y conectando servidores MCP...", fg=BLUE_INFO)
+
+            def _w() -> None:
+                try:
+                    n = self.app.mcp.start_and_register(self.app.tools)
+                    msg = f"✓ MCP recargado: {n} herramienta(s) activa(s)."
+                    col = GREEN
+                except Exception as exc:
+                    msg = f"⚠ Error recargando MCP: {exc}"
+                    col = RED
+
+                def _fin() -> None:
+                    if not win.winfo_exists():
+                        return
+                    mcp_action_lbl.config(text=msg, fg=col)
+                    _render_mcp_status()
+
+                self._enqueue("call", _fin)
+
+            threading.Thread(target=_w, name="MCPReload", daemon=True).start()
+
+        def _quick_connect_remote(key: str, label: str, remote_url: str) -> None:
+            import shutil
+
+            npx_bin = shutil.which("npx")
+            _write_mcp_entry(key, {"command": "npx", "args": ["-y", "mcp-remote", remote_url]})
+            if not npx_bin:
+                mcp_action_lbl.config(
+                    text=(
+                        f"✓ Guardado '{label}' en mcp_config.json, pero falta Node.js (npx) para iniciar sesión. "
+                        "Abriendo https://nodejs.org/ para instalarlo..."
+                    ),
+                    fg=ACCENT_BRIGHT,
+                )
+                webbrowser.open("https://nodejs.org/")
+                _render_mcp_status()
+                return
+            mcp_action_lbl.config(
+                text=f"🌐 Abriendo inicio de sesión de {label} en tu navegador... cuando autorices, pulsa 'Recargar MCP'.",
+                fg=BLUE_INFO,
+            )
+            try:
+                subprocess.Popen(
+                    ["cmd", "/c", "start", f"MCP Login - {label}", npx_bin, "-y", "mcp-remote", remote_url],
+                    cwd=str(PROJECT_ROOT),
+                )
+            except Exception as exc:
+                mcp_action_lbl.config(text=f"Error lanzando login {label}: {exc}", fg=RED)
+                return
+            _render_mcp_status()
+
+        def _quick_connect_google_ws() -> None:
+            import shutil
+
+            npx_bin = shutil.which("npx")
+            _write_mcp_entry(
+                "google-workspace",
+                {
+                    "command": "npx",
+                    "args": ["-y", "@modelcontextprotocol/server-gdrive"],
+                },
+            )
+            if not npx_bin:
+                mcp_action_lbl.config(
+                    text="✓ Guardado 'google-workspace' en mcp_config.json. Instala Node.js (abriendo nodejs.org) para conectar OAuth.",
+                    fg=ACCENT_BRIGHT,
+                )
+                webbrowser.open("https://nodejs.org/")
+            else:
+                mcp_action_lbl.config(
+                    text=(
+                        "✓ Añadido 'google-workspace' a mcp_config.json. Abriendo Google Cloud Console para tu OAuth JSON "
+                        "(también tienes Calendario .ics local 100% offline en Privacidad)."
+                    ),
+                    fg=GREEN,
+                )
+                webbrowser.open("https://console.cloud.google.com/apis/credentials")
+            _render_mcp_status()
+
+        self._make_primary_btn(
+            qc_row, "🎨 Canva MCP", lambda: _quick_connect_remote("canva", "Canva", "https://mcp.canva.com/mcp"), padx=10, pady=4
+        ).pack(side=tk.LEFT, padx=(0, 5))
+        self._make_soft_btn(
+            qc_row, "🧩 Figma MCP", lambda: _quick_connect_remote("figma", "Figma", "https://mcp.figma.com/mcp"), padx=10, pady=4
+        ).pack(side=tk.LEFT, padx=(0, 5))
+        self._make_soft_btn(
+            qc_row, "📧 Google Workspace", _quick_connect_google_ws, padx=10, pady=4
+        ).pack(side=tk.LEFT, padx=(0, 5))
+        self._make_btn(qc_row, "↻ Recargar MCP", _reload_mcp_async, padx=10, pady=4).pack(side=tk.RIGHT)
+
+        _render_mcp_status()
 
         def _edit_mcp(path: Path) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -5600,12 +5732,15 @@ class JarvisChatWindow:
 
         mrow = tk.Frame(tm, bg=BG_SIDEBAR)
         mrow.pack(fill=tk.X, padx=8, pady=(0, 8))
-        self._make_primary_btn(mrow, "Editar mcp_config.json", lambda: _edit_mcp(PROJECT_ROOT / "mcp_config.json")).pack(
+        self._make_btn(mrow, "Editar mcp_config.json", lambda: _edit_mcp(PROJECT_ROOT / "mcp_config.json")).pack(
             side=tk.LEFT, padx=(0, 6)
         )
         self._make_btn(
             mrow, "Abrir global ~/.gemini/config/mcp_config.json", lambda: _edit_mcp(Path.home() / ".gemini" / "config" / "mcp_config.json")
         ).pack(side=tk.LEFT)
+
+        if initial_tab == "mcp":
+            nb.select(tm)
 
         foot = tk.Frame(win, bg=BG_CANVAS)
         foot.pack(fill=tk.X, padx=14, pady=(0, 10))
@@ -9935,6 +10070,7 @@ class JarvisChatWindow:
                 "open_clone": self._open_voice_clone_dialog,
                 "open_gems": self._open_gems_manager_dialog,
                 "open_skills_guide": self._open_skills_mcp_guide_dialog,
+                "open_mcp": lambda: self._open_skills_mcp_guide_dialog(initial_tab="mcp"),
                 "open_recipes": self._open_recipes_dialog,
                 "open_scheduler": self._open_scheduler_dialog,
                 "open_benchmark": self._open_benchmark_dialog,

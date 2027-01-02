@@ -730,7 +730,7 @@ QA_CATALOG: tuple[QAEntry, ...] = (
             "• **Cómo ver y recargar tus MCPs:** ve a **Skills → Extensiones: Skills & MCP → Gestionar MCP** (o pídele en chat `mcp_list_servers` / `mcp_reload_servers`).\n"
             "• **Importante:** en la barra superior del chat puedes ver cuántos servidores MCP están activos (`• 0 MCP` = ninguno conectado)."
         ),
-        action_key="tab_skills",
+        action_key="open_mcp",
         action_label="Abrir Skills y MCP →",
     ),
     QAEntry(
@@ -760,8 +760,8 @@ QA_CATALOG: tuple[QAEntry, ...] = (
             "4. Verifica que la barra del chat cambie de `0 MCP` a `1 MCP` (o pregunta `qué servidores MCP tienes`).\n"
             "5. *Alternativa sin MCP:* si solo usas Canva ocasionalmente, puedes pedir «abre Canva» y el asistente abrirá tu app de escritorio o navegador."
         ),
-        action_key="tab_skills",
-        action_label="Configurar MCP Canva →",
+        action_key="open_mcp",
+        action_label="Conectar Canva MCP →",
     ),
     QAEntry(
         category="Gems, Skills y Automatización",
@@ -775,8 +775,8 @@ QA_CATALOG: tuple[QAEntry, ...] = (
             "3. Autoriza tu cuenta de Figma en el navegador cuando te lo pida.\n"
             "4. Desde ese momento las 20 skills de Figma (`figma-generate-design`, `figma-design-to-code`, etc.) tendrán sus herramientas `mcp_figma_*` activas."
         ),
-        action_key="tab_skills",
-        action_label="Configurar MCP Figma →",
+        action_key="open_mcp",
+        action_label="Conectar Figma MCP →",
     ),
     QAEntry(
         category="Gems, Skills y Automatización",
@@ -791,7 +791,7 @@ QA_CATALOG: tuple[QAEntry, ...] = (
             "• **Meshy (`plugin:meshy`):**\n"
             "  Guarda tu clave en Windows (`setx MESHY_API_KEY \"tu_clave\"`) y conecta su servidor MCP si usas generación 3D desde el chat."
         ),
-        action_key="tab_skills",
+        action_key="open_mcp",
         action_label="Abrir Skills y MCP →",
     ),
     QAEntry(
