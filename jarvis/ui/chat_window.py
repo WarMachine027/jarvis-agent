@@ -5933,10 +5933,11 @@ class JarvisChatWindow:
             clean = (text or "").strip()
             if not clean:
                 return
+            ts = datetime.now().strftime("%H:%M")
             if role == "user":
-                self._enqueue("add_bubble", ("user", "TÚ · VOZ", clean))
+                self._enqueue("add_bubble", ("user", f"TÚ · VOZ · {ts}", clean))
             else:
-                self._enqueue("add_bubble", ("bot", f"{self.assistant_name.upper()} · VOZ", clean))
+                self._enqueue("add_bubble", ("bot", f"{self.assistant_name.upper()} · VOZ · {ts}", clean))
 
         self.app.voice_transcript_cb = _on_voice_transcript
 

@@ -25,6 +25,7 @@ import sounddevice as sd
 from jarvis.config import PROJECT_ROOT, VoiceConfig, load_config
 from jarvis.core.state import AgentState, StateManager
 from jarvis.voice.audio import compute_rms
+from jarvis.voice.denoise import denoise_speech_pcm16, select_loudest_window_pcm16
 from jarvis.voice.speaker_verify import get_effective_voice_threshold_info, verify_speaker
 from jarvis.voice.stt import LocalSTT
 from jarvis.voice.wake_templates import get_learned_wake_aliases, match_wake_template
@@ -377,10 +378,13 @@ class WakeWordDetector:
         hybrid_silence_needed = 6  # 6 * 80 ms = 480 ms
         max_hybrid_frames = 70     # 5.6 s máximo para frase one-shot ("Jarvis, abre Spotify")
 
-        def _passes_wake_voice_id(clip_pcm: np.ndarray, src: str) -> bool:
+        def _passes_wake_voice_id(clip_pcm: np.ndarray, src: str) -> tuple[bool, np.ndarray]:
+            """Verifica Voice ID aplicando filtrado espectral anti-ruido y búsqueda en sub-ventanas si el clip es largo."""
+            sr_loc = int(self.voice_config.sample_rate)
+            clean_clip = denoise_speech_pcm16(clip_pcm, sample_rate=sr_loc)
             sp_cfg = getattr(self.voice_config, "speaker_id", None)
             if not sp_cfg or not sp_cfg.enabled:
-                return True
+                return True, clean_clip
             margin = float(getattr(sp_cfg, "short_margin", 0.08))
             use_cal = bool(getattr(sp_cfg, "auto_threshold", True))
             vid_backend, eff_show = get_effective_voice_threshold_info(
@@ -389,25 +393,55 @@ class WakeWordDetector:
                 short_margin=margin,
                 use_calibrated=use_cal,
             )
+
+            # 1) Probar clip filtrado completo
             ok_spk, sim = verify_speaker(
-                clip_pcm,
-                sample_rate=self.voice_config.sample_rate,
+                clean_clip,
+                sample_rate=sr_loc,
                 threshold=sp_cfg.threshold,
                 short_utterance=True,
                 short_margin=margin,
                 use_calibrated=use_cal,
             )
+            best_sim = sim
+            best_clip = clean_clip
+            win_tag = ""
+
+            # 2) Si hubo mucho ruido antes/después (clip >= 1.8 s), buscar la sub-ventana donde realmente habló el dueño
+            if not ok_spk and clean_clip.size >= int(sr_loc * 1.8):
+                win_len = int(sr_loc * 1.6)
+                cands = [
+                    ("cola", clean_clip[-win_len:]),
+                    ("pico", select_loudest_window_pcm16(clean_clip, sample_rate=sr_loc, window_sec=1.6)),
+                ]
+                for tag_w, sub in cands:
+                    ok_sub, sim_sub = verify_speaker(
+                        sub,
+                        sample_rate=sr_loc,
+                        threshold=sp_cfg.threshold,
+                        short_utterance=True,
+                        short_margin=margin,
+                        use_calibrated=use_cal,
+                    )
+                    if sim_sub > best_sim:
+                        best_sim = sim_sub
+                        best_clip = sub
+                        win_tag = f", ventana={tag_w}"
+                    if ok_sub:
+                        ok_spk = True
+                        break
+
             if not ok_spk:
                 logger.info(
-                    "Wake word ignorada por Voice ID [%s] (source=%s, similitud=%.3f < %.2f efectivo)",
-                    vid_backend, src, sim, eff_show,
+                    "Wake word ignorada por Voice ID [%s] (source=%s%s, similitud=%.3f < %.2f efectivo)",
+                    vid_backend, src, win_tag, best_sim, eff_show,
                 )
-                return False
+                return False, clean_clip
             logger.info(
-                "Wake word aceptada por Voice ID [%s] (source=%s, similitud=%.3f >= %.2f efectivo)",
-                vid_backend, src, sim, eff_show,
+                "Wake word aceptada por Voice ID [%s] (source=%s%s, similitud=%.3f >= %.2f efectivo)",
+                vid_backend, src, win_tag, best_sim, eff_show,
             )
-            return True
+            return True, best_clip
 
         last_cfg_poll = time.monotonic()
         cached_kw_sig = None
@@ -520,10 +554,12 @@ class WakeWordDetector:
                             preds = self._oww_model.predict(frame)
                             score = float(preds.get(self._oww_key, 0.0))
                             if score >= self.cfg.oww_threshold:
-                                if oww_ring and not _passes_wake_voice_id(np.concatenate(oww_ring), "openwakeword"):
-                                    self.reset_buffer()
-                                    oww_ring.clear()
-                                    continue
+                                if oww_ring:
+                                    oww_ok, _ = _passes_wake_voice_id(np.concatenate(oww_ring), "openwakeword")
+                                    if not oww_ok:
+                                        self.reset_buffer()
+                                        oww_ring.clear()
+                                        continue
                                 logger.info("Wake word detectada por openWakeWord (score=%.3f)", score)
                                 self.reset_buffer()
                                 return WakeEvent(
@@ -571,15 +607,16 @@ class WakeWordDetector:
                                     speech_frames = []
                                     silence_frames = 0
                                     continue
-                                if not _passes_wake_voice_id(clip, "hybrid_pre"):
+                                vid_ok, focused_clip = _passes_wake_voice_id(clip, "hybrid_pre")
+                                if not vid_ok:
                                     self.reset_buffer()
                                     in_speech = False
                                     speech_frames = []
                                     silence_frames = 0
                                     continue
                                 sr = int(self.voice_config.sample_rate)
-                                clip_sec = len(clip) / float(sr)
-                                eval_clip = clip[: int(sr * 2.0)] if clip_sec > 2.6 else clip
+                                clip_sec = len(focused_clip) / float(sr)
+                                eval_clip = focused_clip[: int(sr * 2.0)] if clip_sec > 2.6 else focused_clip
                                 logger.info(
                                     "Analizando audio (%.2f s%s) con Whisper (%s) para wake word...",
                                     len(eval_clip) / float(sr),
